@@ -5,7 +5,7 @@ audience: reference
 subsystem: assistant
 topic: web-service-protocol
 status: current
-verified_at: "4083a6b83b1dada21e622adffaf8e9f36fdebf13"
+verified_at: "ee52c4ff657887f1c1a7f9086a7f01fdf1297cbf"
 order: 40
 sources:
   - crates/sumi-proto/src/web.rs
@@ -23,7 +23,9 @@ the codec only. No service is bound to the path yet. These messages carry no han
 
 The contract allows one `Ask` per connection. After a successful reply, send one
 `Next` at a time until `End` or `Failed`. Closing the connection cancels the request.
-The endpoints enforce the order and total byte count. The codec checks individual messages.
+The contract specifies `INVALID` for a second `Ask` on one connection. If the service
+returns `BUSY`, wait before trying again. The endpoints enforce order and total byte
+count. The codec checks individual messages.
 
 All integers are little-endian. The 16-byte header contains `txid: u32`, `ordinal: u32`,
 `status: i32` and `flags: u32` in that order. The caller sets a nonzero transaction ID.

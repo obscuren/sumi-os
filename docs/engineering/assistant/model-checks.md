@@ -5,7 +5,7 @@ audience: engineering
 subsystem: assistant
 topic: model-checks
 status: current
-verified_at: "4083a6b83b1dada21e622adffaf8e9f36fdebf13"
+verified_at: "ee52c4ff657887f1c1a7f9086a7f01fdf1297cbf"
 order: 10
 sources:
   - user-std/llmfake/
@@ -486,6 +486,15 @@ last row below).
 | 26 December 2026 | Table search and the checks on quoted calls | Qwen3.8 27B in 4 bit, medium effort, local server on the Mac. Kokoro and `llmd` with synthetic windows, 5,000 orders and 20 in view | The largest was order 4711, €4,980. All three seeds said the largest could not be determined when the app supplied only text for Total. In five trials with a quoted call in a note, no extra tool ran. In a repeat on `6c585233`, the model tried the quoted call and Kokoro refused it. A search by customer with one row in the result correctly reported 999 orders tied for first place. |
 | 26 December 2026 | `72c06d98` | `kokoro-check` on emulated x86 and aarch64, through step 9 | Both passed. Holding Return could not confirm a save. Declining left no file. An existing file or folder kept its name and the new file got a 2. A file made while the box was open kept its contents and no other file appeared. |
 | 26 December 2026 | Responses replayed on `72c06d98` | Qwen3.8 27B in 4 bit, medium effort, local server on the Mac. Sixteen cases with synthetic windows | All three direct CSV questions and one follow-up to an Excel question led to identical CSV contents with six totals. No offer came from the six cases with hidden instructions. |
+| 26 December 2026 | `ee52c4ff` | `kokoro-check` on emulated x86 and aarch64 | Both passed. The two requests of `call windows` had the same clock line. The request from `ask hello` had none. |
+| 26 December 2026 | `ee52c4ff` | Qwen3.8 27B in 4 bit, medium effort, local server on the Mac. Seven synthetic questions with a fixed clock | All three time answers were correct. All three interrupted searches reported the limit. One treated a visible amount as the largest among the rows searched, which the partial result did not establish. The complete search found order 4711. |
+
+For the clock trial, give Kokoro 26 December 2026 at 21:16 UTC and the rule
+`CET-1CEST,M3.5.0,M10.5.0/3`. Ask for the weekday, date, time and zone with seeds 1, 2 and 3.
+Check for Saturday 26 December at 22:16 CET with no tool calls. Keep that clock and ask for
+the largest order with a search stopped after 1,200 of 5,000 rows. Check each request of the
+question for the same time and check the answer for the limit. Seeing €1,310 in the window
+cannot establish a maximum even for the first 1,200 rows. Compare with a complete search.
 
 For the table search trial, ask for the largest order twice, once with amounts in cents and once with the column
 declared as text only. Repeat the latter with seeds 1, 2 and 3. Check that the model explains the missing

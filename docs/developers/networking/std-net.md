@@ -5,7 +5,7 @@ audience: developers
 subsystem: networking
 topic: std-net
 status: current
-verified_at: "c084fa9c7c523c14e3a254bb4678c888f98e35ef"
+verified_at: "ee52c4ff657887f1c1a7f9086a7f01fdf1297cbf"
 order: 5
 sources:
   - third_party/rust-std-sumi/SUMI.md

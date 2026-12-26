@@ -5,7 +5,7 @@ audience: developers
 subsystem: assistant
 topic: using-sumi-ai
 status: current
-verified_at: "4083a6b83b1dada21e622adffaf8e9f36fdebf13"
+verified_at: "ee52c4ff657887f1c1a7f9086a7f01fdf1297cbf"
 order: 10
 sources:
   - frameworks/Cargo.toml
@@ -337,7 +337,9 @@ taken for the person's, because our own lines have a `Code` that is in no text, 
 
 - **Ask `Code::draw` before every question.** Give it the code of the question before, everything that goes
   along, and `sumi_ai::random`. Everything is the windows or the piped text, the person's words, and all
-  earlier turns with the answers. The old code stays if it is in none of them, and the model's server need
+  earlier turns with the answers. If you call `Context::question_at`, also give `Code::draw` the
+  sentence returned by `sumi_ai::now` for that same reading. Even a time zone abbreviation can
+  contain the code. The old code stays if it is in none of them, and the model's server need
   not read the earlier turns again. Otherwise there is a new one.
 - **Write all anew with the code that it gives**: the rules, every earlier question and the new one. So keep
   the words of each question, and not what went.
@@ -573,7 +575,7 @@ does, and it decides what a model may get.
 - **`Conversation::shorten` leaves 128 KiB free for what is looked up** if there are tools. Call it before the first
   time that you ask.
 - **The words of the rules and tools were tried with a real model,** but for the first paragraph of the rules.
-  `cargo run -q --manifest-path frameworks/Cargo.toml -p sumi-ai --example tools` prints them as JSON, for all three
+  `cargo run -q --manifest-path frameworks/Cargo.toml -p sumi-ai --example tools` prints them as JSON, for all four
   tools. Try them again if you change one.
 
 ### Go on until the model answers
