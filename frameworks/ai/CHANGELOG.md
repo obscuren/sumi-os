@@ -57,3 +57,7 @@ The first version, for asking a model:
 - `Kept` and `KeptRows` hold complete groups and rows requested with `keep`. A later `find` can search them.
 - `Tools::SAVE`, `SaveRequest`, `offer` and `Offer` let the user preview a CSV file made from kept rows.
   The application asks before writing the bytes. `SAID_NO` tells the model when the user declined.
+- `Tools::WEB_FETCH` and `Tools::WEB_SEARCH` offer WebFetch and WebSearch. After approval, `Web::ask`
+  uses `/svc/web` or a scripted `Fake`. `Pages` keeps the last page for reading in parts.
+  `web_result` quotes outside text and `web_error` describes a failure. `Outcome::Declined` ends
+  further calls for that question when the user refuses a request.

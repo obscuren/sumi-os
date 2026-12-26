@@ -78,7 +78,8 @@ pub const ROOT_EXTRA: &[&str] = &[crate::POWER_NODE];
 /// What `appd`'s view keeps, which `init` derives when `logind` starts a graphical session.
 /// Each terminal's view is derived from it (`appd::terminal::VIEW`). As [`KEEP`] does, it has
 /// the two network services: every session may open sockets and resolve names. It has the model
-/// service to pass on to a terminal. What of it is not bound is left out ([`bound`]). The two
+/// service to pass on to a terminal and Kokoro. Only Kokoro gets the web service.
+/// What of it is not bound is left out ([`bound`]). The two
 /// `/admin` nodes are `appd`'s alone; no program it starts gets them.
 pub const DESKTOP_VIEW: &[&str] = &[
     "/boot",
@@ -94,6 +95,7 @@ pub const DESKTOP_VIEW: &[&str] = &[
     "/svc/net",
     "/svc/dns",
     "/svc/llm",
+    "/svc/web",
     "/admin/window/admission",
     "/admin/display/consent",
 ];
@@ -106,6 +108,7 @@ pub const OPTIONAL: &[(&str, &str)] = &[
     ("net", "/svc/net"),
     ("dns", "/svc/dns"),
     ("llm", "/svc/llm"),
+    ("web", "/svc/web"),
 ];
 
 /// The deposit a view takes, in pages (`nsd` refuses a view larger than 16 pages): the quota
@@ -167,7 +170,7 @@ mod tests {
 
         let some = |_: &str| Ok::<_, i32>(Vec::from(["net", "dns"].map(String::from)));
         let (kept, missing, failed) = bound_or_all(DESKTOP_VIEW, some);
-        assert_eq!(missing, ["/svc/privilege", "/svc/llm"]);
+        assert_eq!(missing, ["/svc/privilege", "/svc/llm", "/svc/web"]);
         assert!(kept.contains(&"/svc/net") && !kept.contains(&"/svc/llm"));
         assert_eq!(failed, None);
     }

@@ -1,4 +1,4 @@
-//! The client of `/svc/llm` (`sumi_proto::llm` has the messages and their order).
+//! The client of `/svc/llm` and `/svc/web`. Their messages and order are in `sumi_proto`.
 //!
 //! What it says and how it reads the replies needs only a [`Link`], which the tests script. The
 //! real one is a [`Connection`], over the few calls of a [`System`]. Those are in `platform`.
@@ -12,6 +12,7 @@ use sumi_proto::llm::{
     self as wire, Announced, Ask, CallResult, Called, List, ListDetails, ModelDetails, Next,
     SCHEMA_MAX, TOOL_NAME_MAX, TOOL_TEXT_MAX, TURN_TEXT_MAX, Turn,
 };
+use sumi_proto::web::{self, Why};
 use sumi_proto::{
     ACCESS_DENIED, BUSY, CHANGED, HEADER_LEN, Header, NOT_FOUND, OK, Status, UNAVAILABLE,
     UNSUPPORTED, from_error,
@@ -39,26 +40,100 @@ const TIMED_OUT: Status = from_error(Kernel::TimedOut);
 const NO_MEMORY: Status = from_error(Kernel::NoMemory);
 const INVALID: Status = from_error(Kernel::Invalid);
 
-/// The models of the service `/svc/llm`, over a new connection for each call.
+/// The models of `/svc/llm` and the web tools of `/svc/web`, over a new connection for each call.
 ///
-/// It is there on Sumi only. On another system every call is [`Error::NoService`].
+/// Only Sumi has these services. On another system [`crate::Web::is_there`] is false
+/// and connecting returns [`Error::NoService`].
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Service;
+
+#[derive(Clone)]
+enum Here {
+    Models,
+    Web,
+}
 
 impl Models for Service {
     fn list(&self) -> Result<Listing> {
         // Nobody stops this. Nothing in it waits long.
-        list(&mut Connection::open(platform::Here, &Stop::new())?)
+        list(&mut Connection::open(Here::Models, &Stop::new())?)
     }
 
     fn ask(&self, to: To<'_>, conversation: &Conversation, stop: &Stop) -> Result<Answer> {
         check(to, conversation)?;
         ask(
-            Connection::open(platform::Here, stop)?,
+            Connection::open(Here::Models, stop)?,
             to,
             conversation,
             stop,
         )
+    }
+}
+
+impl crate::Web for Service {
+    fn is_there(&self) -> bool {
+        Connection::open(Here::Web, &Stop::new()).is_ok()
+    }
+
+    fn ask(&self, what: &web::Ask, stop: &Stop) -> Result<crate::WebText> {
+        stop.check()?;
+        let mut request = crate::web::encode(what)?;
+        let mut link = Connection::open(Here::Web, stop).map_err(web_failure)?;
+        read_web(&mut link, &mut request, stop)
+    }
+}
+
+/// Errors of the shared transport can carry a message intended for the model client.
+fn web_failure(error: Error) -> Error {
+    match error {
+        Error::Failed(_) => Error::Failed("the web service could not answer".into()),
+        other => other,
+    }
+}
+
+/// One Ask, then Next until End. A failure at any point discards all the text.
+fn read_web(link: &mut impl Link, request: &mut [u8], stop: &Stop) -> Result<crate::WebText> {
+    let broken = || Error::Web(Why::Broken);
+    let failed = |status| web_failure(refused(status));
+    let mut send = |request: &mut [u8], limit| {
+        stop.check()?;
+        let reply = link
+            .call(request, limit)
+            .map_err(|status| stop.reason(failed(status)))?;
+        stop.check()?;
+        let answer = Header::decode(&reply).map_err(|_| broken())?;
+        let asked = Header::decode(request).map_err(|_| broken())?;
+        if answer != asked.reply(answer.status) {
+            return Err(broken());
+        }
+        if answer.status != OK {
+            return Err(if reply.len() == HEADER_LEN {
+                failed(answer.status)
+            } else {
+                broken()
+            });
+        }
+        Ok(reply)
+    };
+    if send(request, Some(LIMIT))?.len() != HEADER_LEN {
+        return Err(broken());
+    }
+    let mut next = [0; HEADER_LEN];
+    web::Next.encode(&mut next).map_err(|_| broken())?;
+    let mut text = String::new();
+    loop {
+        // The worker has a deadline for the whole request. Stop can end this wait too.
+        let reply = send(&mut next, None)?;
+        match web::Part::decode(&reply).map_err(|_| broken())? {
+            web::Part::Text(more) => {
+                if text.len() + more.len() > web::ANSWER_MAX {
+                    return Err(broken());
+                }
+                text.push_str(&more);
+            }
+            web::Part::End { cut } => return Ok(crate::WebText { text, cut }),
+            web::Part::Failed(why) => return Err(Error::Web(why)),
+        }
     }
 }
 
@@ -349,17 +424,14 @@ fn unwritten(_: Status) -> Error {
 mod platform {
     use std::time::Duration;
 
-    use sumi_proto::llm::{PATH, REPLY_MAX};
     use sumi_proto::{NOT_FOUND, Status, from_error};
+    use sumi_proto::{llm, web};
     use sumi_rt::{
         Handle, SIG_PEER_CLOSED, SIG_READABLE, WAIT_FOREVER, deadline_after, handle_close, ns,
         wait_one,
     };
 
-    use super::{LIMIT, Reply, System};
-
-    #[derive(Clone)]
-    pub struct Here;
+    use super::{Here, LIMIT, Reply, System};
 
     impl System for Here {
         type Channel = Handle;
@@ -368,7 +440,11 @@ mod platform {
             // A program without a view has no service in it either.
             let view = ns::root().ok_or(NOT_FOUND)?;
             let until = deadline(Some(LIMIT));
-            let opened = ns::open_with(view, PATH, 0, ns::CREATE_MODE, until, |channel, until| {
+            let path = match self {
+                Here::Models => llm::PATH,
+                Here::Web => web::PATH,
+            };
+            let opened = ns::open_with(view, path, 0, ns::CREATE_MODE, until, |channel, until| {
                 waits_on(channel);
                 wait_one(channel, SIG_READABLE | SIG_PEER_CLOSED, until).map(drop)
             });
@@ -377,7 +453,11 @@ mod platform {
         }
 
         fn call(&self, channel: Handle, request: &mut [u8], limit: Option<Duration>) -> Reply {
-            let mut reply = vec![0; REPLY_MAX];
+            let max = match self {
+                Here::Models => llm::REPLY_MAX,
+                Here::Web => web::REPLY_MAX,
+            };
+            let mut reply = vec![0; max];
             // No message of the protocol carries handles, so there is room for none.
             let until = deadline(limit);
             let info = sumi_rt::call(channel, request, &[], &mut reply, &mut [], until)
@@ -398,7 +478,7 @@ mod platform {
     }
 }
 
-/// Another system has no `/svc/llm`, so there is never a channel.
+/// Another system has neither service, so there is never a channel.
 #[cfg(not(target_os = "sumi"))]
 mod platform {
     use std::convert::Infallible;
@@ -406,10 +486,7 @@ mod platform {
 
     use sumi_proto::{NOT_FOUND, Status};
 
-    use super::{Reply, System};
-
-    #[derive(Clone)]
-    pub struct Here;
+    use super::{Here, Reply, System};
 
     impl System for Here {
         type Channel = Infallible;
@@ -1382,5 +1459,104 @@ mod tests {
         assert_eq!(Service.list(), Err(Error::NoService));
         let refused = Service.ask(To::Default, &question("why"), &Stop::new());
         assert_eq!(refused.unwrap_err(), Error::NoService);
+    }
+
+    fn part(part: web::Part) -> Vec<u8> {
+        let mut reply = vec![0; web::REPLY_MAX];
+        let n = part.encode(&mut reply).unwrap();
+        reply.truncate(n);
+        reply
+    }
+
+    fn web_question() -> web::Ask {
+        web::Ask::Lookup {
+            words: "two words".into(),
+        }
+    }
+
+    #[test]
+    fn one_web_ask_then_next_until_the_end() {
+        let (mut link, seen) = script([
+            bare(web::ASK, OK),
+            part(web::Part::Text("é".into())),
+            part(web::Part::Text("東".into())),
+            part(web::Part::End { cut: true }),
+        ]);
+        let mut request = crate::web::encode(&web_question()).unwrap();
+        let reply = read_web(&mut link, &mut request, &Stop::new()).unwrap();
+        assert_eq!(
+            reply,
+            crate::WebText {
+                text: "é東".into(),
+                cut: true
+            }
+        );
+        let sent = seen.sent();
+        assert_eq!(sent.len(), 4);
+        assert_eq!(web::Ask::decode(&sent[0].0).unwrap(), web_question());
+        assert_eq!(sent[0].1, Some(LIMIT));
+        for (request, limit) in &sent[1..] {
+            assert_eq!(web::Next::decode(request), Ok(web::Next));
+            assert_eq!(*limit, None);
+        }
+    }
+
+    #[test]
+    fn partial_broken_or_overlong_web_replies_are_discarded() {
+        let get = |replies| {
+            let (mut link, _) = script(replies);
+            let mut request = crate::web::encode(&web_question()).unwrap();
+            read_web(&mut link, &mut request, &Stop::new())
+        };
+        let ok = bare(web::ASK, OK);
+        let full = part(web::Part::Text("x".repeat(web::TEXT_MAX)));
+        let broken = Err(Error::Web(Why::Broken));
+        assert_eq!(get(vec![bare(web::ASK, BUSY)]), Err(Error::Busy));
+        assert_eq!(
+            get(vec![bare(web::ASK, UNSUPPORTED)]),
+            Err(Error::Failed("the web service could not answer".into()))
+        );
+        assert_eq!(get(vec![bare(web::NEXT, OK)]), broken);
+        assert_eq!(get(vec![[ok.as_slice(), b"?"].concat()]), broken);
+        assert_eq!(get(vec![ok.clone(), ok.clone()]), broken);
+        assert_eq!(get(vec![ok.clone(), full.clone()]), Err(Error::Gone));
+        let fail = part(web::Part::Failed(Why::NoDate));
+        assert_eq!(
+            get(vec![ok.clone(), full.clone(), fail]),
+            Err(Error::Web(Why::NoDate))
+        );
+        let mut many = vec![ok];
+        many.extend(std::iter::repeat_n(full, web::ANSWER_MAX / web::TEXT_MAX));
+        let mut good = many.clone();
+        good.push(part(web::Part::End { cut: false }));
+        assert_eq!(get(good).unwrap().text.len(), web::ANSWER_MAX);
+        many.push(part(web::Part::Text("x".into())));
+        assert_eq!(get(many), broken);
+    }
+
+    #[test]
+    fn stop_closes_a_web_call_even_while_next_waits() {
+        let played = Played::new([
+            Event::Here(bare(0, OK)),
+            Event::Here(bare(web::ASK, OK)),
+            Event::Silent,
+        ]);
+        let stop = Stop::new();
+        let worker = thread::spawn({
+            let played = played.clone();
+            let stop = stop.clone();
+            move || {
+                let mut link = Connection::open(played, &stop)?;
+                let mut request = crate::web::encode(&web_question())?;
+                read_web(&mut link, &mut request, &stop)
+            }
+        });
+        played.until_it_waits();
+        stop.stop();
+        assert_eq!(worker.join().unwrap(), Err(Error::Stopped));
+        let table = played.table();
+        assert!(table.open.is_empty());
+        assert_eq!(table.closes, 1);
+        assert_eq!(table.sent.len(), 2);
     }
 }

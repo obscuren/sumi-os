@@ -100,6 +100,8 @@ fn look(reader: &Reader, window: &Window, act: Act) {
         Act::Read(ticket, row) => reader.read(&row, move |inside| window.read(ticket, inside)),
         // The same for a step of a model with tools.
         Act::Run { ticket, what } => match what {
+            // The one background thread handles web requests.
+            Wants::Web(_) => {}
             Wants::Windows => look(reader, &window, Act::ListWindows(ticket)),
             Wants::Inside(row) => look(reader, &window, Act::Read(ticket, row)),
             Wants::Found(row, query) => {

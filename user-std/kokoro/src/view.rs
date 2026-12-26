@@ -331,6 +331,9 @@ fn talk(window: &Window, face: &Face, size: Size, free: u32) -> View {
             slip::card(window, its, size, free)
         }));
     }
+    if let Some(web) = &face.web {
+        all.push(web.card(window, size.area(), free));
+    }
     Column::new(all).grow(0).key(PARTS + 7)
 }
 

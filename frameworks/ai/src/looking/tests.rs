@@ -1662,3 +1662,29 @@ fn what_found_rows_that_are_gone_can_be_asked_again() {
     );
     assert_eq!(format!("{:?}", kept("@rows1", &[])), "Kept(15 bytes)");
 }
+
+#[test]
+fn a_declined_web_call_ends_the_steps_and_allows_only_one_answer() {
+    for last in [
+        vec![call("windows", "{}")],
+        vec![Piece::BrokenCall],
+        vec![said("<tool_call>")],
+        vec![said("I did not send it.")],
+    ] {
+        let mut base = Conversation::default();
+        base.user("What is new?");
+        let (mut looking, _) = Looking::begin(base, Tools::WEB_SEARCH | Tools::WINDOWS, &k7qd());
+        let search = call("WebSearch", r#"{"query":"news"}"#);
+        let number = run(answers(&mut looking, [search, call("windows", "{}")]));
+        let conversation = asked(looking.ran(number, Outcome::Declined));
+        is_whole(&conversation);
+        assert_eq!(results(&conversation), [crate::SAID_NO, ONE]);
+        let answered = matches!(&last[0], Piece::Text(t) if !t.starts_with('<'));
+        let expected = if answered {
+            Ended::Answered
+        } else {
+            Ended::NotManaged
+        };
+        assert_eq!(answers(&mut looking, last), Next::Over(expected));
+    }
+}

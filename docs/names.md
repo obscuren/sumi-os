@@ -54,6 +54,7 @@ The original product names were approved on 2026-12-06 and revised on 2026-12-07
 | System image file service (`/sys`, `/bin`) | `sysfsd` | phase 7.7 |
 | Network service (smoltcp stack, sockets, DHCP; `/svc/net`) | `netd` | phase 11 |
 | Name resolver (`/svc/dns`) | `dnsd` | phase 11 |
+| Web search and page text (`/svc/web`) | `webd` | Kokoro web tools |
 | Model service (language models; `/svc/llm`) | `llmd` | assistant round 1 |
 | Network card driver (`/dev/net0`; a driver keeps its hardware name) | `virtio-net` | phase 11 |
 | Keyring | `keyringd` | later |
@@ -74,7 +75,7 @@ The phase 6 renames were made early in phase 7 (consoles spec §4); older plans 
 ## Kokoro
 
 **Kokoro** is the assistant. The owner chose the name. `ask` is its command line tool, and `llmd` the
-service that reaches a language model. The [assistant's page](subsystems/assistant/README.md) says
+service that reaches a language model. `webd` handles approved web requests. The [assistant's page](subsystems/assistant/README.md) says
 what there is of it today.
 
 ## Iro

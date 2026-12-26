@@ -91,6 +91,7 @@ pub(crate) struct Face {
     pub turns: Vec<Said>,
     /// The file that is offered, or what became of it.
     pub slip: Option<Card>,
+    pub web: Option<Rc<crate::WebSlip>>,
     /// What the next question tells the model before the words of the person.
     pub tells: Option<&'static str>,
     pub notice: Rc<str>,
@@ -210,7 +211,7 @@ struct Inner {
     /// Since when a step waits though Kokoro is in front. The desktop is asked again a second after its "no".
     refused: Cell<Option<Instant>>,
     /// How long the model has looked things up for this question, and when that was counted last.
-    used: Cell<Option<(Duration, Instant)>>,
+    used: Cell<(Duration, Option<Instant>)>,
     /// The steps whose text is open, by their keys.
     opened: State<BTreeSet<u64>>,
     /// Those of them that were opened since the last question. The next answer has to come into view again.
@@ -288,7 +289,7 @@ impl Window {
             second: [const { Cell::new(Second::Over) }; 2],
             since: Cell::new(None),
             refused: Cell::new(None),
-            used: Cell::new(None),
+            used: Cell::default(),
             opened: State::default(),
             holds: RefCell::default(),
             area: Cell::new(0),
@@ -490,20 +491,24 @@ impl Window {
     fn time_left(&self, now: Instant) -> Option<Duration> {
         let (looks_up, waits) = {
             let kokoro = self.0.kokoro.borrow();
-            (kokoro.looks_up(), kokoro.waits_for_front())
+            (
+                kokoro.looks_up(),
+                kokoro.waits_for_front() || kokoro.web_slip().is_some(),
+            )
         };
         if !looks_up {
-            self.0.used.set(None);
+            self.0.used.set((Duration::ZERO, None));
             return None;
         }
-        let (before, last) = self.0.used.get().unwrap_or((Duration::ZERO, now));
+        let (before, last) = self.0.used.get();
         let passed = if waits {
             Duration::ZERO
         } else {
-            now.saturating_duration_since(last)
+            now.saturating_duration_since(last.unwrap_or(now))
         };
         let used = before + passed;
-        self.0.used.set(Some((used, now)));
+        // The last frame may have been drawn long before the person pressed.
+        self.0.used.set((used, (!waits).then_some(now)));
         if before < LOOKS_UP && used >= LOOKS_UP {
             self.0.kokoro.borrow_mut().no_more_time();
         }
@@ -548,10 +553,26 @@ impl Window {
         let at = face.turns.len().saturating_sub(1) as u64;
         let slip = face.slip.as_ref().filter(|slip| slip.is_at(at, face.runs));
         let slip = slip.map(Card::line);
+        let web = match &face.web {
+            Some(slip) if slip.private.is_some() => Some("Web asks again"),
+            Some(_) => Some("Web asks"),
+            None => last.and_then(|said| said.steps.last()).and_then(|step| {
+                if matches!(step.web.as_ref()?, crate::steps::WebStep::Declined) {
+                    Some("Web refused")
+                } else if step.is_done() {
+                    Some("Web answered")
+                } else if step.state == crate::StepState::Runs {
+                    Some("Web sent")
+                } else {
+                    Some("Web failed")
+                }
+            }),
+        };
         [&*face.to]
             .into_iter()
             .chain(labels)
             .chain([&*face.notice])
+            .chain(web)
             .chain(below.into_iter().flatten().flatten().map(String::as_str))
             .chain(slip.as_deref())
             .collect::<Vec<_>>()
@@ -588,13 +609,18 @@ impl Window {
     #[must_use]
     pub fn job(&self) -> Option<Job> {
         let job = self.0.next.take()?;
-        self.0.asking.set(matches!(job.work, Work::Ask { .. }));
+        self.0
+            .asking
+            .set(matches!(job.work, Work::Ask { .. } | Work::Web { .. }));
         Some(job)
     }
 
     pub fn heard(&self, ticket: Ticket, heard: Heard) {
         match heard.0 {
-            What::Models(models) => self.call(|kokoro| kokoro.models(ticket, models)),
+            What::Models(models, web) => {
+                self.call(|kokoro| kokoro.models_with_web(ticket, models, web))
+            }
+            What::Web(answer) => self.call(|kokoro| kokoro.web_answer(ticket, answer)),
             What::Taken => self.call(|kokoro| {
                 kokoro.taken(ticket);
                 Vec::new()
@@ -611,6 +637,7 @@ impl Window {
             let models: sumi_ai::Result<Listing> = Err(Error::Gone);
             let piece: sumi_ai::Result<Piece> = Err(Error::Gone);
             let mut acts = kokoro.models(ticket, models);
+            acts.extend(kokoro.web_answer(ticket, Err(Error::Gone)));
             acts.extend(kokoro.piece(ticket, piece));
             acts
         });
@@ -926,6 +953,30 @@ impl Window {
         self.0.seconds.get()
     }
 
+    /// The ticket and offset belong to the part that was fully in view when the person pressed.
+    pub(crate) fn approve(&self, ticket: Ticket, offset: usize, next: Option<usize>) {
+        if self.moves() {
+            return;
+        }
+        self.act(|kokoro| {
+            let Some(slip) = &mut kokoro.online.slip else {
+                return Vec::new();
+            };
+            if slip.ticket != ticket || slip.offset != offset {
+                return Vec::new();
+            }
+            if let Some(next) = next {
+                Rc::make_mut(slip).offset = next;
+                return Vec::new();
+            }
+            kokoro.send_to_web(ticket)
+        });
+    }
+
+    pub(crate) fn decline(&self, ticket: Ticket) {
+        self.act(|kokoro| kokoro.dont_send(ticket));
+    }
+
     /// **Save…**, by Return or a click. What comes back can come at once, so nothing of Kokoro is held then.
     pub(crate) fn save(&self) {
         if self.moves() {
@@ -979,7 +1030,7 @@ impl Window {
 
     /// Any key in the field. What the person types there is not for a slip that has just come.
     pub(crate) fn key_in_field(&self) {
-        if self.0.face.get().slip.is_some() {
+        if self.0.face.get().slip.is_some() || self.0.face.get().web.is_some() {
             self.0.keyed.update(|keyed| *keyed += 1);
         }
     }
@@ -987,7 +1038,9 @@ impl Window {
     /// Takes away what this label stands for, wherever it is by now.
     pub(crate) fn remove(&self, part: Part) {
         self.act(|kokoro| {
-            if let Some(label) = kokoro.parts().iter().position(|its| *its == part) {
+            if part == Part::Web {
+                kokoro.web_off();
+            } else if let Some(label) = kokoro.parts().iter().position(|its| *its == part) {
                 kokoro.remove(label);
             }
             Vec::new()
@@ -1125,6 +1178,9 @@ impl Window {
 
     /// What the person waits for. It is empty if they do not.
     pub(crate) fn waiting(&self) -> String {
+        if self.0.face.get().web.is_some() {
+            return "Waiting for your approval.".into();
+        }
         if self.0.waits.get() {
             return "The last answer is still ending. After that the model is asked for.".into();
         }
@@ -1205,9 +1261,17 @@ impl Window {
         }
         // Before the acts: some have their answer at once, and that is another call.
         self.refresh();
-        let (looks, asks): (Vec<_>, Vec<_>) = acts
-            .into_iter()
-            .partition(|act| !matches!(act, Act::ListModels(_) | Act::Ask { .. }));
+        let (looks, asks): (Vec<_>, Vec<_>) = acts.into_iter().partition(|act| {
+            !matches!(
+                act,
+                Act::ListModels(_)
+                    | Act::Ask { .. }
+                    | Act::Run {
+                        what: crate::Wants::Web(_),
+                        ..
+                    }
+            )
+        });
         if !asks.is_empty() {
             for act in asks {
                 self.queue(act);
@@ -1225,6 +1289,18 @@ impl Window {
                 ticket,
                 work: Work::ListModels,
             },
+            Act::Run {
+                ticket,
+                what: crate::Wants::Web(what),
+            } => {
+                let Some(stop) = self.0.kokoro.borrow().web_stop(ticket) else {
+                    return;
+                };
+                Job {
+                    ticket,
+                    work: Work::Web { what, stop },
+                }
+            }
             Act::Ask {
                 ticket,
                 to,
@@ -1264,8 +1340,16 @@ impl Window {
             part: *part,
             text: text.clone(),
         });
+        let mut labels: Vec<_> = labels.collect();
+        if kokoro.online.allowed {
+            labels.push(Label {
+                key: self.key(Part::Web),
+                part: Part::Web,
+                text: "Web ×".into(),
+            });
+        }
         let remark = [self.0.failed.get(), self.0.remark.get()].join(" ");
-        let face = Face::of(&kokoro, Some(&old), labels.collect(), remark.trim());
+        let face = Face::of(&kokoro, Some(&old), labels, remark.trim());
         self.retick(&face, doing);
         if face.notice != old.notice {
             self.0.notices.update(|notices| *notices += 1);
@@ -1274,7 +1358,7 @@ impl Window {
         if face.goes_beyond(&old) || face.labels.iter().any(|label| !old.labels.contains(label)) {
             self.0.labels.update(|labels| *labels += 1);
         }
-        if face.turns.len() != old.turns.len() {
+        if face.turns.len() != old.turns.len() || face.web.is_some() && old.web.is_none() {
             // A new question shows its own answer.
             self.0.picked.set(match face.turns.len() {
                 0 => Vec::new(),
@@ -1315,7 +1399,8 @@ impl Window {
         self.0.waits.set(self.0.asking.get() && lists);
         let steps = |face: &Face| face.turns.last().map_or(0, |turn| turn.steps.len());
         let other_wait = (was == Doing::LookingUp) != (doing == Doing::LookingUp)
-            || steps(&self.0.face.get()) != steps(&old);
+            || steps(&self.0.face.get()) != steps(&old)
+            || self.0.face.get().web.is_some() != old.web.is_some();
         if !waits(doing) || other_wait {
             self.0.since.set(None);
             self.0.seconds.set(0);
@@ -1402,6 +1487,7 @@ impl Face {
             consent: !notice.is_empty() && (kokoro.needs_consent() || notice.contains(AGAIN)),
             turns: turns.collect(),
             slip: kokoro.slip(),
+            web: kokoro.online.slip.clone(),
             tells: kokoro.saving.told(),
             notice: notice.into(),
             labels,

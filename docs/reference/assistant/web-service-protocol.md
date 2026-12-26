@@ -5,26 +5,35 @@ audience: reference
 subsystem: assistant
 topic: web-service-protocol
 status: current
-verified_at: "ee52c4ff657887f1c1a7f9086a7f01fdf1297cbf"
+verified_at: "25a650388a44a782a215845653dd9a1a3665eca9"
 order: 40
 sources:
   - crates/sumi-proto/src/web.rs
   - crates/sumi-proto/src/web/tests.rs
   - crates/sumi-proto/src/header.rs
   - crates/sumi-proto/src/lib.rs
+  - crates/sumi-abi/src/
+  - user-std/webd/src/
+  - crates/sumi-config/src/session_view.rs
+  - user-std/appd/src/system.rs
 ---
 
 # The /svc/web protocol
 
-`sumi_proto::web` defines the messages for `/svc/web` (`PATH`). This revision includes
-the codec only. No service is bound to the path yet. These messages carry no handles.
+This is the W2 contract for `sumi_proto::web` under the [Kokoro web plan](../../superpowers/plans/2026-12-26-kokoro-web.md).
+Open `""` on `/svc/web` (`PATH`) without `NODE`. The desktop can give this optional
+service to sealed Kokoro. Its server is `webd`. These messages carry no handles.
+The caller must obtain approval before `Ask`. The service receives no approval token.
 
 ## Order and header
 
 The contract allows one `Ask` per connection. After a successful reply, send one
 `Next` at a time until `End` or `Failed`. Closing the connection cancels the request.
-The contract specifies `INVALID` for a second `Ask` on one connection. If the service
-returns `BUSY`, wait before trying again. The endpoints enforce order and total byte
+A second accepted request is forbidden. Expect `INVALID` (−3) for another `Ask`,
+for `Next` before acceptance or after completion, or for overlapping `Next` requests.
+If the service returns `BUSY` (−107), wait before trying again. There are up to 16
+connections (8 per user) and four workers (two per user). A cancelled worker counts
+until it exits. The endpoints enforce order and total byte
 count. The codec checks individual messages.
 
 All integers are little-endian. The 16-byte header contains `txid: u32`, `ordinal: u32`,
@@ -49,13 +58,24 @@ the header is 2,067 bytes (`ASK_MAX`).
 
 | Kind | Field | Limits |
 | --- | --- | --- |
-| 1 `Weather` | `place` | 1–256 bytes (`PLACE_MAX`), at most 64 Unicode scalar values |
+| 1 | Reserved | Rejected |
 | 2 `Page` | `address` | 1–2,048 bytes (`ADDRESS_MAX`), each in `0x21..=0x7e` |
 | 3 `Lookup` | `words` | 1–256 bytes (`WORDS_MAX`) |
 
-A place or search must contain a character other than whitespace and have no control
-characters. Spelling is preserved. A well-formed address field still needs URL and
-destination checks before use. Decoding the request confers no network permission.
+Search words must contain a character other than whitespace and have no control
+characters. Spelling is preserved. `Lookup` sends a percent-encoded query to
+`https://html.duckduckgo.com/html/?q=` and returns up to five titles, HTTPS links
+and excerpts. It never follows a result. An explicit empty result gives `No results.`
+
+`Page` requests public HTTPS text. A well-formed wire string can still fail.
+Use a DNS name with at least two labels, no credentials, port 443 (default), no
+fragment and no backslash. Each connection uses an IPv4 address from a lookup whose
+answers all passed the public destination checks. Up to five redirects on the same
+host may be followed. No cookies are sent. The input body limit is 16 MiB. Only
+identity encoding is accepted. Supported types are `text/html`, `application/xhtml+xml`,
+`text/plain`, `text/markdown`, `text/csv` and `application/json`. HTML is reduced to text.
+The service can time out after 10 seconds connecting or waiting for data, 60 seconds
+overall or 60 seconds after the answer became ready.
 
 For example, the body for a search for `a b` is `03 03 00 61 20 62` in hexadecimal.
 
@@ -67,8 +87,13 @@ is 32,787 bytes (`REPLY_MAX`).
 | Tag | Payload | Meaning |
 | --- | --- | --- |
 | 1 `Text` | String of 1–32,768 bytes (`TEXT_MAX`) | Append the text in order and ask for the next part |
-| 2 `End` | One byte, `cut` | 0 means complete, 1 means more text was available |
+| 2 `End` | One byte, `cut` | 0 means no truncation reported, 1 means text or results were cut |
 | 3 `Failed` | `Why` | The request failed. Discard any partial answer |
+
+A search can set `cut` for more than five results or for a shortened title or excerpt.
+The current reader retains up to 256 bytes of title and 640 of excerpt before adding
+an ellipsis. Page extraction can also stop at a parsing limit. A zero flag refers to
+the extracted text only. Scripts never run.
 
 The concatenated text is limited to 262,144 bytes (`ANSWER_MAX`). Each part ends on a
 UTF-8 character boundary. A successful answer can end without a text part.
@@ -91,8 +116,8 @@ The first byte is the reason. Only the rows with a payload have more bytes.
 | 10 `Charset` | Unsupported character set | String of 1–64 bytes from `[A-Za-z0-9._+-]` |
 | 11 `Silent` | Request timed out | None |
 | 12 `Broken` | The response could not be read | None |
-| 13 `NoSuchPlace` | No matching place | None |
-| 14 `Changed` | The provider's reply lacks the expected shape | None |
+| 13 | Reserved and rejected | None |
+| 14 `Changed` | The search page lacks a recognized result or explicit empty result | None |
 
 Request and reply strings may be private. Keep them out of logs. See the
 [contributor checks](../../contributing/assistant/changing-the-protocol.md#web-messages).

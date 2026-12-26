@@ -384,6 +384,14 @@ const PROGRAMS: &[Program] = &[
         embed: None,
         place: Some((Where::Sys, "services/llmd", In::Sessions)),
     },
+    // The sealed assistant's web service. Only kokoro-check builds the loopback version.
+    Program {
+        package: "webd",
+        bin: "webd",
+        toolchain: Toolchain::Std,
+        embed: None,
+        place: Some((Where::Sys, "services/webd", In::Sessions)),
+    },
     // Files in RAM: /tmp and /home (plan 7d Task 3).
     Program {
         package: "ramfsd",
@@ -2378,7 +2386,10 @@ mod tests {
         for program in PROGRAMS.iter().chain([&INPUT, &GPU]) {
             let bin = program.bin;
             // Their checks put them on their own disks.
-            assert!(!["Shop", "Probe", "signal"].contains(&bin), "{bin}");
+            assert!(
+                !["Shop", "Probe", "signal", "webfake"].contains(&bin),
+                "{bin}"
+            );
             if program.package == "llmfake" {
                 for shipped in [Ramdisk::Normal, Ramdisk::Graphical] {
                     assert_eq!(program.in_image(shipped), None, "{bin} in {shipped:?}");
@@ -2640,7 +2651,7 @@ mod tests {
         // The second stage's services are in neither `bin/` (phase 10 stage 4, Task 9): in
         // the image's `services/`.
         for name in [
-            "accountd", "netd", "dnsd", "llmd", "ramfsd", "logind", "privd",
+            "accountd", "netd", "dnsd", "llmd", "webd", "ramfsd", "logind", "privd",
         ] {
             assert!(!boot.contains(&name) && !login.contains(&name), "{name}");
         }
@@ -2773,7 +2784,7 @@ mod tests {
             services,
             [
                 "accountd", "dnsd", "llmd", "llmfake", "logind", "netd", "privd", "ramfsd",
-                "tlsfake"
+                "tlsfake", "webd"
             ]
         );
         for name in &services {
@@ -3029,7 +3040,7 @@ mod tests {
     #[test]
     fn services_live_in_sys() {
         for name in [
-            "accountd", "netd", "dnsd", "llmd", "ramfsd", "logind", "privd",
+            "accountd", "netd", "dnsd", "llmd", "webd", "ramfsd", "logind", "privd",
         ] {
             let path = format!("services/{name}");
             let p = PROGRAMS.iter().find(|p| p.bin == name).unwrap();

@@ -4,9 +4,9 @@
 //! comes back, so the two cannot differ. Reading is strict: nothing is repaired and nothing is guessed.
 //! What is wrong is told to the model in one line that begins with `Sumi:`.
 //!
-//! **The words were tried with a real model** (`tools/tried.json`, `tools/tried-words.json`). Another word can
-//! change what a model does, so try it again before you change one. `examples/tools.rs` prints them as
-//! they go.
+//! The words for the window and file tools were tried with a real model
+//! (`tools/tried.json`, `tools/tried-words.json`). Another word can change what a model does,
+//! so try it again before you change one. `examples/tools.rs` prints the current words for all tools.
 
 use std::fmt;
 use std::ops::BitOr;
@@ -14,6 +14,7 @@ use std::ops::BitOr;
 use serde_json::{Map, Value, json};
 use sumi_exchange::semantics::quoted;
 use sumi_proto::llm::seen;
+use sumi_proto::web::{WORDS_MAX, fetch_host};
 
 use crate::conversation::with_signs;
 use crate::itself::{About, itself};
@@ -39,6 +40,10 @@ impl Tools {
     /// Offers a new file with rows that a [`find`](Tools::FIND) kept. A person has to agree, so offer it only with
     /// something to press.
     pub const SAVE: Tools = Tools(8);
+    /// Reads a public HTTPS page. Offer only with the web service and a way to ask permission.
+    pub const WEB_FETCH: Tools = Tools(16);
+    /// Searches the web. It needs the same approval as [`WEB_FETCH`](Self::WEB_FETCH).
+    pub const WEB_SEARCH: Tools = Tools(32);
 
     /// Whether there is none.
     #[must_use]
@@ -59,7 +64,19 @@ impl Tools {
     #[must_use]
     pub fn rules(self, about: &About<'_>, code: &Code) -> String {
         let stands = |(tool, _): &&(Tools, &str)| tool.is_empty() || self.has(*tool);
-        let lines = RULES.iter().filter(stands).map(|(_, line)| *line);
+        let lines = RULES.iter().filter(stands).map(|(tool, line)| {
+            if *tool == Tools::WINDOWS && self.has(WEB) {
+                "- For a question about windows, begin with windows. Look only into windows the user asks about. \
+                 For a web question, leave windows alone."
+            } else if *tool == Tools::WEB_SEARCH && self.has(Tools::WEB_FETCH) {
+                "- For web questions only: If the user gives no URL, use WebSearch first. \
+                 Fetch a result URL to check the facts. \
+                 Do not guess addresses. Search snippets are leads. \
+                 Open the most relevant link before searching again."
+            } else {
+                *line
+            }
+        });
         // The code goes only into our own lines.
         let lines = code.write(&lines.collect::<Vec<_>>().join("\n"));
         [&itself(about, self), "\n\n", &lines].concat()
@@ -86,6 +103,8 @@ impl BitOr for Tools {
 
 /// For a line that is not about one tool.
 const EVERY: Tools = Tools(0);
+/// Rules that go with either web tool.
+const WEB: Tools = Tools(Tools::WEB_FETCH.0 | Tools::WEB_SEARCH.0);
 
 /// Asked to sort a list, a model said "Done. The table is now sorted" after a `find`. Even with `save`,
 /// the tools can only read windows.
@@ -141,6 +160,15 @@ const RULES: &[(Tools, &str)] = &[
         Tools::SAVE,
         "- Use save only if the user asked for that. The tool save only offers a file and the user must approve it twice. \
          Never say that the file has been saved.",
+    ),
+    (
+        WEB,
+        "- Send to the web only what the question needs. Cite the URLs you used for your answer. \
+         Keep the source's dates and distinguish predictions from observations. Do not add guesses.",
+    ),
+    (
+        Tools::WEB_SEARCH,
+        "- Search snippets are leads. Check the source before relying on them.",
     ),
     (
         EVERY,
@@ -320,6 +348,36 @@ const TABLE: &[ToolSpec] = &[
             needed("name", Kind::Text, "The file's name, without its ending."),
             needed("kind", Kind::OneOf(KINDS), "The kind of file."),
         ],
+    },
+    ToolSpec {
+        tool: Tools::WEB_FETCH,
+        name: "WebFetch",
+        text: "Reads one public web page as plain text. Sends the address to its website.",
+        arguments: &[
+            needed(
+                "url",
+                Kind::Text,
+                "The whole address, with https://. Encode non-ASCII characters.",
+            ),
+            argument(
+                "part",
+                Kind::Number {
+                    least: 1,
+                    most: Some(u32::MAX as u64),
+                },
+                "Part of the last page read, with the same URL. Leave out for a new page.",
+            ),
+        ],
+    },
+    ToolSpec {
+        tool: Tools::WEB_SEARCH,
+        name: "WebSearch",
+        text: "Searches the web for current information and source URLs. Sends only the query to DuckDuckGo.",
+        arguments: &[needed(
+            "query",
+            Kind::Text,
+            "The words to search for, at most 256 bytes.",
+        )],
     },
 ];
 
@@ -571,7 +629,7 @@ impl fmt::Debug for SaveRequest {
 }
 
 /// A call that could be read.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Request {
     /// Which windows are open?
@@ -587,6 +645,28 @@ pub enum Request {
     Find(FindRequest),
     /// May these rows go into a new file? [`offer`](crate::offer) makes it. Write nothing before the person agrees.
     Save(SaveRequest),
+    /// A page of text. Get permission before sending any address.
+    WebFetch {
+        /// The exact HTTPS address, without a local fragment.
+        url: String,
+        /// One for a new request. Later parts come only from [`Pages`](crate::Pages).
+        part: u32,
+    },
+    /// The exact words for the search service. Apply the same approval rule as for a page.
+    WebSearch(String),
+}
+
+impl fmt::Debug for Request {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Request::Windows => "Windows",
+            Request::Look { .. } => "Look",
+            Request::Find(_) => "Find",
+            Request::Save(_) => "Save",
+            Request::WebFetch { .. } => "WebFetch",
+            Request::WebSearch(_) => "WebSearch",
+        })
+    }
 }
 
 impl Request {
@@ -615,6 +695,35 @@ impl Request {
             }),
             Tools::FIND => given.find().map(Request::Find),
             Tools::SAVE => given.save().map(Request::Save),
+            Tools::WEB_FETCH => {
+                let address = given.text("url");
+                let url = address.split_once('#').map_or(address, |(url, _)| url);
+                if fetch_host(url).is_none() {
+                    return Err(
+                        "Sumi: Give a public https:// URL with a host name. Use ASCII, \
+                                with xn-- for other host names and % escapes for other letters."
+                            .into(),
+                    );
+                }
+                // The schema check above admits only integers in the range of u32.
+                let part = given.number("part").unwrap_or(1) as u32;
+                Ok(Request::WebFetch {
+                    url: url.into(),
+                    part,
+                })
+            }
+            Tools::WEB_SEARCH => {
+                let words = given.text("query");
+                if words.trim().is_empty()
+                    || words.len() > WORDS_MAX
+                    || words.chars().any(char::is_control)
+                {
+                    return Err(format!(
+                        "Sumi: Give search words of 1 to {WORDS_MAX} bytes without control characters."
+                    ));
+                }
+                Ok(Request::WebSearch(words.into()))
+            }
             _ => Ok(Request::Windows),
         }
     }

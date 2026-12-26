@@ -284,6 +284,18 @@ pub(crate) fn system_manifest(guest: crate::guest::Guest) -> SysFile {
     }
 }
 
+/// The test server configuration must never be in a shipped service.
+const CHECK_WEBD: &[u8] = b"webd: loopback check only";
+
+pub(crate) fn check_webd(data: &[u8], test: bool) -> Result<(), String> {
+    let marked = data.windows(CHECK_WEBD.len()).any(|s| s == CHECK_WEBD);
+    if test == marked {
+        Ok(())
+    } else {
+        Err("the guest-check build of webd is for kokoro-check alone".into())
+    }
+}
+
 pub(crate) fn sys_files_for(
     programs: &[(&str, PathBuf)],
     made: &[(String, Vec<u8>)],
@@ -317,6 +329,9 @@ pub(crate) fn sys_files_for(
                 format!("cannot read {}: {e}", src.display())
             }
         })?;
+        if *path == "services/webd" {
+            check_webd(&data, false)?;
+        }
         files.push(SysFile {
             path: (*path).into(),
             mode: program_mode(path),
@@ -2692,6 +2707,18 @@ mod tests {
         let e = graphical(&a_program(1535 * PAGE + 1, b"")).unwrap_err();
         for part in ["Kokoro.app", "1537 pages", "1536"] {
             assert!(e.contains(part), "{part}: {e}");
+        }
+    }
+
+    #[test]
+    fn the_shipped_webd_has_no_exception() {
+        let manifest = include_str!("../../user-std/webd/Cargo.toml");
+        assert!(manifest.contains("\nguest-check = []\n") && !manifest.contains("default ="));
+        let source = include_str!("../../user-std/webd/src/program.rs");
+        assert!(source.contains(std::str::from_utf8(CHECK_WEBD).unwrap()));
+        for test in [true, false] {
+            assert_eq!(check_webd(CHECK_WEBD, test).is_ok(), test);
+            assert_eq!(check_webd(b"webd: serving /svc/web", test).is_ok(), !test);
         }
     }
 

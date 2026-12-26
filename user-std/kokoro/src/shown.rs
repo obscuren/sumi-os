@@ -45,6 +45,8 @@ pub enum Part {
     Window(Identity),
     /// The names of all others. For a model with tools it is every window that it can look into.
     Names,
+    /// Automatic web requests until the first private read.
+    Web,
 }
 
 /// What the person took away with one ×. It is for windows that open later too.
@@ -379,6 +381,7 @@ impl Shown {
         windows: Windows,
         model: StdResult<Model, String>,
         asks_with: Option<&Model>,
+        web: bool,
     ) -> Shown {
         let to = model.as_ref().map_or(String::new(), |model| {
             format!("{} on {}", name(&model.name), place(&model.place))
@@ -389,7 +392,7 @@ impl Shown {
             context: Context::default(),
             tools: asks_with.map(|model| ForTools {
                 names: String::new(),
-                rules: rules_as_shown(model).into(),
+                rules: rules_as_shown(model, web).into(),
             }),
             labels: Vec::new(),
             parts: Vec::new(),
@@ -498,6 +501,14 @@ impl Shown {
             changes.push(OTHERS_CHANGED);
         }
         changes
+    }
+
+    /// Only plain questions include window contents at the start.
+    pub fn included(&self) -> impl Iterator<Item = &WindowRow> {
+        self.windows.full().enumerate().filter_map(|(at, row)| {
+            (self.windows.inside(row).is_ok() && !self.context.no_room().contains(&at))
+                .then_some(row)
+        })
     }
 
     fn tell(&mut self) {

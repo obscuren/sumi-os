@@ -36,17 +36,13 @@ fn check<T: for<'a> Body<'a> + PartialEq + core::fmt::Debug>(message: T, bytes: 
 fn the_numbers_are_pinned() {
     assert_eq!(PATH, "/svc/web");
     assert_eq!([ASK, NEXT], [0x1b00, 0x1b01]);
-    assert_eq!([PLACE_MAX, WORDS_MAX, ADDRESS_MAX], [256, 256, 2048]);
+    assert_eq!([WORDS_MAX, ADDRESS_MAX], [256, 2048]);
     assert_eq!([TEXT_MAX, ANSWER_MAX], [32768, 262144]);
     assert_eq!([ASK_MAX, REPLY_MAX], [2067, 32787]);
 }
 
 #[test]
 fn asks_and_parts_round_trip() {
-    check(
-        Ask::Weather { place: "Å".into() },
-        &raw(ASK, &[1, 2, 0, 0xc3, 0x85]),
-    );
     check(
         Ask::Page {
             address: "https://e.test/".into(),
@@ -86,7 +82,6 @@ fn asks_and_parts_round_trip() {
         (Why::Charset("UTF-32".into()), b"\x03\x0a\x06\0UTF-32"),
         (Why::Silent, &[3, 11]),
         (Why::Broken, &[3, 12]),
-        (Why::NoSuchPlace, &[3, 13]),
         (Why::Changed, &[3, 14]),
     ] {
         check(Part::Failed(why), &raw(NEXT, body));
@@ -109,23 +104,27 @@ fn bad<T: for<'a> Body<'a> + PartialEq + core::fmt::Debug>(value: T, bytes: &[u8
 }
 
 #[test]
-fn a_long_place_is_refused() {
-    let place = "𐐀".repeat(64);
-    check(
-        Ask::Weather {
-            place: place.clone(),
-        },
-        &text_bytes(ASK, &[1], &place),
+fn only_a_recognisable_https_recipient_can_be_shown() {
+    assert_eq!(fetch_host("HTTPS://A.Example:443?q=x"), Some("A.Example"));
+    assert_eq!(
+        fetch_host("https://a.example/?u=@b.example"),
+        Some("a.example")
     );
-    for text in [
-        "a".repeat(65),
-        "𐐀".repeat(65),
-        "".into(),
-        " ".into(),
-        "ab\ncd".into(),
+    for bad in [
+        "http://a.example/",
+        "https://alice@a.example/",
+        "https://a.example:8080/",
+        "https://a.example/#anchor",
+        "https://a.example\\@b.example/",
+        "https://10.2.3.4",
+        "https://a.example:443:443",
+        "https://a..example",
+        "https://a.example./",
+        "https://one",
+        "https://a.example/with spaces",
+        "https://a.example/%20\n",
     ] {
-        let bytes = text_bytes(ASK, &[1], &text);
-        bad(Ask::Weather { place: text }, &bytes);
+        assert_eq!(fetch_host(bad), None, "{bad}");
     }
 }
 
@@ -211,7 +210,12 @@ fn the_largest_part_fits_a_message() {
 
 #[test]
 fn a_bad_tag_boolean_or_utf8_is_refused() {
-    for body in [&[0, 1, 0, b'x'][..], &[4, 1, 0, b'x'], &[1, 1, 0, 255]] {
+    for body in [
+        &[0, 1, 0, b'x'][..],
+        &[4, 1, 0, b'x'],
+        &[2, 1, 0, 255],
+        &[3, 1, 0, 255],
+    ] {
         assert_eq!(Ask::decode(&raw(ASK, body)), Err(BAD_MESSAGE));
     }
     for body in [&[0][..], &[4], &[2, 2], &[3, 0], &[3, 15], &[1, 1, 0, 255]] {
@@ -248,11 +252,7 @@ fn random_bytes_never_panic() {
 fn debug_says_no_word() {
     let secret = "sentinel";
     let word = || String::from(secret);
-    for ask in [
-        Ask::Weather { place: word() },
-        Ask::Lookup { words: word() },
-        Ask::Page { address: word() },
-    ] {
+    for ask in [Ask::Lookup { words: word() }, Ask::Page { address: word() }] {
         assert!(!format!("{ask:?}").contains(secret));
     }
     assert!(!format!("{:?}", Part::Text(word())).contains(secret));
@@ -265,4 +265,10 @@ fn debug_says_no_word() {
         assert!(!format!("{why:?}").contains(secret));
         assert!(!format!("{:#?}", Part::Failed(why)).contains(secret));
     }
+}
+
+#[test]
+fn the_retired_kinds_are_never_reinterpreted() {
+    assert_eq!(Ask::decode(&text_bytes(ASK, &[1], "a")), Err(BAD_MESSAGE));
+    assert_eq!(Part::decode(&raw(NEXT, &[3, 13])), Err(BAD_MESSAGE));
 }

@@ -1,0 +1,30 @@
+[package]
+name = "webd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "webd"
+path = "src/main.rs"
+test = false
+bench = false
+
+[features]
+# Only on kokoro-check's own image, where a stand-in listens on loopback.
+guest-check = []
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("sumi"))'] }
+
+[dependencies]
+sumi-abi = { path = "../../crates/sumi-abi" }
+sumi-proto = { path = "../../crates/sumi-proto" }
+sumi-http = { path = "../sumi-http" }
+sumi-tls = { path = "../sumi-tls" }
+rustls = { version = "0.23.43", default-features = false, features = ["std"] }
+
+[target.'cfg(target_os = "sumi")'.dependencies]
+sumi-net = { path = "../../crates/sumi-net" }
+sumi-rt = { path = "../../user/sumi-rt", features = ["std"] }

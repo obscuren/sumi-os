@@ -1,11 +1,11 @@
 ---
 title: Ask a model from a program with sumi-ai
-description: Send a conversation, read the answer in pieces, handle each error, and test without a model.
+description: Send a conversation, handle tool calls and web approval, and test without a model or network.
 audience: developers
 subsystem: assistant
 topic: using-sumi-ai
 status: current
-verified_at: "ee52c4ff657887f1c1a7f9086a7f01fdf1297cbf"
+verified_at: "25a650388a44a782a215845653dd9a1a3665eca9"
 order: 10
 sources:
   - frameworks/Cargo.toml
@@ -21,6 +21,8 @@ sources:
   - user-std/sumi-exchange/src/find.rs
   - user-std/sumi-exchange/src/find/packed.rs
   - crates/sumi-proto/src/llm.rs
+  - crates/sumi-proto/src/web.rs
+  - crates/sumi-proto/src/web/tests.rs
   - crates/sumi-config/src/session_view.rs
   - user-std/appd/src/terminal.rs
   - user-std/appd/src/system.rs
@@ -38,15 +40,18 @@ as an SDK.
 
 ## Requirements
 
-- A program built from this repository. The model service is there on Sumi only. On
-  another system the crate builds, and every call to the service is `Error::NoService`.
-  Its examples and tests run everywhere.
+- A program built from this repository. The services are available on Sumi only.
+  On another system the crate builds, `Web::is_there` is false and connecting to
+  either service gives `Error::NoService`. Its examples and tests run everywhere.
 - `/svc/llm` in the program's view. Console sessions, desktop terminals and what
   `sudo` starts have it. **An app opened from the desktop does not**, and cannot ask for
   it. The desktop makes one exception, for the Kokoro that comes with the system. A service that `init` starts lists it in its `ns` line. Linking the crate gives no
   access.
 - An administrator who [set up a
   model](../../administration/assistant/setting-up-models.md). A program cannot add one.
+- **For web tools**, a separate `/svc/web` in the program's view. Of the desktop apps, only
+  the system's Kokoro has it. A terminal with `/svc/llm` cannot use that service to reach
+  the web. You can [test both tools](#send-an-approved-web-request) with a script on the host.
 
 For a program in `user-std`, add this to its `Cargo.toml`:
 
@@ -146,6 +151,9 @@ This prints the text as it comes. A real program filters it first
 4. **Let the person stop it.** A command needs nothing for it: **Ctrl+C** ends the
    program, and that closes the connection. Dropping the `Answer` cancels too. A window
    needs a `Stop`.
+5. **Check permission separately for the web.** A local model can ask for a
+   [web request](#send-an-approved-web-request). Keep the URL, search terms and
+   replies out of logs.
 
 ## Stop an answer
 
@@ -563,6 +571,8 @@ does, and it decides what a model may get.
 | `Tools::LOOK` | what is in one window | `Look { window }` |
 | `Tools::FIND` | which rows of a table fit, and what they add up to | `Find(FindRequest)` |
 | `Tools::SAVE` | a new file with rows that a `find` kept | `Save(SaveRequest)` |
+| `Tools::WEB_FETCH` | `WebFetch` with a public HTTPS `url` and an optional `part` | `WebFetch { url, part }` |
+| `Tools::WEB_SEARCH` | `WebSearch` with a `query` for DuckDuckGo | `WebSearch(String)` |
 
 - **Let [`Looking`](#go-on-until-the-model-answers) do steps 3 to 5.** It runs no call that holds the
   code. `Request::read` does not know the code, and an app must never get it.
@@ -570,13 +580,15 @@ does, and it decides what a model may get.
   quotes are all refused. Nothing is guessed.
 - **A `Name` only has the form of a name.** The model can invent one, so look it up among those that you gave
   in this question.
-- **Offer the same tools for the whole conversation,** and add only at its end. A server then need not read
-  the beginning again.
+- **Keep the same tools while they are available.** If the rules and tools stay the same and you
+  add only at the end, a server need not read the beginning again.
 - **`Conversation::shorten` leaves 128 KiB free for what is looked up** if there are tools. Call it before the first
   time that you ask.
-- **The words of the rules and tools were tried with a real model,** but for the first paragraph of the rules.
-  `cargo run -q --manifest-path frameworks/Cargo.toml -p sumi-ai --example tools` prints them as JSON, for all four
-  tools. Try them again if you change one.
+- **Check the words the model sees.** Run
+  `cargo run -q --manifest-path frameworks/Cargo.toml -p sumi-ai --example tools` for the
+  rules and the six tools as JSON. With both web tools, the rules tell the model to search
+  first when it needs the web and has no URL, check a result on its original page, and cite
+  the URLs it used. Try changes with a real model and made-up data.
 
 ### Go on until the model answers
 
@@ -623,8 +635,9 @@ What came of a call is an `Outcome` with the text for the model:
 | `Good` | It was done. That nothing fits is a good result too. | The next call, or the next request |
 | `Kept` | The same, and `Kept` has all rows of a `find` now. It names the sets that had to go for them. | The same. What found those sets can be asked again. |
 | `Bad` | The model asked for something that there is not, such as a name it made up. | The same, and it counts as wrong. It is run again if the model asks again. |
-| `Silent` | An app did not answer in time. | The same. The model may try it once more. |
+| `Silent` | An app did not answer in time or a web request failed. | The failure does not count as a mistake by the model. |
 | `Offered` | The person has to press something first. | The model may only answer |
+| `Declined` | The person refused the web request. | No further calls run for this question. The model gets one chance to answer. |
 
 - **Put each text of others in quotes, between the lines with the code.** `list` does so for the windows
   and `look` for what is in one. What your program says itself begins with `Sumi: `, and names things of
@@ -723,6 +736,79 @@ It always comes to an end:
 Every call gets a result, also one that was not run. `Ended::NotManaged` means that the model did not get
 there. Say so to the person in your own words.
 
+### Send an approved web request
+
+**Even with a model on this computer a web request can send private text to another
+computer.** A model can put that text in a URL as easily as in a search. The program
+must decide whether to send each request before it calls `Web::ask`. The service
+cannot tell what the person has approved.
+
+1. Offer `Tools::WEB_FETCH | Tools::WEB_SEARCH` only if the model supports tools,
+   `Web::is_there` succeeds and the program can ask permission. The availability check
+   opens a connection to the service without asking a website anything.
+2. Take the `Request` from `Next::Run`. For `WebFetch`, `part` starts at 1 and defaults
+   to 1. A later part comes from `Pages::part` with the same URL. A missing page or
+   part is an error. Never fetch the URL to fill in a later part.
+3. For part 1 use `Ask::Page { address: url }`. `Request::read` already removed the
+   local fragment beginning with `#`. For `WebSearch(query)` use `Ask::Lookup { words: query }`.
+   Show the recipient from `sumi_proto::web::fetch_host` or `SEARCH_HOST` and the complete
+   address or query from that same request. Make invisible characters visible. A search
+   sends up to 256 bytes of words to `html.duckduckgo.com`. It opens no result.
+4. Kokoro asks before the first send. Approval covers later requests in that conversation,
+   including URLs the model chooses. **Web ×** makes Kokoro ask again on the next request.
+   The first private read ends any standing approval. A window title alone counts. From then on
+   every new send needs its own press until **New conversation**, even after the window
+   is removed. On refusal, give
+   `Outcome::Declined` to `Looking::ran` without calling the service.
+5. Send the approved request on a background thread. With both traits in scope,
+   write `Models::ask` or `Web::ask` to choose the service. `Stop` closes the connection.
+   It cannot recall data already sent. On failure, show `web_error(&request, &error)` to
+   the person and use `web_result` for the model. A redirect to a different host stops
+   the fetch. A request to that host goes through the same approval check.
+
+For a successful search, `web_result` names the search service and quotes the results.
+Treat snippets as leads. For a page, clear the previous `Pages` when a new fetch begins.
+Keep the reply, up to 256 KiB, under the exact URL. Give `Looking::ran` the requested
+part. Each part quotes the outside text between lines with the conversation's code and
+names the host and part number. The result says when the service left out the end.
+Keep the host for the person's account of the steps, even if the model omits its citation.
+Drop the page when the conversation ends.
+
+This host test uses the same [protocol types](../../reference/assistant/web-service-protocol.md)
+as Kokoro. For a program in `user-std`, add `sumi-proto = { path = "../../crates/sumi-proto" }`
+to the dependencies above. The fixed code is for the test. In the program,
+[draw the code](#draw-a-code) for the conversation.
+
+```rust
+use sumi_ai::{Code, Outcome, Pages, Stop, Web, WebText, fake::Fake};
+use sumi_proto::web::Ask;
+
+#[test]
+fn read_two_parts_with_one_approved_request() {
+    let reply = WebText { text: "a".repeat(13 * 1024), cut: false };
+    let client = Fake::new().web(Ok(reply));
+    let url = "https://page.example/report";
+    let request = Ask::Page { address: url.into() };
+    let code = Code::kept("K7QD").unwrap();
+    let mut pages = Pages::default();
+    assert!(Web::is_there(&client));
+    assert!(client.web_asked().is_empty());
+
+    // The test stands in for a user who approved this request.
+    let text = Web::ask(&client, &request, &Stop::new()).unwrap();
+    pages.keep(url.into(), text);
+    for part in 1..=2 {
+        let Some(Outcome::Good(result)) = pages.part(url, part, &code) else { panic!() };
+        assert!(result.contains(&format!("Part {part} of 2.")));
+    }
+    assert_eq!(client.web_asked(), [request]);
+}
+```
+
+The test reads two parts and records one request. To check a refusal, assert that
+`web_asked()` stays empty after the person declines. To test a service failure,
+script `Err(sumi_ai::Error::Web(sumi_proto::web::Why::Offline))` instead of `Ok(reply)`.
+
 ## See a window that does all this
 
 Kokoro, the assistant (`user-std/kokoro`), is a whole program with a window that asks through `sumi-ai`. It
@@ -734,7 +820,8 @@ window. It is a library, so that host tests can press its keys, and a small `mai
 | `Kokoro` | Decides what goes and compares after Enter. It has no window, thread or clock. Each call returns the `Act`s to do next | `src/tests/sending.rs`, `news.rs`, `talking.rs` |
 | `Window` | Gives `Kokoro` what the person does, and keeps what is shown | `src/tests/window.rs` |
 | `view` | Draws it. A press counts [only for what the person saw](../kami/clicks-and-keys.md#count-a-press-only-for-what-the-person-saw) | `src/tests/window.rs` |
-| `Job` | Asks the service, on the second thread. `Job::run` is the only place that sends, with `To::Announced` | `src/tests/window.rs` |
+| `Online` | Keeps the approval and last page. A pending `WebSlip` holds the exact request and its ticket | `src/tests/online.rs` |
+| `Job` | Sends from `Job::run` on the second thread. `Models::ask` takes `To::Announced`. `Web::ask` takes the approved request | `src/tests/window.rs`, `src/tests/online.rs` |
 
 `main.rs` connects them: `Window::job` gives the next job to
 [`on_background`](../kami/background-work.md), and `Window::turn` counts the seconds in
@@ -753,6 +840,10 @@ window. It is a library, so that host tests can press its keys, and a small `mai
 - **It can ask a model only as part of the system.** The desktop gives `/svc/llm` to the `Kokoro.app` in
   the boot image. A copy that you install is an ordinary app and gets
   [none](#requirements).
+- **Sending to the web is a separate step.** When `Kokoro::web_slip` gives a slip,
+  `send_to_web` takes its ticket once. `dont_send` refuses it. An approved
+  `Wants::Web` becomes a background `Job`. `Kokoro::web_answer` checks the ticket again
+  so a late reply cannot supply the next question.
 
 What the window promises to the person is [AI6 in the
 invariants](../../invariants.md#19-models-assistant-round-1). The documentation of the crate has an
@@ -766,8 +857,10 @@ KOKORO_SEEDS=20 cargo test --manifest-path user-std/Cargo.toml -p kokoro
 
 ## Handle the errors
 
-`Error` prints words that you can show to a person. `Failed` also has the reason if the
-call to the service itself went wrong.
+For a web request use [`web_error`](#send-an-approved-web-request), which knows the
+recipient. `Error::Web` carries a [web failure](../../reference/assistant/web-service-protocol.md).
+For a model request `Error` prints words that you can show to a person. `Failed` also
+has the reason if the call to the service itself went wrong.
 
 | Error | When | What to do |
 | --- | --- | --- |
@@ -813,6 +906,8 @@ fn it_asks_twice() {
 | `with_models(…)` | Other models, for example one on another computer. Make them with `Model::new(name, place, default)`. The real service refuses such a model as `To::Announced`. |
 | `with_unusable(…)`, `with_trouble(…)` | An entry that cannot be asked, and something that is wrong with the list |
 | `with_tools()` | All its models can call tools. The calls come from your script, as `Piece::Call`. |
+| `web(…)` | Makes the web service available and queues one reply. With no replies left, a request gives `Error::Gone`. |
+| `web_asked()` | The page and search requests sent to the fake service, in order |
 | `answers(…)` | The pieces of the next answer. If the first one is an error other than `Failed` and `Gone`, `ask` itself returns it. |
 | `answers_then_waits(…)` | The same, and then nothing until the question is stopped. For a Stop button. |
 | `list_fails(…)` | `list` gives this error |
@@ -831,6 +926,8 @@ model that is not in its list. `UnknownModel` and `NoModel` come only when no sc
 - [`ask`](../../../user-std/tools/src/ask.rs), a whole program that uses it
 - [Creating a Sumi framework](../frameworks/creating-frameworks.md)
 - [The /svc/llm protocol](../../reference/assistant/model-service-protocol.md)
+- [The /svc/web protocol](../../reference/assistant/web-service-protocol.md)
+- [How Kokoro reads a public page](../../internals/assistant/webd.md)
 
 The example and the tests run on a Mac. On 24 December 2026 programs used `Service` in Sumi, on
 x86 and aarch64, with the code of `f0c657ee`: whole and broken answers, the

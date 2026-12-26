@@ -61,6 +61,7 @@ fn folds(said: &Said) -> bool {
 
 fn one(window: &Window, at: u64, step: &Step) -> Vec<View> {
     let says = match step.state {
+        StepState::Runs if step.web.is_some() && !step.beside.is_empty() => step.says.clone(),
         StepState::Runs => format!("{}… {} s", step.says, window.seconds()),
         _ => step.says.clone(),
     };

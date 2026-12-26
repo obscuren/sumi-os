@@ -171,13 +171,17 @@ fn searches(rest: &str) -> (Kokoro, Ticket, Query, String) {
 }
 
 fn searches_for(question: &str, rest: &str) -> (Kokoro, Ticket, Query, String) {
+    search_with_web(question, rest, false)
+}
+
+fn search_with_web(question: &str, rest: &str, web: bool) -> (Kokoro, Ticket, Query, String) {
     let model = Model::new("mac", Place::Another("My Mac".into()), true);
     let models = Fake::new().with_tools().with_models(vec![model]);
     let mut kokoro = Kokoro::default();
     let (row, inside) = shop();
     for act in kokoro.front() {
         match act {
-            Act::ListModels(ticket) => drop(kokoro.models(ticket, models.list())),
+            Act::ListModels(ticket) => drop(kokoro.models_with_web(ticket, models.list(), web)),
             Act::ListWindows(ticket) => drop(kokoro.windows(ticket, Ok(vec![row.clone()]))),
             _ => panic!("no window is read here"),
         }
@@ -186,7 +190,7 @@ fn searches_for(question: &str, rest: &str) -> (Kokoro, Ticket, Query, String) {
     let mut acts = kokoro.enter();
     while let Some(act) = acts.pop_if(|act| !matches!(act, Act::Ask { .. })) {
         acts.extend(match act {
-            Act::ListModels(ticket) => kokoro.models(ticket, models.list()),
+            Act::ListModels(ticket) => kokoro.models_with_web(ticket, models.list(), web),
             Act::ListWindows(ticket) => kokoro.windows(ticket, Ok(vec![row.clone()])),
             _ => panic!("no window is read here"),
         });
@@ -391,4 +395,54 @@ fn an_answer_full_of_numbers_takes_little() {
         assert!(kokoro.turns().last().unwrap().did.is_some());
         assert!(most < 3 << 20, "{most}");
     }
+}
+
+/// A full page alongside all that a model can keep from a window, and a long answer.
+#[test]
+fn a_full_page_alongside_kept_rows_takes_less_than_half() {
+    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+    let start = NOW.load(Relaxed);
+    let (mut kokoro, ticket, query, _) =
+        search_with_web("How does it compare?", r#""keep": true"#, true);
+    let rows = Short {
+        rows: 940,
+        long: 1_000,
+    };
+    let (ticket, told) = hears(&mut kokoro, ticket, &sent(&rows, &query).unwrap());
+    assert!(told.contains("Kept as @rows1"));
+    assert!(NOW.load(Relaxed) - start > 900 << 10);
+    MOST.store(NOW.load(Relaxed), Relaxed);
+    let call = Call {
+        number: 1,
+        name: "WebFetch".into(),
+        arguments: r#"{"url":"https://page.example/a"}"#.into(),
+    };
+    assert!(kokoro.piece(ticket, Ok(Piece::Call(call))).is_empty());
+    assert!(
+        kokoro
+            .piece(ticket, Ok(Piece::End { cut_short: false }))
+            .is_empty()
+    );
+    let slip = kokoro.web_slip().unwrap().ticket;
+    let acts = kokoro.send_to_web(slip);
+    let [
+        Act::Run {
+            ticket,
+            what: Wants::Web(_),
+        },
+    ] = acts.as_slice()
+    else {
+        panic!("no request")
+    };
+    let page = sumi_ai::WebText {
+        text: "x".repeat(sumi_proto::web::ANSWER_MAX),
+        cut: false,
+    };
+    let (ticket, told) = asked(kokoro.web_answer(*ticket, Ok(page)));
+    assert!(told.contains("Part 1 of"));
+    assert!(NOW.load(Relaxed) - start > (900 + 256) << 10);
+    let most = MOST.load(Relaxed);
+    let most = said_whole(&mut kokoro, ticket, &"1 ".repeat(128 << 10)).max(most) - start;
+    println!("full page, kept rows and answer: {most} bytes");
+    assert!(most < HALF, "{most}");
 }

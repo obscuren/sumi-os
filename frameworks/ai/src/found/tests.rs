@@ -196,6 +196,7 @@ pub(crate) fn lines(outcome: Outcome) -> Vec<String> {
 pub(crate) fn told(outcome: Outcome) -> String {
     match outcome {
         Outcome::Bad(text) => text,
+        Outcome::Declined => panic!("a find has no approval"),
         Outcome::Good(text)
         | Outcome::Kept { text, .. }
         | Outcome::Silent(text)

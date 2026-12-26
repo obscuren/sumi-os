@@ -139,14 +139,22 @@ pub(crate) struct Slip {
 }
 
 impl Slip {
-    pub fn new(ticket: Ticket, turn: usize, (file, row): (Offer, WindowRow)) -> Slip {
+    pub fn new(
+        ticket: Ticket,
+        turn: usize,
+        (file, row): (Offer, WindowRow),
+        warning: Option<String>,
+    ) -> Slip {
         let cells = |row: &Vec<String>| row.iter().map(|cell| name(cell)).collect();
         let look = Look {
             name: file.name,
             rows: file.rows,
             titles: cells(&file.titles),
             first: file.first.iter().map(cells).collect(),
-            from: from(&row),
+            from: match warning {
+                Some(warning) => format!("{} {warning}", from(&row)),
+                None => from(&row),
+            },
         };
         Slip {
             ticket,

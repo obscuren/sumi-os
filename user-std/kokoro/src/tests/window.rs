@@ -3567,7 +3567,7 @@ fn a_box_stays_as_it_was_clicked_while_kokoro_looks() {
 }
 
 const MAIN: &str = include_str!("../main.rs");
-const SOURCES: [&str; 11] = [
+const SOURCES: [&str; 12] = [
     MAIN,
     include_str!("../lib.rs"),
     include_str!("../shown.rs"),
@@ -3579,6 +3579,7 @@ const SOURCES: [&str; 11] = [
     include_str!("../finding.rs"),
     include_str!("../trail.rs"),
     include_str!("../slip.rs"),
+    include_str!("../online.rs"),
 ];
 
 /// A source without its comments.
@@ -3587,10 +3588,10 @@ fn code(text: &str) -> String {
     lines.collect::<Vec<_>>().join("\n")
 }
 
-/// The program itself sends nothing. It runs a [`Job`](crate::Job), and only one of those for
-/// [`Act::Ask`] asks, and that only the model that was announced.
+/// Only the background thread sends, either to the announced model or to
+/// the web service for an approved web request.
 #[test]
-fn ask_is_the_only_act_that_sends() {
+fn two_acts_send() {
     let main = code(MAIN);
     assert_eq!(main.matches("Act::Ask").count(), 1);
     assert!(main.contains("Act::ListModels(_) | Act::Ask { .. } => {}"));
@@ -3598,14 +3599,18 @@ fn ask_is_the_only_act_that_sends() {
     assert_eq!(main.matches("job.run(&Service, ").count(), 1);
     let all = SOURCES.map(code).concat();
     let count = |what: &str| all.matches(what).count();
-    assert_eq!((count(".ask(To::"), count("To::")), (1, 1));
+    assert_eq!((count("Models::ask("), count("To::")), (1, 1));
+    assert_eq!(count("sumi_ai::Web::ask(models, &what, &stop)"), 1);
+    assert_eq!(count("Work::Web {"), 3);
     assert_eq!(
-        count("models.ask(To::Announced(&to), &conversation, &stop)"),
+        count("Models::ask(models, To::Announced(&to), &conversation, &stop)"),
         1
     );
     // A job to ask is made from the act and from nothing else.
     assert_eq!(count("Work::Ask {"), 3);
     let window = code(include_str!("../window.rs"));
+    let web = window.find("what: crate::Wants::Web(what)").unwrap();
+    assert!(window[web..].contains("work: Work::Web { what, stop }"));
     let act = window.find("Act::Ask {").unwrap();
     assert!(window[act..].contains("work: Work::Ask {"));
     // One thread, for one job after the other. In it a job waits for a service that is busy.

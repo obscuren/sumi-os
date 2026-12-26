@@ -1,11 +1,11 @@
 ---
 title: Change the protocol of /svc/llm
-description: Add or change a message, piece, limit or model setting without breaking a client or sending text to the wrong place.
+description: Change model and web messages without breaking a client or sending text to the wrong place.
 audience: contributing
 subsystem: assistant
 topic: changing-the-protocol
 status: current
-verified_at: "ee52c4ff657887f1c1a7f9086a7f01fdf1297cbf"
+verified_at: "25a650388a44a782a215845653dd9a1a3665eca9"
 order: 10
 sources:
   - crates/sumi-proto/src/llm.rs
@@ -17,6 +17,10 @@ sources:
   - user-std/tools/src/ask.rs
   - user-std/tools/tests/ask.rs
   - user-std/llmfake/
+  - user-std/kokoro/src/
+  - user-std/webd/
+  - user-std/webfake/
+  - crates/sumi-config/src/session_view.rs
   - crates/sumi-config/src/tests.rs
   - user-std/appd/src/system.rs
   - user/conf/services-system.conf
@@ -24,6 +28,8 @@ sources:
   - xtask/src/net_tools.rs
   - xtask/src/kura.rs
   - xtask/src/image.rs
+  - xtask/src/sdk/shop/kokoro.rs
+  - xtask/src/sdk/shop/kokoro/web.rs
 ---
 
 # Change the protocol of /svc/llm
@@ -31,7 +37,8 @@ sources:
 A change here can do harm in two ways that a compiler does not see. An older client can
 misread a new message. And text that a person asked can end up on a computer that nobody
 told them about, or in a log. Start from the test that pins today's rule. Then follow
-the change through every part that carries it.
+the change through every part that carries it. For `WebFetch` and `WebSearch`, also
+follow the [separate web request](#web-messages).
 
 ## Reproduce the current rule
 
@@ -79,7 +86,7 @@ model_ordinals_are_unique` checks that. The second sends `Turn`, `Ask` and `Next
 - **The person is told where a question goes before it goes, and it goes there or nowhere.** A
   new client shows the place and sends it along in `Ask` with the model's mark, as `ask` does.
   `llmd` compares both before anything leaves (`CHANGED`).
-- **No client learns an address.** The mark is a hash with a key. If `Entry` in `models.rs` gets a
+- **No client learns a model server's address.** The mark is a hash with a key. If `Entry` in `models.rs` gets a
   field that decides where a question goes, `Marks::of` has to take it in. It does not build until
   you have decided.
 - **A stopped answer never keeps its user waiting,** but it keeps its place among the four
@@ -174,14 +181,84 @@ compares the list of `ask -l`, the messages for `Busy`, `Stopped` and `PlaceChan
 
 The [web protocol](../../reference/assistant/web-service-protocol.md) has its own ordinals
 and limits in [`web.rs`](../../../crates/sumi-proto/src/web.rs). A model's call reaches Kokoro
-through `/svc/llm`. Deciding whether to send anything to a web service is a separate step.
-This revision defines only the web codec.
+through `/svc/llm`. Only Kokoro decides whether to send that request to `/svc/web`.
+`webd` receives no proof of approval. Preserve [AI3 through AI6](../../invariants.md#19-models-assistant-round-1)
+even if a model follows an instruction hidden in a page.
 
-Run `cargo test --locked --offline -p sumi-proto web`. Start a change with an exact byte
-sequence in [the tests](../../../crates/sumi-proto/src/web/tests.rs). Check both directions,
-every truncation, the largest valid message and an overlong field. Keep the ordinal and tag
-numbers stable. Check that debug output of a request, part or failure contains none of its
-text. Check the message size including its header against the channel limit.
+### Trace a search and a page
+
+1. Reproduce the current behavior with `the_first_call_asks` in
+   [Kokoro's tests](../../../user-std/kokoro/src/tests/online.rs). Script a reply with
+   `Fake::web`. Before approval, check that `web_asked()` is empty. After approval, compare
+   the one recorded `Ask` with the exact query or address on the slip. Add a failing case
+   for the behavior you want to change.
+2. Follow the tool's arguments from [`tools.rs`](../../../frameworks/ai/src/tools.rs)
+   through `Looking` to [`steps.rs`](../../../user-std/kokoro/src/steps.rs).
+   `WebSearch` becomes `Ask::Lookup`. Part 1 of `WebFetch` becomes `Ask::Page`.
+   Later parts must use the single page in memory without another request. A missing
+   part must never cause a fetch.
+3. Check [`Online::review`](../../../user-std/kokoro/src/online.rs) before any
+   [`Wants::Web`](../../../user-std/kokoro/src/state.rs) is sent. The first approval
+   covers model-chosen URLs until **Web ×** or a private read. After **Web ×** the next
+   request needs approval again. After any private read, even a window title, every send
+   needs its own press until **New conversation**.
+   Exercise two calls in the same model reply and a change of model. A stale ticket,
+   a refusal or a second click must never start another send. `Outcome::Declined` ends
+   the calls for that question.
+4. [`Job::run`](../../../user-std/kokoro/src/work.rs) calls
+   [`Web::ask`](../../../frameworks/ai/src/web.rs) in the background. The
+   [client](../../../frameworks/ai/src/service.rs) sends one `Ask` per connection and
+   reads one `Next` at a time. Change both ends, including
+   [`Questions`](../../../user-std/webd/src/questions.rs), and script the same outcome
+   in `Fake`. Discard partial text on failure. Closing the channel cancels the request.
+5. [`webd`](../../internals/assistant/webd.md) owns the network connection.
+   Keep the destination checks in [`hop.rs`](../../../user-std/webd/src/hop.rs) on
+   every hop. A search sends the query to the fixed search host. It opens no result.
+   A redirect to a different host stops with `Why::Elsewhere`. A further fetch must
+   go through Kokoro again. Keep query words, URLs, replies and failure details out of logs.
+
+For a wire change, start with an exact byte sequence in the
+[codec tests](../../../crates/sumi-proto/src/web/tests.rs). Keep request tag 1 and
+failure tag 13 reserved. Check both directions, every truncation, the largest valid
+message and an overlong field. Count the header against the channel limit. Check
+that debug output of a request, part or failure contains none of its text.
+
+### Check a web change
+
+Run these focused host checks from the repository root. The two cancellation tests
+in `webd` need permission to open sockets on the host's loopback interface.
+
+```sh
+cargo test --locked --offline -p sumi-proto web
+cargo test --locked --offline -p sumi-config web
+cargo test --locked --offline --manifest-path user-std/Cargo.toml -p appd --lib only_kokoro_gets_the_web_service
+cargo test --locked --offline --manifest-path user-std/Cargo.toml -p webd -p webfake
+cargo test --locked --offline --manifest-path user-std/Cargo.toml -p kokoro --lib online
+cargo test --locked --offline --manifest-path frameworks/Cargo.toml -p sumi-ai --lib web
+```
+
+| Failing test | Check first |
+| --- | --- |
+| `webd_can_reach_no_window`, `only_kokoro_gets_the_web_service` | Which service or app gained access |
+| `titles_cancel_permission_even_between_two_calls_of_one_answer` | Whether the second request can go out without fresh approval |
+| `partial_broken_or_overlong_web_replies_are_discarded` | The order, header checks and total byte count in `read_web` |
+| `it_connects_to_the_address_that_was_checked`, `each_hop_is_looked_at_again` | Whether every resolved address was checked before connecting |
+| `web_search_finds_sources_and_never_visits_a_result` | Whether extracting a result has begun to make requests |
+| `the_log_has_no_word` | Whether private text reached the service log |
+
+If you change a tool's schema or prompt, inspect the JSON from the
+[`tools` example](../../developers/assistant/using-sumi-ai.md#let-the-model-call-tools).
+Try it with a real model on synthetic questions. Include a search followed by a fetch,
+a page that tells the model to send private text, and a refusal. Compare the model's
+calls with the requests that actually went out. A prompt alone cannot enforce approval.
+
+For the guest check, follow the [test setup](../../engineering/assistant/model-checks.md).
+Run `cargo xtask kokoro-check --arch x86_64` and `cargo xtask kokoro-check --arch aarch64`
+on disposable disks. The [web steps](../../../xtask/src/sdk/shop/kokoro/web.rs)
+use a loopback-only build of `webd` and a synthetic HTTPS server, `webfake`. Expect one
+search and one fetch after the first press, a third request interrupted by Stop, and
+no fourth request after a private read and a refusal. Keep that test build, server
+and test certificate out of the normal image.
 
 ## Review
 

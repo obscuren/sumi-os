@@ -1401,16 +1401,16 @@ const KURAFSD_SERVING: qemu::Step = qemu::Step::Seen {
     text: "serving /sys /bin /usr /applications",
 };
 
-/// `init`'s line for the shipped second stage (phase 10 stage 4, Task 9, R94): its eight
-/// children of `init`, `accountd`, `netd` and `dnsd` (phase 11), `llmd`, `ramfsd`, `logind`,
+/// `init`'s line for the shipped second stage (phase 10 stage 4, Task 9, R94): its nine
+/// children of `init`, `accountd`, `netd` and `dnsd` (phase 11), `llmd`, `webd`, `ramfsd`, `logind`,
 /// `privd` and `consoles`, from `/sys`.
-const NORMAL_SECOND_STAGE: &str = "second stage: 8 services from /sys/etc/services.conf";
+const NORMAL_SECOND_STAGE: &str = "second stage: 9 services from /sys/etc/services.conf";
 
-/// `init`'s line for the login boot's second stage (Task 9): the shipped eight, `checker`,
+/// `init`'s line for the login boot's second stage (Task 9): the shipped nine, `checker`,
 /// `verifytest`, (phase 11 milestone 2) `netcheck`, and (milestone 3) `dnsfake` and
 /// `dnscheck`, (milestone 4) `httpfake` and `ncpeer`, (milestone 5) `stdnet` twice, and (phase
 /// 12) `tlsfake`, and `llmfake`, which `llmd` asks.
-const LOGIN_SECOND_STAGE: &str = "second stage: 19 services from /sys/etc/services.conf";
+const LOGIN_SECOND_STAGE: &str = "second stage: 20 services from /sys/etc/services.conf";
 
 /// The display mode OVMF sets when Limine is not asked for one, as the kernel's `fb` line
 /// gives it: every boot but the copy-cost and consoles boots runs in it (pre-flight ruling F17

@@ -29,6 +29,10 @@
 //! from nowhere stand in a line of their own ([`worked_out`]). The answer goes along with later
 //! questions, and the steps do not.
 //!
+//! **WebFetch and WebSearch** go through the separate web service. The first call waits for
+//! approval in [`Kokoro::web_slip`]. Once the model has seen even one window title, every
+//! call waits for approval until [`Kokoro::new_conversation`]. Later parts of a page are local.
+//!
 //! **A model can offer a file, and only the person saves it.** It is made once, from rows that an app gave, and stands on a
 //! slip with **Save…** and **Don't**. [`Kokoro::save`] gives the [`File`] for the box of the system, and
 //! [`Kokoro::saved`] takes its answer. Until then the line says that nothing is saved, whatever the model says.
@@ -39,15 +43,15 @@
 //!
 //! # How a program uses it
 //!
-//! [`Kokoro`] itself has no window, no handle and no clock. Each call gives the [`Act`]s to do next. All but
-//! [`Act::Ask`] stay on this computer. An act has a [`Ticket`], and its answer comes back with it:
+//! [`Kokoro`] itself has no window, no handle and no clock. Each call gives the [`Act`]s to do next. Only
+//! [`Act::Ask`] and [`Act::Run`] with [`Wants::Web`] can send anything off this computer. An act has a [`Ticket`], and its answer comes back with it:
 //!
 //! | Act | Answer |
 //! |---|---|
 //! | [`Act::ListWindows`] | [`Kokoro::windows`] |
 //! | [`Act::Read`] | [`Kokoro::read`] |
-//! | [`Act::ListModels`] | [`Kokoro::models`] |
-//! | [`Act::Run`] | [`Kokoro::windows`], [`Kokoro::read`] or [`Kokoro::found`], as [`Wants`] says |
+//! | [`Act::ListModels`] | [`Kokoro::models_with_web`], or [`Kokoro::models`] without web access |
+//! | [`Act::Run`] | [`Kokoro::windows`], [`Kokoro::read`], [`Kokoro::found`] or [`Kokoro::web_answer`], as [`Wants`] says |
 //! | [`Act::Ask`] | [`Kokoro::taken`] if the service took it, and [`Kokoro::piece`] until [`Piece::End`](sumi_ai::Piece::End) or an error |
 //!
 //! **Give every act its answer, or an error.** Without one Kokoro waits. When a thread cannot start,
@@ -107,6 +111,7 @@
 mod apps;
 mod clock;
 mod finding;
+mod online;
 mod panel;
 mod shown;
 mod slip;
@@ -121,6 +126,7 @@ mod window;
 mod work;
 
 pub use clock::{Clock, clock};
+pub use online::WebSlip;
 pub use panel::commands;
 pub use shown::{Goes, Identity, Part};
 pub use slip::File;

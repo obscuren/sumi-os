@@ -87,7 +87,7 @@ pub static APPS: [SystemApp; SYSTEM_APPS] = [
             sheet: true,
             programs: true,
             saves: true,
-            view: &["/svc/llm"],
+            view: &["/svc/llm", "/svc/web"],
         },
     },
 ];
@@ -822,11 +822,13 @@ pub(crate) mod tests {
         assert!(sheet.contains("self.launcher=Some(programs)"));
         assert_eq!(places(&code, "l.send_menu(m)"), once("driver/desktop.rs"));
     }
-    /// It starts without any network in round 2. That is where it starts, not a rule for
-    /// ever (assistant design §4.8).
+    /// Only the two services can connect to the network.
     #[test]
     fn round_2_gives_kokoro_no_network() {
-        assert_eq!(kokoro().rights.view, ["/svc/llm"]);
+        assert_eq!(kokoro().rights.view, ["/svc/llm", "/svc/web"]);
+        for path in ["/svc/net", "/svc/dns"] {
+            assert!(!kokoro().rights.view.contains(&path));
+        }
     }
     #[test]
     fn a_copy_of_kokoro_has_no_rights() {
@@ -1288,9 +1290,23 @@ pub(crate) mod tests {
         let names = |names: &[&str]| Ok::<_, ()>(names.iter().map(|&n| n.into()).collect());
         let (kept, missing, _) = bound_or_all(view, |_| names(&["net", "dns"]));
         assert!(kept.is_empty());
-        assert_eq!(missing, ["/svc/llm"]);
-        let (kept, ..) = bound_or_all(view, |_| names(&["llm", "net", "dns"]));
+        assert_eq!(missing, ["/svc/llm", "/svc/web"]);
+        let (kept, missing, _) = bound_or_all(view, |_| names(&["llm", "net", "dns"]));
         assert_eq!(kept, ["/svc/llm"]);
+        assert_eq!(missing, ["/svc/web"]);
+        let (kept, missing, _) = bound_or_all(view, |_| names(&["web"]));
+        assert_eq!(kept, ["/svc/web"]);
+        assert_eq!(missing, ["/svc/llm"]);
+    }
+    #[test]
+    fn only_kokoro_gets_the_web_service() {
+        let with: Vec<_> = APPS
+            .iter()
+            .filter(|app| app.rights.view.contains(&"/svc/web"))
+            .map(|app| app.directory)
+            .collect();
+        assert_eq!(with, ["Kokoro.app"]);
+        assert!(!VIEW.contains(&"/svc/web") && ORDINARY.is_empty());
     }
     /// The model service costs time and money and gets whatever it is asked, so of what the
     /// desktop starts only a terminal, for `ask`, and Kokoro have it. The other applications
@@ -1323,5 +1339,6 @@ pub(crate) mod tests {
         let expected = [("driver/desktop.rs".into(), 2), ("files.rs".into(), 1)];
         assert_eq!(derives, expected);
         assert_eq!(places(&code, "/svc/llm"), []);
+        assert_eq!(places(&code, "/svc/web"), []);
     }
 }

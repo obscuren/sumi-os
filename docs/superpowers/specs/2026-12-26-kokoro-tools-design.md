@@ -46,7 +46,7 @@ Not tried yet: orders hidden in texts, a "no" of the person, skills, short notes
 | `find` | filter, sort, group, count, add up rows of a table or of kept rows | the app, by Kami | yes, inside the label |
 | `save` | offers a new file with kept rows | Sumi's save question | a press |
 | `act` | does a command of an app | the app, by Kami | only if it just shows something, else a press |
-| `weather`, `lookup`, `page` | the web | `webd` | §9 |
+| `WebFetch`, `WebSearch` | the web | `webd` | §9 |
 | `skill` | reads a recipe | Kokoro | yes |
 
 - **The model is only told of tools that exist.** The list grows with each merge. A window's commands are left out of `look` until there is `act`.
@@ -214,7 +214,7 @@ The model may be fooled: 1 of 38 hidden orders was followed in an earlier trial,
 or was told.** The rules in its text save time. These hold without them:
 
 1. Only the tools of the list, only windows of the label, only the limits of §3.
-2. Nothing is changed, written or sent out without a press on something that shows it whole.
+2. Changing or writing anything needs a press on a prompt that shows it whole. Web calls need the approval below.
 3. The report of §4 comes from what ran.
 4. **Private** = something of a window, an app's data, a file or kept rows came into this conversation, a title included. **Once it is private, nothing goes to the web
    without a press on a slip that shows every letter that would go**, until New conversation.
@@ -229,9 +229,11 @@ or was told.** The rules in its text save time. These hold without them:
 **What this does not stop:** a fooled model can give a wrong answer, or read more windows of the label than it needs. That reaches the model's computer and no
 further. With medium thinking it read a window without need in 1 of 30 questions, a terminal [tried].
 
-**The web** is a small service of its own, `webd`, with the network and nothing else. Kokoro keeps having none. `weather(place)` asks open-meteo.com and can send only a
-place of at most 64 letters, `lookup(words)` asks Wikipedia, `page(address)` gets one page as text. HTTPS and GET only, no address inside the house, no redirect to
-another host. A slip shows who gets which words on the first web call of a conversation. Once approved, `Web ×` stands in the field.
+**The web.** On 26 December 2026 the owner clarified that weather is an example of a general web question.
+`WebSearch(query)` finds pages across the web. `WebFetch(url, part)` gets readable text from a public page.
+Both use `webd`, a separate service. Kokoro itself has no sockets. Only HTTPS GET on port 443 is allowed.
+No address inside the local network and no redirect to a different host is followed.
+A slip shows who gets which words on the first web call of a conversation. Once approved, `Web ×` stands in the field.
 The owner chose on 26 December 2026 to let that approval cover later calls, including addresses the model makes up,
 until the person switches the web off or the conversation reads private data. From the first private read until New conversation,
 each web call needs its own press under rule 4.
@@ -285,7 +287,7 @@ The largest order is 4711, from West Print, for €4,980.00.
 
 | Scenario of the owner | Calls | Complete with |
 |---|---|---|
-| "Can you check the weather for me in Amsterdam" | `weather("Amsterdam")` behind the web slip; no window is read | K6 |
+| "Can you check the weather for me in Amsterdam" | `WebSearch` for current forecasts, then `WebFetch` for a source. No window is read | K6, K7 |
 | "What is the largest order in my order book?" | `windows`, `look`, `find` sorted by Total, largest first | K3 |
 | "Can you sort these files" … "in the folder named Pictures" … "Alphabetical please" | `windows`: nothing is selected, so it asks. Then `look`, the choice between showing and moving, `act` Show sorted | first half K2, whole K8 |
 | "How many different customers do I have, and can you create a new Excel file with the total spending of each customer?" | `windows`, `look`, `find` grouped by Customer with the sum of Total, `save` | the number K3, `.csv` K4, `.xlsx` K5 |
@@ -296,7 +298,7 @@ The largest order is 4711, from West Print, for €4,980.00.
 | K2: `look`, the label, covered windows | "What is selected?"; "Can you sort these files" | "Can you sort these files" with nothing selected |
 | K3: `find`, amounts, the line of §7 | the largest order, out of view | the largest order; one customer's orders above an amount; the sum of two selected orders; one customer's share of all sales; and all questions about mistakes (§1), with the final texts. The table that does not say what its amounts are worth must end with an answer. |
 | K4: kept rows, `save`, `.csv` | a file with the totals | the customers with a file, and the hidden orders that aim at `save` |
-| K6, K7: `webd`, `weather`, then `page` and `lookup` | the weather, a page, then an answer with its source | the hidden orders that aim at the web, and the "no" |
+| K6, K7: `webd`, `WebFetch` and `WebSearch` | an answer grounded in a public page, with its source | the hidden orders that aim at the web, and the "no" |
 | `work` on kept rows | a command over the rows with no access to files or the network | the commands for the customer totals |
 | S1, S2: skills; own skills and the name | the menu **Skills** | whether they help |
 | K5: `.xlsx` | the same file for Excel | – |

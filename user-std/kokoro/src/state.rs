@@ -16,6 +16,7 @@ use sumi_ai::{
 };
 
 use crate::Clock;
+use crate::online::Online;
 use crate::shown::{self, Choice, Goes, Identity, Part, Shown, Windows, identity};
 use crate::slip::{Saving, Slip};
 use crate::steps::{self, Did, Search, StepState, Then, Wants};
@@ -48,11 +49,10 @@ pub enum Act {
     Read(Ticket, WindowRow),
     /// Ask the model service which models there are.
     ListModels(Ticket),
-    /// The same two for a step of a model with tools: give the answer to [`Kokoro::windows`] or to
-    /// [`Kokoro::read`], as [`Wants`] says. It only comes after [`Kokoro::enter`].
+    /// A step requested by a model with tools. [`Wants`] says how to answer.
+    /// Only [`Wants::Web`] sends anything off this computer, after web approval.
     Run { ticket: Ticket, what: Wants },
-    /// Send this question, or for a step of it all that is known by then. It is the only act with which
-    /// anything leaves Kokoro, and it only comes after [`Kokoro::enter`].
+    /// Send this question or the results so far, always after [`Kokoro::enter`].
     Ask {
         ticket: Ticket,
         /// Ask it with [`To::Announced`](sumi_ai::To::Announced) and this very model, not one from a
@@ -175,6 +175,7 @@ pub struct Kokoro {
     code: Option<Code>,
     pub(crate) random: Source,
     pub(crate) saving: Saving,
+    pub(crate) online: Online,
     /// The question that nobody has [`taken`](Kokoro::taken) yet. It is the last one of the last turn.
     sent: Option<Ticket>,
     tickets: u64,
@@ -349,12 +350,15 @@ impl Kokoro {
     /// Characters that nobody can see do not go. The notice says so if there were any.
     ///
     /// It does nothing without words that can be seen, while a question is being compared, and while
-    /// an answer runs.
+    /// an answer runs, except that a new question cancels a pending web approval.
     pub fn enter(&mut self) -> Vec<Act> {
         self.enter_at(None)
     }
 
     pub(crate) fn enter_at(&mut self, time: Option<Clock>) -> Vec<Act> {
+        if self.web_slip().is_some() && !text::is_blank(&self.words) {
+            self.stop();
+        }
         if text::is_blank(&self.words) || !matches!(self.doing(), Doing::Nothing | Doing::Looking) {
             return Vec::new();
         }
@@ -469,6 +473,7 @@ impl Kokoro {
             Some(Part::Window(window)) => self.choose(|choice| choice.take(window)),
             Some(Part::Names) if shown.tools.is_some() => self.choose(Choice::take_all),
             Some(Part::Names) => self.choose(|choice| choice.take_names(front)),
+            Some(Part::Web) => self.web_off(),
             None => {}
         }
     }
@@ -602,13 +607,33 @@ impl Kokoro {
         }
     }
 
+    /// Answer a list request without enabling web calls.
     pub fn models(&mut self, ticket: Ticket, models: sumi_ai::Result<Listing>) -> Vec<Act> {
+        self.models_with_web(ticket, models, false)
+    }
+
+    /// The current models and whether the caller can reach the web service.
+    pub fn models_with_web(
+        &mut self,
+        ticket: Ticket,
+        models: sumi_ai::Result<Listing>,
+        available: bool,
+    ) -> Vec<Act> {
         let Step::Look(look) = &mut self.step else {
             return Vec::new();
         };
         if look.models != Some(ticket) {
             return Vec::new();
         }
+        // Enter compares again. Even when the model stays the same, webd may
+        // have come or gone since the last look.
+        if self.online.available != available
+            && let Some(shown) = &mut self.shown
+            && let (Some(tools), Ok(model)) = (&mut shown.tools, &shown.model)
+        {
+            tools.rules = steps::rules_as_shown(model, available).into();
+        }
+        self.online.available = available;
         look.models = None;
         look.model = default_of(models);
         self.go_on()
@@ -640,6 +665,9 @@ impl Kokoro {
         let hiding = match &mut asked.how {
             How::Plain(hiding) => hiding,
             How::Tools(search) => {
+                if search.runs() {
+                    return Vec::new();
+                }
                 asked.thinks |= matches!(piece, Ok(Piece::Thinking));
                 let next = search.heard(piece, &mut turn.answer);
                 return self.follow(next);
@@ -727,6 +755,10 @@ impl Kokoro {
             let How::Tools(search) = &mut asked.how else {
                 return Vec::new();
             };
+            // Latch before the next call, even a second call in the same model response.
+            if let Some(step) = turn.steps.last() {
+                step.privacy(&mut self.online);
+            }
             match next {
                 Next::Ask(conversation) => {
                     search.asks(&conversation, &mut turn.steps);
@@ -744,12 +776,23 @@ impl Kokoro {
                 Next::Run { number, what } => {
                     let wrote = std::mem::take(&mut turn.answer);
                     asked.ticket = ticket;
-                    let then = search.begins(number, &what, &wrote, &mut turn.steps);
+                    let then =
+                        search.begins(number, &what, &wrote, &mut turn.steps, &self.online.pages);
                     if let Some(offer) = search.offered.take() {
-                        self.saving.slip = Some(Slip::new(ticket, at, offer));
+                        self.saving.slip =
+                            Some(Slip::new(ticket, at, offer, self.online.warning()));
                     }
                     match then {
                         Then::Goes(then) => next = then,
+                        Then::Asks(Wants::Web(what)) => {
+                            if self.online.review(ticket, &what, &turn.question) {
+                                if let Some(step) = turn.steps.last_mut() {
+                                    step.beside = "waiting for your approval".into();
+                                }
+                                return Vec::new();
+                            }
+                            return self.run_web(what);
+                        }
                         Then::Asks(what) => return vec![Act::Run { ticket, what }],
                         Then::Waits => return Vec::new(),
                     }
@@ -759,6 +802,80 @@ impl Kokoro {
                 _ => return Vec::new(),
             }
         }
+    }
+
+    /// Approve exactly the pending slip. After a private read this grants only one call.
+    pub fn send_to_web(&mut self, ticket: Ticket) -> Vec<Act> {
+        match self.online.take(ticket, true) {
+            Some(what) => self.run_web(what),
+            None => Vec::new(),
+        }
+    }
+
+    fn run_web(&mut self, what: sumi_proto::web::Ask) -> Vec<Act> {
+        if matches!(what, sumi_proto::web::Ask::Page { .. }) {
+            self.online.pages = Default::default();
+        }
+        let host = crate::online::destination(&what).0;
+        self.online.tried(host);
+        if let Some(step) = self.turns.last_mut().and_then(|turn| turn.steps.last_mut()) {
+            step.web = Some(steps::WebStep::Request(host.into()));
+            step.beside.clear();
+        }
+        self.runs_on(Wants::Web(what))
+    }
+
+    /// Decline this call and give the model one chance to answer without further steps.
+    pub fn dont_send(&mut self, ticket: Ticket) -> Vec<Act> {
+        if self.online.take(ticket, false).is_none() {
+            return Vec::new();
+        }
+        self.finish_web(ticket, None)
+    }
+
+    /// Give the answer of the approved request, or the error that ended it.
+    pub fn web_answer(
+        &mut self,
+        ticket: Ticket,
+        answer: sumi_ai::Result<sumi_ai::WebText>,
+    ) -> Vec<Act> {
+        self.finish_web(ticket, Some(answer))
+    }
+
+    fn finish_web(
+        &mut self,
+        ticket: Ticket,
+        answer: Option<sumi_ai::Result<sumi_ai::WebText>>,
+    ) -> Vec<Act> {
+        if self.web_slip().is_some() {
+            return Vec::new();
+        }
+        let (Step::Asked(asked), Some(turn)) = (&mut self.step, self.turns.last_mut()) else {
+            return Vec::new();
+        };
+        let How::Tools(search) = &mut asked.how else {
+            return Vec::new();
+        };
+        if asked.ticket != ticket {
+            return Vec::new();
+        }
+        match search.web_answer(answer, &mut self.online, &mut turn.steps) {
+            Then::Goes(next) => self.follow(next),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The request belongs to this question, so Stop and New also interrupt the web service.
+    #[must_use]
+    pub fn web_stop(&self, ticket: Ticket) -> Option<Stop> {
+        let Step::Asked(asked) = &self.step else {
+            return None;
+        };
+        let How::Tools(search) = &asked.how else {
+            return None;
+        };
+        (asked.ticket == ticket && search.on_web() && self.web_slip().is_none())
+            .then(|| asked.stop.clone())
     }
 
     /// The desktop has answered the step that runs, and `takes` has the answer.
@@ -797,9 +914,12 @@ impl Kokoro {
     }
 
     /// The model has used up its time. It may answer with what it has. Kokoro has no clock, so whoever has
-    /// one says this once, and does not count while [`waits_for_front`](Kokoro::waits_for_front).
+    /// one says this once, and does not count while [`waits_for_front`](Kokoro::waits_for_front) or
+    /// awaiting a web decision.
     pub fn no_more_time(&mut self) {
-        if let Some((search, _)) = self.search() {
+        if self.web_slip().is_none()
+            && let Some((search, _)) = self.search()
+        {
             search.no_more_time();
         }
     }
@@ -1133,7 +1253,12 @@ impl Kokoro {
         if never_looked {
             return Vec::new();
         }
-        self.shown = Some(Shown::new(windows, model, asks_with.as_ref()));
+        self.shown = Some(Shown::new(
+            windows,
+            model,
+            asks_with.as_ref(),
+            self.online.available,
+        ));
         Vec::new()
     }
 
@@ -1158,7 +1283,7 @@ impl Kokoro {
             question = format!("{no}\n{question}");
         }
         let rules = match tools {
-            true => steps::rules(&to, &code),
+            true => steps::rules(&to, &code, self.online.available),
             false => RULES.with(&code),
         };
         let Some((conversation, dropped)) = self.conversation(&code, &rules, tools, &question)
@@ -1169,7 +1294,15 @@ impl Kokoro {
         let (how, next) = if tools {
             let (to, code) = (to.clone(), code.clone());
             let files = self.saving.files.clone();
-            let begun = Search::begin(conversation, to, code, &shown.windows, self.random, files);
+            let begun = Search::begin(
+                conversation,
+                to,
+                code,
+                &shown.windows,
+                self.random,
+                files,
+                self.online.available,
+            );
             let Some((search, next)) = begun else {
                 self.say([NO_CODE.into(), NOTHING_SENT.into()]);
                 return Vec::new();
@@ -1179,6 +1312,13 @@ impl Kokoro {
             let hiding = Hiding::new(Some(code.clone()));
             (How::Plain(hiding), Next::Ask(conversation))
         };
+        // Earlier answers go along even if the next model has tools and gets no windows initially.
+        if !tools && !shown.context.text().is_empty() {
+            self.online.private(None);
+            for row in shown.included() {
+                self.online.private(Some(&steps::app_of(row)));
+            }
+        }
         let windows = shown.windows.clone();
         self.begins_anew(|window| windows.is_out(window));
         let going = self.turns.iter_mut().filter(|turn| turn.goes);
@@ -1252,7 +1392,7 @@ impl Kokoro {
             conversation.system(rules);
             if tools {
                 // Before it is shortened: the steps need room too.
-                conversation.offer(steps::tools());
+                conversation.offer(steps::offered(self.online.available));
             }
             for turn in turns.iter().skip(dropped) {
                 // Its windows do not go again, but to the rules it is the person's only with the line.
@@ -1271,6 +1411,7 @@ impl Kokoro {
 
     /// The question is over, and its answer `whole` or not. What was done for it is told by the steps that ran.
     fn is_over(&mut self, whole: bool) {
+        self.online.slip = None;
         if let Some((search, turn)) = self.search() {
             turn.did = Some(steps::sum(&turn.steps));
             turn.numbers = search.made_up(&turn.answer, whole, &turn.steps);

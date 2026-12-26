@@ -5,7 +5,8 @@ use super::*;
 use crate::code::tests::k7qd;
 use crate::{Conversation, Date, Piece, now};
 
-const ALL: Tools = Tools(Tools::WINDOWS.0 | Tools::LOOK.0 | Tools::FIND.0 | Tools::SAVE.0);
+const LOCAL: Tools = Tools(Tools::WINDOWS.0 | Tools::LOOK.0 | Tools::FIND.0 | Tools::SAVE.0);
+const ALL: Tools = Tools(LOCAL.0 | Tools::WEB_FETCH.0 | Tools::WEB_SEARCH.0);
 const HERE: About<'_> = About {
     place: "another computer (My Mac)",
     called: Some("Qwen3.8 27B"),
@@ -72,8 +73,16 @@ fn the_tools_are_the_tried_ones() {
     }
     let list = ALL.list();
     let names: Vec<_> = list.iter().map(|tool| tool.name.as_str()).collect();
-    assert_eq!(names, ["windows", "look", "find", "save"]);
-    for tool in list {
+    assert_eq!(
+        names,
+        ["windows", "look", "find", "save", "WebFetch", "WebSearch"]
+    );
+    for tool in &list {
+        assert!(tool.name.len() <= TOOL_NAME_MAX);
+        assert!(tool.text.len() <= TOOL_TEXT_MAX);
+        assert!(tool.schema.len() <= SCHEMA_MAX);
+    }
+    for tool in LOCAL.list() {
         let known = tried
             .iter()
             .map(|entry| &entry["function"])
@@ -82,27 +91,22 @@ fn the_tools_are_the_tried_ones() {
         assert_eq!(known["description"], tool.text.as_str());
         let schema: Value = serde_json::from_str(&tool.schema).unwrap();
         assert_eq!(known["parameters"], schema, "{}", tool.name);
-        // They fit the protocol.
-        assert!(tool.name.len() <= TOOL_NAME_MAX);
-        assert!(tool.text.len() <= TOOL_TEXT_MAX);
-        assert!(tool.schema.len() <= SCHEMA_MAX);
     }
     assert_eq!(Tools::WINDOWS.list().len(), 1);
     assert!(Tools::default().list().is_empty());
 }
 
-/// With all tools they are the tried ones, but for the first paragraph, and what nobody can offer
-/// yet.
+/// With the original window and file tools the tried rules stay the same except for the first
+/// paragraph and what nobody can offer yet.
 #[test]
 fn the_rules_are_the_tried_ones() {
-    let rules = ALL.rules(&HERE, &k7qd());
-    let tried = without_the_rest(&tried("rules")).replace("CODE", "K7QD");
+    let rules = LOCAL.rules(&HERE, &k7qd());
+    let tried = without_the_rest(&tried("rules"))
+        .replace("CODE", "K7QD")
+        .replace("- Send to the web only what the question needs.\n", "");
     let (_, tried) = tried.split_once("\n\n").unwrap();
-    let left_out = |line: &&str| !line.starts_with("- Send to the web");
-    let kept: Vec<_> = tried.lines().filter(left_out).collect();
-    assert_eq!(kept.len() + 1, tried.lines().count());
     let (itself, rest) = rules.split_once("\n\n").unwrap();
-    assert_eq!(rest.lines().collect::<Vec<_>>(), kept);
+    assert_eq!(rest, tried);
     assert!(!rest.ends_with('\n'));
     assert_eq!(
         itself,
@@ -111,6 +115,114 @@ fn the_rules_are_the_tried_ones() {
          You can do what your tools do, and nothing else. You see no screen, only what a tool gives you. \
          You remember this conversation until the user starts a new one, and nothing after that."
     );
+}
+
+#[test]
+fn the_web_tools_are_only_offered_with_their_rules() {
+    let rule = "- Send to the web only what the question needs.";
+    for tool in [Tools::WEB_FETCH, Tools::WEB_SEARCH] {
+        assert!(tool.rules(&HERE, &k7qd()).contains(rule));
+    }
+    assert!(!LOCAL.rules(&HERE, &k7qd()).contains(rule));
+    let rules = ALL.rules(&HERE, &k7qd());
+    assert!(!rules.contains("- Begin with windows."));
+    assert!(rules.contains("For a web question, leave windows alone."));
+    assert!(rules.contains("Cite"));
+    assert!(rules.contains("snippets"));
+    let order = "If the user gives no URL, use WebSearch first. Fetch a result URL to check the facts. Do not guess addresses.";
+    assert!(rules.contains(order));
+    assert!(rules.contains("For web questions only: If the user gives no URL"));
+    assert!(rules.contains("Open the most relevant link before searching again."));
+    for tool in [Tools::WEB_FETCH, Tools::WEB_SEARCH] {
+        let rules = tool.rules(&HERE, &k7qd());
+        assert!(rules.contains("distinguish predictions from observations"));
+    }
+    for tools in [LOCAL, Tools::WEB_FETCH, Tools::WEB_SEARCH] {
+        assert!(!tools.rules(&HERE, &k7qd()).contains(order));
+    }
+    assert_eq!(rules.matches(rule).count(), 1);
+    let list = (Tools::WEB_FETCH | Tools::WEB_SEARCH).list();
+    let schema = |i: usize| serde_json::from_str::<Value>(&list[i].schema).unwrap();
+    assert_eq!(schema(0)["required"], json!(["url"]));
+    assert_eq!(schema(0)["properties"]["part"]["minimum"], 1);
+    assert_eq!(schema(0)["properties"]["part"]["maximum"], u32::MAX);
+    assert_eq!(schema(1)["required"], json!(["query"]));
+    for tool in &list {
+        assert!(
+            Request::read(LOCAL, &call(&tool.name, "{}"))
+                .unwrap_err()
+                .contains("no tool")
+        );
+    }
+    assert!(read("weather", r#"{"place":"Amsterdam"}"#).is_err());
+}
+
+#[test]
+fn the_search_words_are_preserved_and_fit() {
+    for text in ["São Tomé & Co?x=1", "  space  ", &"🌦".repeat(64)] {
+        let q = json!({"query":text}).to_string();
+        assert_eq!(read("WebSearch", &q), Ok(Request::WebSearch(text.into())));
+    }
+    assert!(read("WebSearch", &json!({"query":"x".repeat(257)}).to_string()).is_err());
+    for args in [
+        r#"{}"#,
+        r#"{"query":""}"#,
+        r#"{"query":" \u00a0 "}"#,
+        r#"{"query":"one\ntwo"}"#,
+        r#"{"query":"one\u007f"}"#,
+        r#"{"query":"A","region":"B"}"#,
+        r#"{"query":"A","query":"B"}"#,
+        r#"{"query":7}"#,
+    ] {
+        assert!(read("WebSearch", args).is_err(), "{args}");
+    }
+}
+
+#[test]
+fn the_page_is_https_whole_without_its_fragment_and_has_a_part() {
+    let url = "https://page.example/q?x=%20";
+    let args = json!({"url":format!("{url}#local")});
+    assert_eq!(
+        read("WebFetch", &args.to_string()),
+        Ok(Request::WebFetch {
+            url: url.into(),
+            part: 1
+        })
+    );
+    let args = json!({"url":url,"part":3});
+    assert_eq!(
+        read("WebFetch", &args.to_string()),
+        Ok(Request::WebFetch {
+            url: url.into(),
+            part: 3
+        })
+    );
+    for part in [
+        json!(0),
+        json!(-1),
+        json!(1.5),
+        json!(4294967296u64),
+        json!("2"),
+    ] {
+        assert!(read("WebFetch", &json!({"url":url,"part":part}).to_string()).is_err());
+    }
+    for url in [
+        "http://page.example/",
+        "https://page.example:90/",
+        "https://x@page.example/",
+        "https://page.example/é",
+        "https://page.example/a b",
+        "https://127.0.0.1/",
+    ] {
+        assert!(
+            read("WebFetch", &json!({"url":url}).to_string()).is_err(),
+            "{url}"
+        );
+    }
+    let head = "https://page.example/";
+    let long = format!("{head}{}", "a".repeat(2048 - head.len()));
+    assert!(read("WebFetch", &json!({"url":long}).to_string()).is_ok());
+    assert!(read("WebFetch", &json!({"url":long+"a"}).to_string()).is_err());
 }
 
 #[test]
@@ -147,7 +259,17 @@ fn the_rules_name_no_tool_that_is_not_offered() {
     let words = rest.split(|c: char| !c.is_ascii_alphanumeric());
     for word in words {
         let word = word.to_ascii_lowercase();
-        let none = ["find", "save", "act", "web", "weather", "lookup", "page"];
+        let none = [
+            "find",
+            "save",
+            "act",
+            "web",
+            "weather",
+            "lookup",
+            "page",
+            "webfetch",
+            "websearch",
+        ];
         assert!(!none.contains(&word.as_str()), "{word}");
     }
     assert!(!rest.contains("CODE"));
@@ -277,8 +399,12 @@ fn the_time_is_a_sentence() {
 /// A call for each argument of each tool, made from the table.
 #[test]
 fn every_schema_reads_its_own_example() {
-    fn example(kind: &Kind) -> Vec<Value> {
-        match kind {
+    fn example(argument: &Argument) -> Vec<Value> {
+        match &argument.kind {
+            Kind::Text if argument.name == "url" => vec![
+                "https://page.example/".into(),
+                "https://other.example/a?b=c".into(),
+            ],
             Kind::Text => vec!["@abc1".into(), "@x12".into()],
             Kind::OneOf(all) => all.iter().map(|one| (*one).into()).collect(),
             Kind::YesNo => vec![true.into(), false.into()],
@@ -291,7 +417,7 @@ fn every_schema_reads_its_own_example() {
         }
     }
     fn whole(arguments: &[Argument]) -> Map<String, Value> {
-        let first = |a: &Argument| (a.name.into(), example(&a.kind).remove(0));
+        let first = |a: &Argument| (a.name.into(), example(a).remove(0));
         arguments.iter().map(first).collect()
     }
     for spec in TABLE {
@@ -302,7 +428,7 @@ fn every_schema_reads_its_own_example() {
         for start in [&least, &whole(spec.arguments)] {
             assert!(read(spec.name, &Value::from(start.clone()).to_string()).is_ok());
             for argument in spec.arguments {
-                for value in example(&argument.kind) {
+                for value in example(argument) {
                     let mut some = start.clone();
                     some.insert(argument.name.into(), value);
                     let text = Value::from(some).to_string();
@@ -403,7 +529,7 @@ fn a_key_twice_is_refused() {
 fn an_invented_tool_is_told_the_real_ones() {
     assert_eq!(
         told("search", "{}"),
-        "Sumi: There is no tool \"search\". There are: windows, look, find, save."
+        "Sumi: There is no tool \"search\". There are: windows, look, find, save, WebFetch, WebSearch."
     );
     // One that exists and was not offered is none.
     let look = call("look", r#"{"window":"@a1"}"#);
@@ -530,6 +656,11 @@ fn debug_shows_no_call() {
     let shown = [
         format!("{:?}", read("find", secret).unwrap()),
         format!("{:?}", read("look", r#"{"window":"@sec1"}"#).unwrap()),
+        format!("{:?}", read("WebSearch", r#"{"query":"secret"}"#).unwrap()),
+        format!(
+            "{:?}",
+            read("WebFetch", r#"{"url":"https://page.example/secret"}"#).unwrap()
+        ),
         format!("{:?}", conversation),
         format!("{:?}", conversation.entries().collect::<Vec<_>>()),
         format!("{:?}", Piece::Call(call("secret", secret))),
@@ -574,7 +705,7 @@ fn random_arguments_never_panic() {
     ];
     for _ in 0..20_000 {
         let text: String = (0..next(14)).map(|_| words[next(words.len())]).collect();
-        for name in ["windows", "look", "find", ""] {
+        for name in ["windows", "look", "find", "WebFetch", "WebSearch", ""] {
             if let Err(said) = read(name, &text) {
                 assert!(said.starts_with("Sumi: ") && !said.contains('\n'));
             }

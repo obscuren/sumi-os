@@ -1,13 +1,13 @@
 [subsystem]
 id = "assistant"
 name = "Kokoro, the assistant"
-description = "Sumi's assistant: its command ask, the model service llmd and the framework sumi-ai"
+description = "Sumi's assistant: its command ask, the services llmd and webd and the framework sumi-ai"
 
 [documentation]
 users = ["asking-a-model"]
 developers = ["using-sumi-ai"]
 administration = ["setting-up-models"]
-internals = ["llmd"]
+internals = ["llmd", "webd"]
 contributing = ["changing-the-protocol"]
 engineering = ["model-checks"]
 reference = ["ask-command", "models-file", "model-service-protocol", "web-service-protocol"]

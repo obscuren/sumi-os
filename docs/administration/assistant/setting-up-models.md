@@ -5,7 +5,7 @@ audience: administration
 subsystem: assistant
 topic: setting-up-models
 status: current
-verified_at: "ee52c4ff657887f1c1a7f9086a7f01fdf1297cbf"
+verified_at: "25a650388a44a782a215845653dd9a1a3665eca9"
 order: 10
 sources:
   - user-std/llmd/src/models.rs
@@ -23,6 +23,10 @@ sources:
   - user-std/kokoro/src/clock.rs
   - user-std/kokoro/src/main.rs
   - user-std/kokoro/src/state.rs
+  - user-std/kokoro/src/online.rs
+  - user-std/kokoro/src/steps.rs
+  - user-std/webd/src/
+  - crates/sumi-proto/src/web.rs
   - xtask/src/kura.rs
 ---
 
@@ -288,6 +292,19 @@ over all rows. Kokoro can keep search results in memory for later questions in t
 The model can offer those rows as a new CSV file. Saving needs a press on **Save…** and confirmation in
 Sumi's own box. Check `place` and `address` again before you set `tools = true`.
 
+**A local model can ask to send data off this computer.** With `tools = true` and
+`/svc/web` available, Kokoro offers both web tools. `webd` sends search words to
+`html.duckduckgo.com` and can read public HTTPS pages chosen by the model. The first
+approval covers later searches and addresses in this conversation, including addresses
+the model invents. **Web ×** withdraws that approval. Once the model has read private
+data, even a window title, Kokoro asks before every web request until **New conversation**.
+Avoid putting secrets in the question itself. The window rule cannot identify those.
+
+To stop offering all tools for this model, set `tools = false` and check the new entry with
+`ask -l`. Start a new conversation in Kokoro. This does not recall data already sent.
+There is no per-model list of web destinations. The address in the model file limits
+where `llmd` asks the model.
+
 **Set it only if the server can do it.** It must know `tools` in the "chat completions" interface, and
 the model must be made for them. `llmd` does not try it out. A server that does not know them can
 refuse the question, or ignore them.
@@ -352,6 +369,9 @@ short`, `cancelled` or `failed`.
 | `effort`, `temperature`, `top_p` and `top_k`, if the entry has them | With each question | The same |
 | The tools that a program offers, the model's calls, and what came of them | With each question of a program that offers tools | The same |
 | A request for the list of models, with nothing of the question | Before each question, if the entry has no `model` | The same |
+| Search words | Kokoro sends an approved search | `html.duckduckgo.com` over HTTPS |
+| The path and query in a page address | Kokoro requests the first part under web approval | The chosen website over HTTPS, including redirects on that host |
+| Website names | Name resolution and connection setup | The DNS server and the site. Others on the path may see the names. |
 | The server's name | It is looked up, and sent when the `https` connection starts | Your DNS server, and the server. Others on the way can read it. |
 
 `llmd` adds nothing else to a question: not the name of the person, not `place` or `called`, and no name
@@ -393,6 +413,16 @@ always a safe state.
 
 The change holds from the next question. An answer that is under way goes on to its end.
 What was already sent stays with the server.
+
+### When only web requests fail
+
+Check a fresh conversation with a harmless search. Read the recipient and query before
+pressing **Send**. An administrator can look for `webd` in the boot log. A service missing
+at desktop startup can leave Kokoro without web tools for that session. Login and local
+tools still work. Check the clock, DNS, access to public TCP port 443 and the system trust
+store if a page fails. A private address or a redirect to another host is refused even
+when that address is allowed for a model. A search site can also refuse automated queries
+or change its page format. A refusal says nothing about whether matching pages exist.
 
 ## If it does not work
 

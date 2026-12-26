@@ -15,6 +15,7 @@ use crate::{
     qemu::{Protected, Step},
 };
 use std::{fs, path::Path};
+mod web;
 
 /// Where `llmfake` keeps the questions, for `shelltest`'s shell.
 const LLMFAKE: &str = "\
@@ -26,7 +27,23 @@ args = --keep /tmp/asked
 restart = never
 stop_wait = 1
 ns = /boot /svc/net /tmp
+
+[service webfake]
+parent = init
+program = /sys/services/webfake
+restart = never
+stop_wait = 1
+ns = /boot /svc/net /tmp
 ";
+const HOSTS: &str = "\
+127.0.0.1 html.duckduckgo.com
+127.0.0.1 page.example
+127.0.0.1 other.example
+127.0.0.1 bad.example
+10.0.2.2 inside.example
+";
+const WEBD: &str = "program = /sys/services/webd\n";
+const CHECK_WEBD: &str = "program = /sys/services/webd-check\n";
 /// `/etc/models.toml`: the first model of `user/testconf/models.toml`, and the same one with tools.
 const MODELS: &str = r#"default = "fake"
 
@@ -162,7 +179,13 @@ fn calls_chosen() -> String {
 /// all is well. So `llmfake` counts those tries in the log. On a slow machine one can fail. But Kokoro comes
 /// to the front six times before anything is asked in it, and nine times after. With six such lines most
 /// first tries failed, and a machine that is too slow for that fails too.
-const FAIL_ON: [(&str, &str); 3] = [
+const FAIL_ON: [(&str, &str); 9] = [
+    ("webfake", "webfake: FAIL"),
+    ("init", "webfake crashed"),
+    ("init", "webd crashed"),
+    ("webd", "Amsterdam"),
+    ("webd", "page.example"),
+    ("webd", "duckduckgo"),
     ("llmfake", "llmfake: FAIL "),
     ("init", "llmfake crashed"),
     ("llmfake", "windows it could not see so far: 6"),
@@ -170,6 +193,10 @@ const FAIL_ON: [(&str, &str); 3] = [
 
 /// The services of the second stage, with `llmfake` after `ramfsd`.
 fn with_llmfake(text: &str) -> Result<String, String> {
+    if text.matches(WEBD).count() != 1 {
+        return Err("expected one webd in the desktop services".into());
+    }
+    let text = text.replacen(WEBD, CHECK_WEBD, 1);
     let (before, ramfsd) = text
         .split_once("[service ramfsd]\n")
         .ok_or("no ramfsd among the services of the desktop")?;
@@ -193,13 +220,22 @@ fn program(root: &Path, guest: Guest, name: &str, options: &[&str]) -> Result<Ve
 fn added(root: &Path, guest: Guest) -> Result<Added, String> {
     let kokoro = program(root, guest, "kokoro", &["--features", "guest-check"])?;
     let llmfake = program(root, guest, "llmfake", &[])?;
+    let webd = program(root, guest, "webd", &["--features", "guest-check"])?;
+    crate::image::check_webd(&webd, true)?;
+    let webfake = program(root, guest, "webfake", &[])?;
     let probe = include_str!("../fixtures/probe.rs");
     let probe = acceptance::app(root, guest, "Probe", probe)?;
-    Ok(with(kokoro, llmfake, probe))
+    Ok(with(kokoro, llmfake, webd, webfake, probe))
 }
 
 /// The same from the programs, and the files of Probe.
-fn with(kokoro: Vec<u8>, llmfake: Vec<u8>, probe: Vec<SysFile>) -> Added {
+fn with(
+    kokoro: Vec<u8>,
+    llmfake: Vec<u8>,
+    webd: Vec<u8>,
+    webfake: Vec<u8>,
+    probe: Vec<SysFile>,
+) -> Added {
     let manifest = include_bytes!("../../../../user-std/kokoro/Kokoro.app/app.toml");
     let file = |path: &str, mode, data| SysFile {
         path: path.into(),
@@ -208,6 +244,13 @@ fn with(kokoro: Vec<u8>, llmfake: Vec<u8>, probe: Vec<SysFile>) -> Added {
     };
     let mut sys = vec![
         file("services/llmfake", 0o755, llmfake),
+        file("services/webd-check", 0o755, webd),
+        file("services/webfake", 0o755, webfake),
+        file(
+            "share/test/web-ca.pem",
+            0o644,
+            include_bytes!("../../../../user-std/webfake/certs/ca.pem").to_vec(),
+        ),
         file("share/test/calls.toml", 0o644, calls_chosen().into_bytes()),
         // The same program for a person's own applications, where it has no rights.
         file("share/test/Kokoro.app/app.toml", 0o644, manifest.to_vec()),
@@ -217,7 +260,10 @@ fn with(kokoro: Vec<u8>, llmfake: Vec<u8>, probe: Vec<SysFile>) -> Added {
     Added {
         name: "kokoro",
         sys,
-        etc: vec![("models.toml".into(), MODELS.into())],
+        etc: vec![
+            ("models.toml".into(), MODELS.into()),
+            ("hosts".into(), HOSTS.into()),
+        ],
         services: with_llmfake,
         kokoro: Some(kokoro),
         fail_on: &FAIL_ON,
@@ -525,8 +571,8 @@ fn looks_up() -> Vec<Act> {
         ),
         key("sendkey ret"),
         log(TALK),
-        llmfake("answered a call, 4 tools, 0 results"),
-        llmfake("answered a result, 4 tools, 1 results"),
+        llmfake("answered a call, 6 tools, 0 results"),
+        llmfake("answered a result, 6 tools, 1 results"),
         // Kokoro has all of it.
         llmfake("an answer is over after 1 step"),
         pause(REST),
@@ -576,8 +622,8 @@ fn looks_into() -> Vec<Act> {
         key("sendkey ret"),
         log(TALK),
         // No answer before had so many results.
-        llmfake("answered a call, 4 tools, 1 results"),
-        llmfake("answered a result, 4 tools, 2 results"),
+        llmfake("answered a call, 6 tools, 1 results"),
+        llmfake("answered a result, 6 tools, 2 results"),
         llmfake("an answer is over after 2 steps"),
         pause(REST),
         See("looked-into", vec![Colour(at((10, 200)), SHEET)]),
@@ -621,8 +667,8 @@ fn searches() -> Vec<Act> {
         See("find-asked", vec![Colour(at((10, 32)), SHEET)]),
         key("sendkey ret"),
         log(TALK),
-        llmfake("answered a call, 4 tools, 2 results"),
-        llmfake("answered a result, 4 tools, 3 results"),
+        llmfake("answered a call, 6 tools, 2 results"),
+        llmfake("answered a result, 6 tools, 3 results"),
         llmfake("an answer is over after 3 steps"),
         pause(REST),
         See("found", vec![Colour(at((10, 200)), SHEET)]),
@@ -736,14 +782,16 @@ fn saves() -> Vec<Act> {
 pub(crate) fn check(root: &Path, guest: Guest) -> Result<(), String> {
     let shots = shots(root, guest, "kokoro", &SMALL)?;
     println!("xtask: pictures of Kokoro: {}", shots.display());
-    let words = words(&SMALL, walk(), &shots);
+    let mut acts = walk();
+    acts.extend(web::walk());
+    let words = words(&SMALL, acts, &shots);
     let ran = boot(
         root,
         guest,
         SMALL.screen,
         added(root, guest)?,
         &steps(&words),
-        LIMIT + SAVES,
+        LIMIT + SAVES + 180,
     );
     tidy(&words);
     ran
@@ -780,10 +828,23 @@ mod tests {
         let shipped = include_str!("../../../../user/testconf/desktop-system.conf");
         assert!(!shipped.contains("llmfake"));
         let text = with_llmfake(shipped).unwrap();
-        assert_eq!(text.replacen(&format!("{LLMFAKE}\n"), "", 1), shipped);
+        assert_eq!(
+            text.replacen(&format!("{LLMFAKE}\n"), "", 1)
+                .replace(CHECK_WEBD, WEBD),
+            shipped
+        );
         let (_, config) = sumi_config::two_stage(first, &text).unwrap();
         let at = |name: &str| config.nodes.iter().position(|n| n.name == name).unwrap();
         assert_eq!(at("llmfake"), at("ramfsd") + 1);
+        assert_eq!(at("webfake"), at("llmfake") + 1);
+        assert_eq!(
+            config.nodes[at("webd")].program.as_deref(),
+            Some("/sys/services/webd-check")
+        );
+        let server = &config.nodes[at("webfake")];
+        assert_eq!(server.program.as_deref(), Some("/sys/services/webfake"));
+        assert_eq!(server.ns, ["/boot", "/svc/net", "/tmp"]);
+        assert!(server.grants.is_empty() && server.net_listen.is_empty());
         let its = &config.nodes[at("llmfake")];
         assert_eq!(its.program.as_deref(), Some("/sys/services/llmfake"));
         assert_eq!(its.args, ["--keep", "/tmp/asked"]);
@@ -881,7 +942,7 @@ mod tests {
             ),
             (
                 include_str!("../../../../user-std/kokoro/src/steps.rs"),
-                "Did::Offered => return Some(\"Nothing is saved yet.\".into()),",
+                "Did::Offered => return Some(format!(\"{source}Nothing is saved yet.\")),",
             ),
             // The model that looks things up.
             (
@@ -1011,8 +1072,8 @@ mod tests {
             gone(),
             frame("1280x87"),
             frame("1280x222"),
-            "75.100  llmfake  llmfake: answered a call, 4 tools, 0 results".to_string(),
-            "75.300  llmfake  llmfake: answered a result, 4 tools, 1 results".to_string(),
+            "75.100  llmfake  llmfake: answered a call, 6 tools, 0 results".to_string(),
+            "75.300  llmfake  llmfake: answered a result, 6 tools, 1 results".to_string(),
             over("75.500", "1 step"),
             frame("380x280"),
             gone(),
@@ -1020,15 +1081,15 @@ mod tests {
             frame("1272x738").replace("serial=1", "serial=5"),
             frame("1280x65").replace("serial=1", "serial=25"),
             frame("1280x222").replace("serial=1", "serial=26"),
-            "85.100  llmfake  llmfake: answered a call, 4 tools, 1 results".to_string(),
-            "85.300  llmfake  llmfake: answered a result, 4 tools, 2 results".to_string(),
+            "85.100  llmfake  llmfake: answered a call, 6 tools, 1 results".to_string(),
+            "85.300  llmfake  llmfake: answered a result, 6 tools, 2 results".to_string(),
             over("85.500", "2 steps"),
             frame("390x290"),
             gone(),
             frame("1280x65").replace("serial=1", "serial=37"),
             frame("1280x222").replace("serial=1", "serial=38"),
-            "95.100  llmfake  llmfake: answered a call, 4 tools, 2 results".to_string(),
-            "95.300  llmfake  llmfake: answered a result, 4 tools, 3 results".to_string(),
+            "95.100  llmfake  llmfake: answered a call, 6 tools, 2 results".to_string(),
+            "95.300  llmfake  llmfake: answered a result, 6 tools, 3 results".to_string(),
             over("95.500", "3 steps"),
             frame("400x300"),
             gone(),
@@ -1136,8 +1197,23 @@ mod tests {
     /// Without one of these the boot would prove less, and pass.
     #[test]
     fn the_check_adds_all_that_it_needs() {
-        let added = with(b"program".to_vec(), b"model".to_vec(), Vec::new());
-        assert_eq!(added.etc, [("models.toml".to_string(), MODELS.into())]);
+        let added = with(
+            b"program".to_vec(),
+            b"model".to_vec(),
+            b"client".to_vec(),
+            b"server".to_vec(),
+            Vec::new(),
+        );
+        assert_eq!(
+            added.etc,
+            [
+                ("models.toml".to_string(), MODELS.into()),
+                ("hosts".into(), HOSTS.into())
+            ]
+        );
+        for line in HOSTS.lines() {
+            assert!(line.starts_with("127.0.0.1 ") || line == "10.0.2.2 inside.example");
+        }
         let calls = calls_chosen().into_bytes();
         let file = added.sys.iter().find(|f| f.path == "share/test/calls.toml");
         assert_eq!(file.unwrap().data, calls);
@@ -1145,6 +1221,9 @@ mod tests {
         assert_eq!(added.kokoro.as_deref(), Some(&b"program"[..]));
         let data = |path: &str| &added.sys.iter().find(|f| f.path == path).unwrap().data;
         assert_eq!(data("services/llmfake"), b"model");
+        assert_eq!(data("services/webd-check"), b"client");
+        assert_eq!(data("services/webfake"), b"server");
+        assert!(data("share/test/web-ca.pem").starts_with(b"-----BEGIN CERTIFICATE-----"));
         let shipped = include_bytes!("../../../../user-std/kokoro/Kokoro.app/app.toml");
         assert_eq!(data("share/test/Kokoro.app/app.toml"), shipped);
         assert_eq!(data("share/test/Kokoro.app/bin/kokoro"), b"program");

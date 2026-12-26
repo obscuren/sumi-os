@@ -2,7 +2,8 @@
 
 Asking a language model, for Sumi's own programs. A program sends a conversation and gets the
 answer in pieces. The administrator decides which models there are. The program names one, or takes
-the default, and never sees an address.
+the default, and never sees the model server's address. A separate service can search the web
+and fetch public pages when the user allows it.
 
 Private, Experimental, application layer. The interface can change in any version. See the
 [changelog](CHANGELOG.md).
@@ -105,7 +106,17 @@ Things to know:
 - **An answer can point at things.** `Context::named` gives each thing in the windows a short name, for
   this question only, and a `Reader` finds the names in the answer. A mark is only to be shown: it says
   what the model wrote, and the model may be wrong or fooled.
-- **Nothing is remembered.** The whole conversation goes with every question. `shorten` drops the
+- **A web request can leave this computer even with a local model.** Offer `Tools::WEB_FETCH` and
+  `Tools::WEB_SEARCH` only with a way to ask permission and when `Web::is_there` succeeds. The
+  program decides when to call `Web::ask`. Kokoro shows the recipient and the exact HTTPS URL or
+  search words before the first request. That approval lasts until the conversation reads private
+  data, including window titles. From then on Kokoro asks before every request. On refusal, give
+  `Looking` the result `Outcome::Declined` and send nothing to the web.
+- **A web reply is outside text.** Use `web_result` for results and `web_error` to explain a failure
+  to the user. For a page, `Pages::keep` stores the last successful reply. Give the model
+  `Pages::part` starting at 1. Later parts need the same URL and use no network. Start with empty
+  `Pages` for each conversation. `Fake::web` scripts replies and `Fake::web_asked` records requests.
+- **The program keeps the conversation.** The whole conversation goes with every question. `shorten` drops the
   oldest turns when it gets too long and says how many went, so that you can tell the person.
 
 ## How it works
@@ -120,8 +131,11 @@ Things to know:
 | `input.rs` | `with_input`: a text from a pipe or a file as text for a question. `visible`: a text without what a person cannot see |
 | `names.rs` | `Names`: the things in a `Context` that have a name, and how the names are drawn and given |
 | `reply.rs` | `Reader` and `read`: an answer as text with its marks, code and lists |
-| `service.rs` | `Service`: the client of `/svc/llm` |
-| `fake.rs` | `Fake`: answers from a script; `another_server`: a model that only looks the same |
+| `tools.rs` | The tools offered to a model, their rules and how to read a call as a `Request` |
+| `looking.rs` | `Looking` keeps the question through the calls and their results |
+| `web.rs` | `Web`, `WebText`, `Pages` and the quoted results of WebFetch and WebSearch |
+| `service.rs` | `Service` connects to `/svc/llm` for models and `/svc/web` for the web |
+| `fake.rs` | `Fake` scripts model and web answers. `another_server` gives a model that only looks the same |
 | `error.rs` | `Error`, in words for a person |
 
 `Service` makes a new connection for each call. A question is sent as turns, a long one in parts, and
@@ -129,6 +143,10 @@ then the name of the model. With `To::Announced` the place goes along, and the m
 gave the `Model`, from which it knows whether the same server is still meant. After that every step of
 the `Answer` asks the service for one piece, so a slow program holds back the model and nothing piles up. The messages and their order are in
 `crates/sumi-proto/src/llm.rs`.
+
+For the web, `Service` sends one approved request and asks for pieces until the end. On a
+failure it discards all the pieces. The protocol is in `crates/sumi-proto/src/web.rs`.
+The same `Stop` can cancel both kinds of request. It cannot recall data already sent.
 
 A `Stop` has a flag and a list of what its questions have open, under one lock. Stopping takes the
 channel out of the list and closes it, both under the lock. A question that ends does the same. So
@@ -138,7 +156,7 @@ gets an error, which becomes `Error::Stopped`, and cannot reach the channel of a
 
 Whose words are whose is said in one way for all: only what follows the line `From the user K7QD:` is from
 the user, where `K7QD` is the code of the conversation. So every message of the user has that line. What
-comes from outside is in quotes on one line (windows) or has `| ` before each line (piped text). It can say
+comes from outside is in quotes (windows and web replies) or has `| ` before each line (piped text). It can say
 `From the user:`, but never with the code: that is drawn until it is in no text that goes, an earlier answer
 included. This is meant to make an order in a text weaker, and does not keep a model from following one. The
 signs of servers are another matter, as a server reads them before the model reads any rule. They are gone
@@ -173,7 +191,8 @@ From the [frameworks design](../../docs/superpowers/specs/2026-12-20-sumi-framew
   limits, errors and stand-in for tests. There is no older framework that could own it: this is the
   first. No other crate has these types. `Role` and the limits are `sumi-proto`'s own.
 - **Outside its scope.** The connection to a model's server, the list of models, and who may ask:
-  `llmd`. How a conversation looks: Kami. What a window says of itself, and who may read that:
+  `llmd`. The network connection and checks on web destinations belong to `webd`.
+  How a conversation looks: Kami. What a window says of itself, and who may read that:
   `sumi-exchange` and `appd`. This crate reads no window. It gets what the program could read. Memory,
   searching in documents, and agents that work on their own: nobody, until something needs them.
   Actions that a person approves come in a later round of the
@@ -186,9 +205,9 @@ From the [frameworks design](../../docs/superpowers/specs/2026-12-20-sumi-framew
   and its text, which Kami and `appd` use too, so there is one definition of both. There are no optional features and no exceptions to the rules.
 - **Visibility and stability.** Private, Experimental. It becomes public when an app outside Sumi's own
   needs it, after a new review.
-- **Capabilities.** `Service` needs `/svc/llm` in the program's view. Without it every call is
-  `Error::NoService`, and the program can go on. `Conversation` and `Fake` need nothing.
-- **Authority.** Linking this crate gives no access to a model, and neither does its metadata. What
+- **Capabilities.** `Service` needs `/svc/llm` in the program's view to ask a model and `/svc/web`
+  to use the web. A missing service gives `Error::NoService`. `Conversation` and `Fake` need nothing.
+- **Authority.** Linking this crate gives no access to a model or the web, and neither does its metadata. What
   starts the program decides, by what it puts in the view. The crate asks for nothing more.
 - **Targets.** aarch64 and x86_64 Sumi. On another system it builds, and `Service` has no models.
 - **Architectural review.** The owner's approval of the assistant design (§4.6) on 23 December 2026.

@@ -17,8 +17,12 @@ use sumi_ai::{
     unfounded, unfounded_in_part, why,
 };
 
+use sumi_ai::{Pages, WebText, web_error, web_result};
+use sumi_proto::web::Ask;
+
 use crate::Turn;
 use crate::finding::{Page, Titles, how_much};
+use crate::online::{Online, destination, visible};
 use crate::shown::{Windows, both_names, identity, no_list};
 use crate::slip::Shared;
 use crate::state::Source;
@@ -27,6 +31,14 @@ use crate::text::name;
 /// The tools that Kokoro can run. It offers no other.
 pub(crate) fn tools() -> Tools {
     Tools::WINDOWS | Tools::LOOK | Tools::FIND | Tools::SAVE
+}
+
+pub(crate) fn offered(web: bool) -> Tools {
+    if web {
+        tools() | Tools::WEB_FETCH | Tools::WEB_SEARCH
+    } else {
+        tools()
+    }
 }
 
 /// So often the desktop may say "not now" while Kokoro is in front.
@@ -72,6 +84,8 @@ pub enum Wants {
     Inside(WindowRow),
     /// Which rows of a table in this window are these. Tell [`Kokoro::found`](crate::Kokoro::found).
     Found(WindowRow, Query),
+    /// An approved request to the web service. Tell [`Kokoro::web_answer`](crate::Kokoro::web_answer).
+    Web(Ask),
 }
 
 /// One thing that a model looked up.
@@ -94,6 +108,18 @@ pub struct Step {
     page: Option<Page>,
     /// The app whose window it told of what is in it.
     app: Option<String>,
+    /// A window list can reveal a title even with no selection.
+    listed: bool,
+    pub(crate) web: Option<WebStep>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum WebStep {
+    Pending,
+    /// Kokoro requested this host, whether or not a connection succeeded.
+    Request(String),
+    Cached(String),
+    Declined,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -128,6 +154,12 @@ impl fmt::Debug for Step {
 }
 
 impl Step {
+    pub(crate) fn privacy(&self, online: &mut Online) {
+        if self.listed || self.app.is_some() {
+            online.private(self.app.as_ref());
+        }
+    }
+
     /// Something came of it for the model.
     pub(crate) fn is_done(&self) -> bool {
         matches!(self.state, StepState::Done | StepState::Part)
@@ -183,11 +215,37 @@ pub(crate) fn sum(steps: &[Step]) -> Did {
 /// The line that Sumi puts under an answer. `None` while the question runs, and for a model without tools.
 #[must_use]
 pub fn did(turn: &Turn) -> Option<String> {
-    let apps = match turn.did.as_ref()? {
+    let did = turn.did.as_ref()?;
+    let mut hosts = Vec::new();
+    let mut tried = Vec::new();
+    let mut cached = Vec::new();
+    for step in &turn.steps {
+        let (host, list) = match &step.web {
+            Some(WebStep::Request(host)) if step.is_done() => (host.as_str(), &mut hosts),
+            Some(WebStep::Request(host)) => (host.as_str(), &mut tried),
+            Some(WebStep::Cached(host)) => (host.as_str(), &mut cached),
+            _ => continue,
+        };
+        if !list.contains(&host) {
+            list.push(host);
+        }
+    }
+    let mut source = String::new();
+    if !hosts.is_empty() {
+        source = format!("Asked {}. ", hosts.join(", "));
+    }
+    if !cached.is_empty() {
+        source.push_str(&format!("From memory, a page from {}. ", cached.join(", ")));
+    }
+    if !tried.is_empty() {
+        source.push_str(&format!("Tried to ask {}. ", tried.join(", ")));
+    }
+    let apps = match did {
+        Did::Nothing if !tried.is_empty() => return Some(format!("{source}Nothing was changed.")),
         Did::Nothing => return Some("Nothing was looked up or changed.".into()),
-        Did::Offered => return Some("Nothing is saved yet.".into()),
-        Did::Saved => return Some("Saved in documents.".into()),
-        Did::NotSaved => return Some("Nothing was saved.".into()),
+        Did::Offered => return Some(format!("{source}Nothing is saved yet.")),
+        Did::Saved => return Some(format!("{source}Saved in documents.")),
+        Did::NotSaved => return Some(format!("{source}Nothing was saved.")),
         Did::Looked(apps) => apps.join(", "),
     };
     let done = turn.steps.iter().filter(|step| step.is_done());
@@ -196,7 +254,9 @@ pub fn did(turn: &Turn) -> Option<String> {
         many => format!("{many} steps"),
     };
     let colon = if apps.is_empty() { "" } else { ": " };
-    Some(format!("{steps}{colon}{apps}. Nothing was changed."))
+    Some(format!(
+        "{steps}{colon}{apps}. {source}Nothing was changed."
+    ))
 }
 
 /// The line under an answer that has numbers from nowhere. `None` if there are none, or if nothing was looked up.
@@ -212,19 +272,21 @@ pub(crate) fn not_managed() -> String {
 }
 
 /// The rules for this model, with this code in them.
-pub(crate) fn rules(model: &Model, code: &Code) -> String {
+pub(crate) fn rules(model: &Model, code: &Code, web: bool) -> String {
     let place = model.place.to_string();
     let about = About {
         place: &place,
         called: model.called(),
     };
-    tools().rules(&about, code)
+    offered(web).rules(&about, code)
 }
 
 /// The same for the person: `CODE` stands for the code, as in all that they see.
-pub(crate) fn rules_as_shown(model: &Model) -> String {
+pub(crate) fn rules_as_shown(model: &Model, web: bool) -> String {
     let any = Code::kept("K7QD");
-    any.map_or_else(String::new, |any| without_code(&rules(model, &any), &any))
+    any.map_or_else(String::new, |any| {
+        without_code(&rules(model, &any, web), &any)
+    })
 }
 
 fn without_code(text: &str, code: &Code) -> String {
@@ -232,7 +294,7 @@ fn without_code(text: &str, code: &Code) -> String {
 }
 
 /// Its app for the person, or what else there is to call it.
-fn app_of(row: &WindowRow) -> String {
+pub(crate) fn app_of(row: &WindowRow) -> String {
     let app = name(&row.app);
     match app.trim() {
         "" => both_names(row),
@@ -328,6 +390,7 @@ enum At {
     Found(Rc<Sought>),
     /// What is in the window of that search now, as the table has changed. The model hears this then.
     Again(Rc<Sought>, Outcome),
+    Web(Ask),
 }
 
 /// A search in a table.
@@ -344,6 +407,7 @@ struct Sought {
 impl At {
     fn wants(&self) -> Wants {
         match self {
+            At::Web(what) => Wants::Web(what.clone()),
             At::List => Wants::Windows,
             At::Front(_, row) | At::Inside(_, row) => Wants::Inside(row.clone()),
             At::Found(its) => Wants::Found(its.row.clone(), its.query.clone()),
@@ -371,6 +435,7 @@ impl Search {
         windows: &Windows,
         random: Source,
         files: Shared,
+        web: bool,
     ) -> Option<(Search, Next)> {
         let known: Vec<_> = windows.nameable().cloned().collect();
         let none = match windows.no_list {
@@ -395,7 +460,7 @@ impl Search {
         let names = drawn.find(|names| !names.could_hold(&code));
         let names = names.filter(|_| is_random)?;
         let before = base.turns().map(|(_, text)| text.to_owned()).collect();
-        let (looking, next) = Looking::begin(base, tools(), &code);
+        let (looking, next) = Looking::begin(base, offered(web), &code);
         let search = Search {
             looking,
             to,
@@ -490,6 +555,7 @@ impl Search {
         what: &Request,
         wrote: &str,
         steps: &mut Vec<Step>,
+        pages: &Pages,
     ) -> Then {
         self.calls.push(number);
         steps.push(Step {
@@ -501,6 +567,8 @@ impl Search {
             state: StepState::Runs,
             page: None,
             app: None,
+            listed: false,
+            web: None,
         });
         self.runs = Some(Runs {
             number,
@@ -518,6 +586,33 @@ impl Search {
         }
         match (what, self.none.clone()) {
             (Request::Save(asked), _) => self.saves(asked, steps),
+            (Request::WebSearch(words), _) => self.web(
+                Ask::Lookup {
+                    words: words.clone(),
+                },
+                steps,
+            ),
+            (Request::WebFetch { url, part: 1 }, _) => self.web(
+                Ask::Page {
+                    address: url.clone(),
+                },
+                steps,
+            ),
+            (Request::WebFetch { url, part }, _) => {
+                let told = pages.part(url, *part, &self.code);
+                let Some(told @ Outcome::Good(_)) = told else {
+                    let why = "That part is unavailable. Ask for the first part of the page.";
+                    let told = told.unwrap_or_else(|| Outcome::Bad(format!("Sumi: {why}")));
+                    return self.refused(told, "Did not read a page", why.into(), steps);
+                };
+                let host = sumi_proto::web::fetch_host(url).unwrap_or_default();
+                if let Some(step) = steps.last_mut() {
+                    step.web = Some(WebStep::Cached(host.into()));
+                }
+                let says = format!("Read part {part} of {url} from memory");
+                self.is_over(steps, &says, StepState::Done, String::new());
+                self.ran(told)
+            }
             (Request::Windows, None) => Then::Asks(Wants::Windows),
             (Request::Look { window }, None) => self.looks(window, steps),
             (Request::Find(asked), None) => self.finds(asked, steps),
@@ -532,6 +627,78 @@ impl Search {
             }
             _ => self.refused(silent(NO_TOOL), NO_STEP, UNKNOWN.into(), steps),
         }
+    }
+
+    fn web(&mut self, what: Ask, steps: &mut [Step]) -> Then {
+        let (host, _) = destination(&what);
+        if host.is_empty() {
+            let why = "The address is invalid.";
+            return self.refused(
+                Outcome::Bad(format!("Sumi: {why}")),
+                "Did not read a page",
+                why.into(),
+                steps,
+            );
+        }
+        if let Some(step) = steps.last_mut() {
+            step.says = web_step("Asking", &what);
+            step.web = Some(WebStep::Pending);
+        }
+        self.asks_for(At::Web(what))
+    }
+
+    pub fn web_answer(
+        &mut self,
+        answer: Option<sumi_ai::Result<WebText>>,
+        online: &mut Online,
+        steps: &mut [Step],
+    ) -> Then {
+        let Some(At::Web(what)) = self.runs.as_ref().map(|runs| runs.at.clone()) else {
+            return Then::Waits;
+        };
+        let Some(answer) = answer else {
+            if let Some(step) = steps.last_mut() {
+                step.web = Some(WebStep::Declined);
+            }
+            return self.refused(
+                Outcome::Declined,
+                "You chose not to send this request.",
+                String::new(),
+                steps,
+            );
+        };
+        let says = web_step("Asked", &what);
+        let text = match answer {
+            Ok(text) => text,
+            Err(error) => {
+                let reason = web_error(&what, &error);
+                let told = web_result(&what, Err(error), &self.code);
+                return self.refused(told, &web_step("Tried to ask", &what), reason, steps);
+            }
+        };
+        online.read(&what);
+        let state = if text.cut {
+            StepState::Part
+        } else {
+            StepState::Done
+        };
+        let beside = if text.cut {
+            "some text was left out"
+        } else {
+            ""
+        };
+        self.is_over(steps, &says, state, beside.into());
+        let told = match &what {
+            Ask::Page { address } => {
+                online.pages.keep(address.clone(), text);
+                online
+                    .pages
+                    .part(address, 1, &self.code)
+                    .unwrap_or_else(|| Outcome::Silent("Sumi: No text was returned.".into()))
+            }
+            Ask::Lookup { .. } => web_result(&what, Ok(text), &self.code),
+        };
+        self.ran(told)
     }
 
     /// Only a window of the label has a name, so nothing else can be looked at.
@@ -670,7 +837,7 @@ impl Search {
         steps: &mut [Step],
     ) -> Then {
         let at = self.runs.as_ref().map(|runs| runs.at.clone());
-        if let None | Some(At::List | At::Found(_)) = at {
+        if let None | Some(At::List | At::Found(_) | At::Web(_)) = at {
             return Then::Waits;
         }
         let inside = inside.and_then(|its| its.check().map(|()| its).or(Err(ReadError::Bad)));
@@ -822,6 +989,9 @@ impl Search {
         let s = if listed.len() == 1 { "" } else { "s" };
         let beside = format!("{} name{s}", listed.len());
         self.is_over(steps, LOOKED, StepState::Done, beside);
+        if let Some(step) = steps.last_mut() {
+            step.listed = !listed.is_empty();
+        }
         if let Some(row) = told {
             has_told(steps, row);
         }
@@ -862,9 +1032,14 @@ impl Search {
         Some(wants)
     }
 
+    pub fn on_web(&self) -> bool {
+        matches!(self.runs.as_ref().map(|r| &r.at), Some(At::Web(_)))
+    }
+
     /// Tells the person what a step that waits is waiting for.
     pub fn shows_wait(&self, in_front: bool, steps: &mut [Step]) {
         if self.runs()
+            && !self.on_web()
             && let Some(step) = steps.last_mut()
         {
             let waits = self.waits() && !in_front;
@@ -877,6 +1052,7 @@ impl Search {
         if let Some(runs) = &self.runs {
             let says = match &runs.at {
                 At::List | At::Front(..) => STOPPED_LOOKING.into(),
+                At::Web(what) => format!("Stopped the request to {}", destination(what).0),
                 At::Inside(_, row) => format!("{}: it was stopped", app_of(row)),
                 At::Found(its) | At::Again(its, _) => {
                     format!("{}: it was stopped", app_of(&its.row))
@@ -905,6 +1081,14 @@ impl Search {
             Some(runs) => Then::Goes(self.looking.ran(runs.number, outcome)),
             None => Then::Waits,
         }
+    }
+}
+
+fn web_step(verb: &str, what: &Ask) -> String {
+    let (host, words) = destination(what);
+    match what {
+        Ask::Lookup { .. } => format!("{verb} {host} to search for “{}”", visible(words)),
+        Ask::Page { .. } => format!("{verb} {host} for {words}"),
     }
 }
 

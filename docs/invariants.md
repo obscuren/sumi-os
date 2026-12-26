@@ -2422,8 +2422,8 @@ filesystem views.
 An app gets more than an ordinary one only as a **sealed app**: one that comes with the
 system, is in the table `appd::system::APPS`, and was started from the boot image. The table
 has `Suzuri.app`, the terminal, which alone may have a shell, and `Kokoro.app`, the
-assistant (AI6), which alone may read windows, alone may offer a new file (`saves`) and starts with `/svc/llm` in its view and nothing
-else. (What reading windows means is D7u.) `Kokoro.app` is in the graphical image alone
+assistant (AI6), which alone may read windows, alone may offer a new file (`saves`) and can start with
+`/svc/llm` and `/svc/web` in its view. Those are its only services. (What reading windows means is D7u.) `Kokoro.app` is in the graphical image alone
 (`kokoro_is_sealed_in_the_graphical_image_only`).
 
 Among window apps started by `ChildJob::sealed`, only the one with the sheet right gets
@@ -2471,8 +2471,8 @@ configuration file. The terminal's shell still receives its own environment.
   reason to end it before. Kokoro says itself that it was opened, and while an app starts `appd` cannot read
   that, so at a log-out just then it is asked. If the log-out is called off, a new one starts. *Checked by*
   `the_starter_is_asked_at_a_logout_only_if_it_was_opened` and
-  `only_a_logout_puts_kokoro_away_and_only_its_own_word_ends_the_wait` (`appd`). Its view is made at that start, so if `/svc/llm` is not bound by then, this Kokoro
-  has no model until it ends and the next one starts.
+  `only_a_logout_puts_kokoro_away_and_only_its_own_word_ends_the_wait` (`appd`). Its view is made at that start. A missing `/svc/llm` leaves that instance without models.
+  A missing `/svc/web` leaves it without web tools.
 - **There is always one that starts programs** (`appd::starter`). The table gives this to Kokoro with the
   right `programs`. The launcher starts only when Kokoro is missing, ends or hangs, and it goes
   when a new Kokoro is ready and the launcher is closed. Only one of the two has the list at a time: `appd` reads
@@ -2568,7 +2568,7 @@ it is only read from its text. `before_it_is_opened_it_draws_and_does_nothing_el
 `kokoro_starts_without_the_model_service` tests only which paths are left in the list for its view, and
 starts nothing. In a guest `kokoro-check` opened the sealed Kokoro on 25 December 2026 (`e93c338b`). `appd`'s view is
 pinned by the sumi-config test
-`the_desktop_view_is_a_sessions_and_two_nodes_more`,
+`the_desktop_view_is_a_sessions_and_three_nodes_more`,
 which also has both network services in it. What is left out when it is not
 bound is held by `a_path_that_is_not_bound_is_left_out` and
 `a_failed_look_up_leaves_no_service_out` (sumi-config) and
@@ -6320,8 +6320,8 @@ without the blocks. In every view the files' modes protect them: everyone
 reads them, root changes them. A service that uses TLS keeps
 `/sys` and all of `/etc` in its `ns` line. `/etc/certs` alone is refused when
 the configuration is read, because it lies inside a path that `kurafsd`
-serves. The one shipped service that uses TLS is `llmd`, whose `ns` line
-`llmd_is_configured` (sumi-config) pins; nothing checks this for another.
+serves. The shipped services `llmd` and `webd` use TLS. Their `ns` lines include
+`/etc` and `/sys`, checked by `llmd_is_configured` and `webd_is_configured` (sumi-config).
 
 *Why* — a program that cannot see the folders refuses every secure
 connection (NET12). That is safe, and useless: the network without the
@@ -6473,9 +6473,12 @@ the guest boots: `badcert` was refused, the server got the alert `UnknownCA` and
 **AI3. Of what runs for a user, only console sessions, desktop terminals, Kokoro and what `privd`
 starts as root have `/svc/llm`.** What a shell starts there has it too, unless `only`
 narrows it: `only net` does not give it. Kokoro is the `Kokoro.app` of the boot image and no
-copy of it (D7j), and it has no network besides. No other application that
-the desktop starts has the path. Its view starts empty, and it cannot ask for it. `appd` has the path
-in its own view, only to pass it on to these two. `llmd`, which talks to the models, cannot reach
+copy of it (D7j). It has no direct network access. Of the programs started for a user,
+only the sealed assistant gets `/svc/web`. The desktop keeps that node to pass it to Kokoro.
+`KEEP` and the terminal leave it out (`no_shell_session_gets_the_web_service` and
+`only_kokoro_gets_the_web_service`). Only Kokoro and the terminal get `/svc/llm` from
+`appd`. Other desktop applications start with an empty view and cannot ask for that path.
+`appd` keeps `/svc/llm` only to pass it on to those two. `llmd`, which talks to the models, cannot reach
 the desktop: nothing of `windowd`, `appd` or `dispd` is in its view. Of the services that `init` starts, only `logind` and
 `privd` have it, because they keep `/svc` whole for the views that they make. Whoever has the
 path may ask every model in the file. The user's id decides nothing but the share: two answers
@@ -6492,7 +6495,7 @@ views of the two in `Driver::start_sealed` in `user-std/appd/src/driver/desktop.
 applications in `user-std/appd/src/files.rs`; `NETWORK` in `fude/src/narrow.rs`; `Llmd::open` in
 `user-std/llmd/src/program.rs`; `Slots` and `Waiting` in `user-std/llmd/src/slots.rs`.
 *Checked by* — host tests `llmd_is_configured`, `llmd_can_reach_no_window` and
-`the_desktop_view_is_a_sessions_and_two_nodes_more` (sumi-config),
+`the_desktop_view_is_a_sessions_and_three_nodes_more` (sumi-config),
 `only_a_terminal_and_kokoro_get_the_model`, `round_2_gives_kokoro_no_network`,
 `a_copy_of_kokoro_has_no_rights` and `desktop_terminal_view_keeps_the_network` (appd), `two_answers_a_user_and_four_in_all`,
 `one_place_stays_for_others`, `stopping_again_and_again_leaves_a_place_for_others` and
@@ -6541,7 +6544,9 @@ none of the four texts. For a question with tools it is **untested** in a guest.
 nothing prints one or panics with one: **convention**. That no error of `sumi-ai` quotes the
 conversation, and that Kokoro's `text.rs` writes nothing: **convention**.
 
-**AI5. Login and the desktop never wait for `llmd`.** A session's view, and the desktop's,
+**AI5. Login and the desktop never wait for `llmd` or `webd`.** The desktop and
+Kokoro omit `/svc/web` when absent. No other service depends on `webd`.
+`init` restarts it if it ends. Web access and model access are independent. A session's view, and the desktop's,
 keep `/svc/llm` only if it is bound when the view is made. If it is not, the session starts
 without it, and `logind` or `init` logs that. A session does not get it later: the person logs
 in again, or opens a new terminal if `appd` has it. If `logind` or `privd` cannot look up what
@@ -6570,7 +6575,7 @@ With their words go the local time if set and only the window information shown 
 the names of the windows that the label counted, what is selected in the one in front, and what is in those that it
 asks for, and nothing of any other window.** Kokoro is the
 assistant with a window (`user-std/kokoro`). It is in the graphical
-boot image, where `appd` starts it with `/svc/llm` (AI3, D7j) and answers when it asks for the windows
+boot image, where `appd` starts it with the available assistant services (AI3, D7j) and answers when it asks for the windows
 (D7u). **In a guest it has looked into the terminal's window, and asked nothing before the person did**
 (`kokoro-check`, 25 December 2026). A copy that somebody installs gets neither, and says "Kokoro may not see
 windows."
@@ -6711,17 +6716,18 @@ cannot know it, but one that somebody can still change could, if the model had b
 in another form, such as with other words between the letters.
 
 What goes to a model without tools is the rules of `sumi-ai` (`RULES`), the earlier turns that the window does not mark as left
-out, the text that **Show** opens, and the words of the field. If that is too long, the oldest turns
+out, the text that **Show** opens, the time when set and the words of the field. If that is too long, the oldest turns
 stay out. Characters in the words that nobody can see are taken out. The window says both when the
 question goes. The question goes with `To::Announced` and the very model that the window named, so
 `llmd` refuses it if that has changed (AI1). No text of an answer starts anything: it is only shown. A call of a
-model with tools starts a step, which only looks, or puts a file on offer that the person can save.
+model with tools can ask to read, to use the web under the rules below or to offer a file.
 
 **A model with `tools = true` gets no window with the question.** It gets the rules for its tools
-(`Tools::rules`) and their descriptions, the earlier turns and the words of the field. Then it gets only the
-results of its own calls. Kokoro offers four tools: `windows`, for which windows are open, `look`, for
+(`Tools::rules`) and their descriptions, the earlier turns, the time when set and the words of the field.
+Then it gets the results of its own calls. The local tools are `windows`, for which windows are open, `look`, for
 what is in one of them, `find`, for the rows of a table there, also those out of view, and `save`, which offers
-rows that were found as a new file. All that is said above of a
+rows that were found as a new file. With `/svc/web`, it can also ask `WebSearch` for links or
+`WebFetch` for page text. All that is said above of a
 press, of the labels and of the look after Enter holds here too.
 
 - **Before Enter no window is read for it.** The label counts the windows that the model can look into, and
@@ -6779,7 +6785,26 @@ press, of the labels and of the look after Enter holds here too.
   memory than the text (`an_answer_full_of_numbers_takes_little`).
 - **A search that did not get to the end is never folded away.** Its step says how far it came, and names no order
   and no groups, as there are none (`a_search_that_was_cut_short_stays_in_view`).
-- **`Act::Ask` is the only act that sends,** also for each later request of a question.
+- **Only `Act::Ask` sends to the model. Only `Act::Run` with `Wants::Web` sends to `webd`.**
+  The first outgoing web request needs a press after the person sees its host and full query or
+  address. Approval lasts for this conversation, including model-chosen URLs, until **Web ×**
+  or a private read. A window title counts. After that read each web request needs its own press,
+  even after a change of model or removal of the window. Only **New conversation** clears the
+  private state. Reading a later part of the one page in memory sends nothing to the web.
+  The summary distinguishes attempted web requests from successful reads. A later file offer
+  warns about web use even after a failed request, since the model can see a suggested redirect
+  address. The offer names the last site contacted or attempted and the last page's host
+  if different (`a_file_offer_names_the_page_read_from_memory_after_a_search`).
+  Declining before dispatch adds no site.
+  See `Online::review`, `Online::private`, `titles_cancel_permission_even_between_two_calls_of_one_answer`,
+  `earlier_plain_turns_are_private_even_after_switching_models` and
+  `first_parts_always_ask_and_later_parts_stay_local_even_after_a_window_read` (kokoro).
+- **`webd` sends only HTTPS GETs to public destinations.** It checks all IPv4 answers on every
+  hop against special ranges and the machine's networks, then connects by checked address.
+  At most five redirects may stay on that host. The service sends no cookies and runs no page code.
+  This is enforced in `webd` (`House::outside` and `hop::get`). The network service itself has no
+  such rule. The loopback-only test build cannot ship in a normal image. The service sees no windows
+  (`webd_can_reach_no_window`). Keep requests, results and failure strings out of logs.
 - **The person sees each step, and the very text for the model,** with `CODE` for the code. "This went to the model" means
   that `llmd` has taken the request with that text. It does not say that the text arrived: if the server cannot be
   reached after that, the sentence stands all the same. Until then the window says that the service has not said
@@ -6840,7 +6865,7 @@ Kokoro: `Search`, `did` and `worked_out` in `steps.rs`; `finding.rs`, which says
 `tools.rs`; `Names::could_hold` and `Names::target` in `names.rs`.
 *Checked by* — host tests (kokoro). Only by a press: `opening_sends_nothing`,
 `not_now_sends_nothing_and_changes_nothing`, `an_answer_never_starts_anything`,
-`a_closed_window_stops_the_question_and_begins_nothing`, `ask_is_the_only_act_that_sends` (it reads the
+`a_closed_window_stops_the_question_and_begins_nothing`, `two_acts_send` (it reads the
 code). With what was in view: `enter_and_ask_count_only_for_what_was_drawn`,
 `a_press_before_the_picture_of_a_change_does_nothing` (also that the person's own words need none),
 `a_press_before_the_picture_of_a_new_size_does_not_ask`, `enter_does_nothing_while_a_label_is_cut_off`,

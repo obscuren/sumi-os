@@ -5,11 +5,14 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
-use sumi_ai::{Call, Code, FindRequest, Kept, Names, Outcome, Request, Tables, Target, Tools};
+use sumi_ai::{
+    Call, Code, FindRequest, Kept, Names, Outcome, Pages, Request, Tables, Target, Tools, WebText,
+};
 use sumi_exchange::find::{
     Assembler, By, Cell, Engine, Found, FoundColumn, Query, ROWS, Rows, Total, parts,
 };
 use sumi_exchange::semantics::{Node, Role, Snapshot, Spot, Surface, Worth};
+use sumi_proto::web::ANSWER_MAX;
 
 const MIB: usize = 1024 * 1024;
 /// Half of what Kokoro has. Its window and its conversation need the rest.
@@ -172,6 +175,34 @@ fn an_answer_beside_a_full_set_fits(code: &Code) {
     }
 }
 
+/// A full cache while the next page arrives, with as many table rows as the app can keep.
+/// The quotes expand when a page is given to the model.
+fn pages_fit_beside_kept_rows(code: &Code) {
+    let rows = found(ROWS, 1, &"x".repeat(40), false);
+    let url = "https://page.example/report";
+    let mut pages = Pages::default();
+    let mut kept = Kept::default();
+    let ((), peak, left) = measure(|| {
+        kept.keep(&rows).unwrap();
+        for ch in ['a', '"', '\n'] {
+            pages.keep(
+                url.into(),
+                WebText {
+                    text: std::iter::repeat_n(ch, ANSWER_MAX).collect(),
+                    cut: false,
+                },
+            );
+            let Some(Outcome::Good(part)) = pages.part(url, 2, code) else {
+                panic!("a second part");
+            };
+            assert!(part.len() <= 16 * 1024);
+        }
+    });
+    assert!(peak <= HALF, "{peak}");
+    assert!(left <= MIB + MIB / 64 + ANSWER_MAX + 1024, "{left}");
+    println!("full page and kept rows: {peak}, and {left} stay");
+}
+
 /// A window can have many more bytes in a column than the app has memory. Only the cells asked for are made.
 fn sorting_a_virtual_column_fits() {
     struct Long;
@@ -224,6 +255,7 @@ fn kept_rows_take_what_is_counted_and_a_find_in_them_little_more() {
     sorting_a_virtual_column_fits();
     let code = Code::kept("K7QD").unwrap();
     an_answer_beside_a_full_set_fits(&code);
+    pages_fit_beside_kept_rows(&code);
     // What has too many cells is not kept at all.
     let mut kept = Kept::default();
     assert_eq!(kept.keep(&found(ROWS, 14, "", false)), None);

@@ -114,6 +114,7 @@ impl Walk {
             Part::Window((_, window)) => return vec![window],
             Part::Names if self.tools => Goes::Whole,
             Part::Names => Goes::Name,
+            Part::Web => return Vec::new(),
         };
         let others = self.desk.kokoro.others().into_iter();
         let its = others.filter(|other| other.goes == how);

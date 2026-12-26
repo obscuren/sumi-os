@@ -1,16 +1,18 @@
-//! Models that answer from a script, for the tests of programs that use this framework.
+//! Model and web replies from a script, for tests of programs that use this framework.
 
 use std::collections::VecDeque;
 use std::iter;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
+use sumi_proto::web::Ask;
 
 use crate::{
     Answer, Conversation, Error, Listing, Model, Models, Piece, Place, Result, Stop, To, check,
 };
 
-/// [`Models`] from a script. It works on every system and needs no service.
+/// [`Models`] and [`crate::Web`] from a script. It works on every system and needs no service.
+/// The web is unavailable until you add a reply with [`Fake::web`].
 ///
 /// Each question takes the next script of [`answers`](Fake::answers), whichever model it names.
 /// If the first thing in the script is an error that the service gives instead of an answer,
@@ -28,6 +30,7 @@ pub struct Fake {
     listing: Listing,
     list_fails: Option<Error>,
     tools: bool,
+    web: bool,
     /// Behind a lock because asking takes `&self`. An [`Answer`] owns its script, so nothing
     /// holds the lock while one is read.
     state: Mutex<State>,
@@ -39,6 +42,8 @@ pub struct Fake {
 struct State {
     scripts: VecDeque<Script>,
     asked: Vec<Asked>,
+    web_answers: VecDeque<Result<crate::WebText>>,
+    web_asked: Vec<Ask>,
 }
 
 #[derive(Debug)]
@@ -80,6 +85,7 @@ impl Fake {
             },
             list_fails: None,
             tools: false,
+            web: false,
             state: Mutex::default(),
             read: Arc::default(),
         }
@@ -98,6 +104,20 @@ impl Fake {
     pub fn with_tools(mut self) -> Fake {
         self.tools = true;
         self
+    }
+
+    /// Makes the web service available and adds a response. Each request consumes one.
+    #[must_use]
+    pub fn web(mut self, answer: Result<crate::WebText>) -> Fake {
+        self.web = true;
+        self.state().web_answers.push_back(answer);
+        self
+    }
+
+    /// What was sent to the web service in order. A cancelled request can already be here.
+    #[must_use]
+    pub fn web_asked(&self) -> Vec<Ask> {
+        self.state().web_asked.clone()
     }
 
     /// Also lists an entry that cannot be asked. As the service's, `why` says which entry it is
@@ -205,6 +225,27 @@ impl Fake {
 impl Default for Fake {
     fn default() -> Fake {
         Fake::new()
+    }
+}
+
+impl crate::Web for Fake {
+    fn is_there(&self) -> bool {
+        self.web
+    }
+
+    fn ask(&self, what: &Ask, stop: &Stop) -> Result<crate::WebText> {
+        stop.check()?;
+        crate::web::encode(what)?;
+        if !self.web {
+            return Err(Error::NoService);
+        }
+        let mut state = self.state();
+        state.web_asked.push(what.clone());
+        let answer = state.web_answers.pop_front().unwrap_or(Err(Error::Gone))?;
+        if answer.text.len() > sumi_proto::web::ANSWER_MAX {
+            return Err(Error::Web(sumi_proto::web::Why::Broken));
+        }
+        Ok(answer)
     }
 }
 

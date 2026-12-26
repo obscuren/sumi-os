@@ -1,11 +1,11 @@
 ---
 title: Ask a language model
-description: Ask a question with ask, go on with it, know where it goes and what is kept, stop an answer, and understand what can go wrong.
+description: Ask in Kokoro or with ask, decide what can go to the model and the web, and check where an answer came from.
 audience: users
 subsystem: assistant
 topic: asking-a-model
 status: current
-verified_at: "ee52c4ff657887f1c1a7f9086a7f01fdf1297cbf"
+verified_at: "25a650388a44a782a215845653dd9a1a3665eca9"
 order: 10
 sources:
   - user-std/tools/src/ask.rs
@@ -20,6 +20,11 @@ sources:
   - user-std/logind/src/dialogue.rs
   - user-std/suzuri/src/client.rs
   - user-std/kokoro/src/
+  - user-std/webd/src/hop.rs
+  - user-std/webd/src/page.rs
+  - user-std/webd/src/search.rs
+  - crates/sumi-proto/src/web.rs
+  - xtask/src/sdk/shop/kokoro/web.rs
   - crates/sumi-tz/src/lib.rs
 ---
 
@@ -32,6 +37,10 @@ model](../../administration/assistant/setting-up-models.md).
 
 **The question often goes to another computer.** Read [what is
 sent](#what-is-sent-and-where) before you send anything private.
+
+On the desktop, press **Super+Space** to [ask in Kokoro](#the-window-of-kokoro).
+There a model with tools can [search the web or read a page](#ask-about-the-web).
+The terminal command `ask` gives the model no tools.
 
 ## See which models there are
 
@@ -364,10 +373,11 @@ and why:
 ### A model that looks things up
 
 Some models can ask Sumi for what they need while they answer. Such a model can ask which windows are open, look
-into them, and have an app search a table in its window. It can also offer you what it found as a new file. It cannot search
+into them, and have an app search a table in its window. It can also [ask the web](#ask-about-the-web)
+with your permission and offer you rows from a table as a new file. It cannot search
 your files or change anything, and it saves nothing without you.
 
-**You see that you have such a model by the label.** There is only one, such as `5 windows ×`. It means that the model
+**You see that you have such a model by the label.** A single label counts the windows, such as `5 windows ×`. It means that the model
 can look into five windows if your question needs it. If you see labels such as `Print Shop – Orders, 2 selected`
 instead, your model has no tools, and all is as described above.
 
@@ -379,6 +389,8 @@ What to know before you ask:
 
 - **No window goes along with your question, and Kokoro does not look into one before you ask.** After that the
   model can look into each window that the label counts, also one that others cover, and more than one of them.
+- **Look for `Web ×` too.** While it is there the model may send words from your conversation to websites
+  without asking again. Press **×** on that label before you type anything private.
 - **So before you ask, take out what the model must not see.** In the panel press the words of the label, and take the
   tick away at each of these windows. In an ordinary window **Show** opens that list. **×** takes them all out. The
   label then counts fewer windows, and the model hears neither the name nor what is in one that you took out.
@@ -444,25 +456,102 @@ Under that is a grey line. It comes from Sumi and not from the model, so go by i
 
 | The line | What it means |
 | --- | --- |
-| "Nothing was looked up or changed." | No step was done. If the answer says something else, do not believe it. |
+| "Nothing was looked up or changed." | No step succeeded and Kokoro made no web attempt. Declining a web request does not contact the site. |
+| "Tried to ask page.example. Nothing was changed." | Kokoro started a request that failed or was stopped. The site may have received it. Check the step above the answer. |
 | "2 steps: Print Shop. Nothing was changed." | The model looked something up, and was told what is in a window of Print Shop, or what is selected there. With more than one step, **Show the steps** opens them. A step that found out nothing or only a part is in view without it. |
 | "1 step. Nothing was changed." | It looked something up, such as the names of the windows, and was told nothing of what is in them. |
+| "1 step. Asked html.duckduckgo.com. Nothing was changed." | The model got a reply from the search service. Open **Show** on the step to check what came back. A page it read afterwards has its own step. |
 | "Nothing is saved yet." | The model offers a file, and waits for you. If the answer says that it is saved, that is not so. |
 | "Saved in documents." | You said yes twice, and Sumi has written the file. |
 | "Nothing was saved." | You declined, or Kokoro received no confirmation. If you pressed **S**, check `documents` before trying again. |
 
-**If you go to another window while a step runs,** the step waits and says "Come back to the front to go on". It goes on
-when you come back. **Stop** ends the step and the answer.
+**If you go to another window,** a step that needs to read a window may wait and say "Come back to the front to go on".
+It goes on when you come back. An approved web request can continue in the background. **Stop** ends the step and the answer.
 
 Your next question goes with your earlier questions and answers. The steps are left out. A model can
 ask again about rows that Kokoro kept in memory, even after you close their window. Choose **New conversation**
 to clear those rows.
 
+#### Ask about the web
+
+For a forecast, ask "Will it rain in Amsterdam tomorrow? Check the forecast and tell me which site you used."
+Include the place. Kokoro gets the time from the computer, but it does not know your city from the clock.
+You can ask about other subjects too. Try "Find the opening hours of the Rijksmuseum on its own website."
+If you know the page, paste its public `https://` address and ask Kokoro to read it.
+
+**Before you approve a web request, check the address and words.** Your question has already gone to
+the model. Sending a request to a site can reveal a place, a name or a private link. The site also
+sees the internet address of your connection. Even if the model runs on this computer, a web request
+goes outside it. You cannot take it back once it has gone.
+
+1. Read the slip that appears before the first request. For a search it names `html.duckduckgo.com`
+   and shows the words for DuckDuckGo. For a page it shows the site and the address. If the model
+   chose the address, check that it leads where you intended.
+2. Read every part. Choose **Next** if there is more. A doubled backslash stands for one
+   backslash. You may see a letter written as a number, such as `\u{200b}` for an invisible space.
+   If you cannot tell what would go, choose **Don't**. Kokoro sends nothing for this request and
+   lets the model finish the answer without another step.
+3. **The first Send can allow later requests to other sites.** If that is all right, click **Send**,
+   or go to it with **Tab** and press **Enter**. Each part must be fully in view for half a second
+   after you stop typing. Make the panel taller if needed. **Space** and holding down **Enter**
+   cannot approve a request. Time spent deciding does not count towards the model's five minutes.
+
+![Kokoro shows the search host html.duckduckgo.com and the word Amsterdam above Send and Don't.](assets/web-first.png)
+
+**Figure 1. Check what the search site will receive.** This first approval also covers later sites.
+The aarch64 `kokoro-check` build from tree `dd4207bc` on 26 December 2026 used a test
+server on the same machine. The windows underneath contain test data.
+
+**When will Kokoro ask again?**
+
+- While `Web ×` is there, Kokoro can send more searches and fetch pages in this conversation,
+  even at addresses the model makes up. **Words you type yourself can go too.** Press **×** on that
+  label to require approval for the next request. To interrupt a request already running, press
+  **Stop** or **Escape**.
+- Once the model has seen anything from a window, **even a title**, the label disappears and
+  **every** web request needs a separate **Send**. This includes windows read in an earlier answer,
+  even if you have since changed models, removed a window from the label or closed it. Check each
+  time for private words or numbers in the request.
+- To clear both the permission and the earlier conversation, choose **Kokoro** → **New conversation**.
+  The first web request will ask again. To dismiss a pending slip you can also stop the answer
+  or type a new question and press **Enter**.
+
+![The panel shows https://page.example/b and warns that Kokoro knows which windows are open. Send allows only this request.](assets/web-private.png)
+
+**Figure 2. A window title changes the next decision.** The same aarch64
+`kokoro-check` build has listed the open windows. In this example the person chose
+**Don't** and the test site received no request for that page.
+
+**Check the sources.** Open **Show the steps** if the steps are folded. **Show** on a step
+shows the text and whether the model service took it. A search (`WebSearch`) returns up to five results with addresses
+and short extracts. The model can ask for a page (`WebFetch`) in a separate step. Check that
+it read the relevant page and the date you wanted. A search extract alone can be out of date.
+Words on a page can lead the model to read a window. Take out any windows it should not see
+before you ask about the web.
+
+Kokoro reads text and leaves out scripts. A page can be incomplete. For a long page, ask
+the model to continue with the next part. Kokoro keeps one page in memory. Later parts of that
+page need no new request. The line under the answer says "From memory". Asking for the first
+part again fetches a fresh copy. A new fetch replaces the previous page. **New conversation**
+clears it.
+
+| What happened | What to do |
+| --- | --- |
+| There is no web step | Check that the model has tools. If Sumi's web service is unavailable, the model gets no web tools. Ask again later and check the steps before relying on an answer. |
+| "No results." | Try fewer words or give the address of a page you trust. |
+| A site refused the request or sent an unfamiliar page | Try another source. Some sites need a browser or ask the reader to sign in. |
+| The site suggested another website | Kokoro follows a redirect only if the site name stays the same. Check the other address before asking for it separately. |
+| A private address or a certificate was refused | Use a public HTTPS page. Check the spelling and the computer's date and time. Leave the request unsent if you are unsure of the site. |
+
 #### Save what the model found
 
 Ask, for example, "Save what each customer spent as a CSV file". **Check the preview before you save.**
-Text in a window can lead a model to offer something you did not ask for. The app supplies the rows.
-The model chooses which ones to include and suggests a name.
+Text in a window or on a website can lead a model to offer something you did not ask for. The
+preview names the site of the last web request. Even a failed request can bring back text
+such as a suggested address. If Kokoro last read a page from a different site, the preview
+names that site too. For example, you can see both a search site and the site of a page
+Kokoro read again from memory. Check that you asked for the file.
+The app supplies the rows. The model chooses which ones to include and suggests a name.
 
 Sumi needs your `documents` folder before it can ask for confirmation. If the folder is missing, open a
 terminal and run `mkdir -p ~/documents`. Leave an existing file named `documents` alone.
@@ -478,7 +567,7 @@ terminal and run `mkdir -p ~/documents`. Leave an existing file named `documents
 
 ![A Documents box for org.sumi.kokoro offers Cancel (Esc) and Save (S). The name in this box is Spending by customer 2.csv. The preview behind it still shows Spending by customer.csv.](assets/confirm-numbered-csv.png)
 
-**Figure 1. Sumi checks the name again.** The original file already exists, so Sumi adds a 2.
+**Figure 3. Sumi checks the name again.** The original file already exists, so Sumi adds a 2.
 Read the final name in the **Documents** box before pressing **S**. This picture uses the test model
 in the aarch64 `kokoro-check` build of 26 December 2026.
 
@@ -550,7 +639,13 @@ field. **Enter** goes back to the field too and sends nothing yet. Press it once
 On 25 December 2026 Kokoro was opened from the launcher in Sumi, on x86 and on aarch64, both in QEMU. It came down as
 one line, was moved to a window with its menu, and went back to the top when that window was closed. A question was
 asked in it, to a model made for tests. Its edge was dragged up while the answer ran, and the next opening showed that
-answer. A locked screen while an answer runs was not tried in Sumi yet. All that follows is about `ask`.
+answer. A locked screen while an answer runs was not tried in Sumi yet.
+
+On 26 December 2026 the web checks used a test search and a made-up forecast on both
+machines. They covered approval, following a result, stopping a request, and declining a
+new one after a window list. The [checks](../../engineering/assistant/model-checks.md#kokoro-check)
+used a test server. Public sites can return different pages or refuse a request.
+All that follows is about `ask`.
 
 On 24 December 2026 `ask` ran in Fude in Sumi, on x86 and on aarch64, both in QEMU. It
 asked a test server with set answers: whole and broken answers, a piped text, **Ctrl+C**,

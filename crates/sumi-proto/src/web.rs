@@ -29,10 +29,8 @@ pub const ASK: u32 = 0x1b00;
 /// [`Next`] and its reply [`Part`].
 pub const NEXT: u32 = 0x1b01;
 
-/// A place has at most 64 Unicode scalar values.
-pub const PLACE_CHARS: usize = 64;
-/// The longest place, in bytes.
-pub const PLACE_MAX: usize = 4 * PLACE_CHARS;
+/// The search recipient shown before consent. Only the service builds the query string.
+pub const SEARCH_HOST: &str = "html.duckduckgo.com";
 /// The most bytes in search words.
 pub const WORDS_MAX: usize = 256;
 /// The most bytes in a page address or a redirect to another host.
@@ -50,7 +48,7 @@ pub const NAME_MAX: usize = 64;
 pub const ASK_MAX: usize = HEADER_LEN + 3 + ADDRESS_MAX;
 /// The longest reply, including the header, kind and length.
 pub const REPLY_MAX: usize = HEADER_LEN + 3 + TEXT_MAX;
-const _: () = assert!(PLACE_MAX <= ADDRESS_MAX && WORDS_MAX <= ADDRESS_MAX);
+const _: () = assert!(WORDS_MAX <= ADDRESS_MAX);
 const _: () = assert!(NAME_MAX <= ADDRESS_MAX && CERTIFICATE_MAX <= ADDRESS_MAX);
 // A failure has one more byte for the kind of reason.
 const _: () = assert!(ADDRESS_MAX < TEXT_MAX && REPLY_MAX <= MSG_MAX_BYTES);
@@ -65,17 +63,49 @@ fn address_ok(address: &str) -> bool {
         && address.bytes().all(|b| b.is_ascii_graphic())
 }
 
+/// The host of a URL a client can show for approval, exactly as written.
+/// A fragment is local to the reader. Remove it before showing or sending the URL.
+/// The service also checks the destination and resolved addresses for every hop.
+#[must_use]
+pub fn fetch_host(address: &str) -> Option<&str> {
+    if !address_ok(address) || address.contains(['#', '\\']) {
+        return None;
+    }
+    let (scheme, rest) = address.split_once("://")?;
+    let authority = rest.split(['/', '?']).next()?;
+    let host = authority.strip_suffix(":443").unwrap_or(authority);
+    if !scheme.eq_ignore_ascii_case("https")
+        || host.len() > 253
+        || !host.contains('.')
+        || !host
+            .rsplit('.')
+            .next()?
+            .bytes()
+            .any(|b| b.is_ascii_alphabetic())
+        || host.split('.').any(|label| {
+            label.is_empty()
+                || label.len() > 63
+                || label.starts_with('-')
+                || label.ends_with('-')
+                || !label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+    {
+        return None;
+    }
+    Some(host)
+}
+
 fn words_ok(words: &str) -> bool {
     !words.trim().is_empty() && !words.chars().any(char::is_control)
 }
 
-/// The only text to send on behalf of this call. Place and search words must contain
+/// The only text to send on behalf of this call. Search words must contain
 /// something besides whitespace and no control characters.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Ask {
-    /// Kind 1. Up to [`PLACE_CHARS`] characters.
-    Weather { place: String },
-    /// Kind 2. Up to [`ADDRESS_MAX`] bytes, all visible ASCII without spaces.
+    /// Kind 2. Kind 1 is reserved. Up to [`ADDRESS_MAX`] bytes, all visible ASCII without spaces.
     Page { address: String },
     /// Kind 3. Up to [`WORDS_MAX`] bytes.
     Lookup { words: String },
@@ -84,9 +114,6 @@ pub enum Ask {
 impl Ask {
     fn check(&self) -> Result<(), Status> {
         require(match self {
-            Self::Weather { place } => {
-                place.len() <= PLACE_MAX && place.chars().count() <= PLACE_CHARS && words_ok(place)
-            }
             Self::Page { address } => address_ok(address),
             Self::Lookup { words } => words.len() <= WORDS_MAX && words_ok(words),
         })
@@ -96,7 +123,6 @@ impl Ask {
 impl fmt::Debug for Ask {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Weather { .. } => "Weather",
             Self::Page { .. } => "Page",
             Self::Lookup { .. } => "Lookup",
         })
@@ -109,7 +135,6 @@ impl<'a> Body<'a> for Ask {
     fn write(&self, w: &mut Writer<'_>) -> Result<(), Status> {
         self.check()?;
         let (kind, text, max) = match self {
-            Self::Weather { place } => (1, place, PLACE_MAX),
             Self::Page { address } => (2, address, ADDRESS_MAX),
             Self::Lookup { words } => (3, words, WORDS_MAX),
         };
@@ -120,9 +145,6 @@ impl<'a> Body<'a> for Ask {
     fn read(h: &Header, r: &mut Reader<'a>) -> Result<Self, Status> {
         require(h.status == OK)?;
         let ask = match r.u8()? {
-            1 => Self::Weather {
-                place: r.str16(PLACE_MAX)?.into(),
-            },
             2 => Self::Page {
                 address: r.str16(ADDRESS_MAX)?.into(),
             },
@@ -160,7 +182,8 @@ codec!(Next);
 pub enum Part {
     /// Kind 1. From one to [`TEXT_MAX`] bytes.
     Text(String),
-    /// Kind 2. A byte, 1 if the answer was cut at [`ANSWER_MAX`], 0 otherwise.
+    /// Kind 2. One byte, 1 when the service truncated text or results, 0 otherwise.
+    /// This includes limits below [`ANSWER_MAX`], such as a shortened search excerpt.
     End { cut: bool },
     /// Kind 3. A reason code and any fields it carries.
     Failed(Why),
@@ -233,7 +256,7 @@ pub enum Why {
     Charset(String),
     Silent,
     Broken,
-    NoSuchPlace,
+    /// The search provider returned an unsupported page. Reason 13 is reserved.
     Changed,
 }
 
@@ -252,7 +275,6 @@ impl Why {
             Self::Charset(_) => 10,
             Self::Silent => 11,
             Self::Broken => 12,
-            Self::NoSuchPlace => 13,
             Self::Changed => 14,
         }
     }
@@ -310,7 +332,6 @@ impl Why {
             10 => Self::Charset(r.str16(NAME_MAX)?.into()),
             11 => Self::Silent,
             12 => Self::Broken,
-            13 => Self::NoSuchPlace,
             14 => Self::Changed,
             _ => return Err(BAD_MESSAGE),
         };

@@ -39,15 +39,19 @@ accepting a body. Allow a 64 KiB header budget for web pages. Preserve the exist
 limits and relative URLs. Run the HTTP, client and protocol suites, including the guest
 network checks that exercise `fetch` and `llmd`.
 
-## W2. Weather and approval
+## W2. General web access and approval
+
+The owner clarified that weather is an example. Build the two general tools together so
+a search can lead directly to a page. Retire the unused weather request and failure
+code. Keep their wire numbers reserved. A search covers the web beyond Wikipedia.
 
 21. Give a separate service `webd` HTTPS access. Limit destinations to public addresses,
     check every resolved address on every hop, and connect only to a checked address.
-    Follow at most five redirects on the same host. Start with Open-Meteo's place search
-    and forecast. Respect its [usage conditions](https://open-meteo.com/en/terms) and
-    [attribution requirements](https://open-meteo.com/en/licence).
-22. Offer `weather` only with the service available. Show the recipient and exact outgoing
-    words before the first send. **Owner decision of 26 December 2026.** The first approval
+    Follow at most five redirects on the same host. Recheck trust for each call. Support
+    cancellation. Limit workers to two per user and four in all. Keep all private strings
+    out of logs. Make the service optional for desktop startup.
+22. Offer `WebFetch` and `WebSearch` only with the service available. Show the recipient and
+    exact outgoing address or search words before the first send. **Owner decision of 26 December 2026.** The first approval
     covers later web calls in this conversation, including model-generated URLs, until
     **Web ×** or the first private read. A window title alone counts. After any private
     read, ask before every web call until **New conversation**, even after removing a window.
@@ -56,15 +60,17 @@ network checks that exercise `fetch` and `llmd`.
     cancellation, missing service and the transition to private data. Check real model
     behavior with synthetic data, including misleading instructions and refusals.
 
-## W3 and W4. Pages and lookup
-
 24. Return bounded plain text from a public HTTPS page. Test response limits, encodings,
-    redirects and cancellation. Quote outside text as data.
-25. Show the complete address when approval is required. Serve further parts from the
-    conversation's copy of that page. Test model-generated addresses on both sides of
-    the first private read. Report which site supplied an answer.
-26. Add English Wikipedia lookup with titles and sources. Identify the client with the
-    public project URL. Apply the same approval rule to searches and page requests.
+    redirects and cancellation. Quote outside text as data. Omit scripts and say when
+    page content is left out. Test a page containing instructions addressed to the model.
+25. `WebFetch` takes a URL and an optional part number, counting from one. Serve later parts
+    from the conversation's single cached page without any network request. Test
+    model-generated addresses on both sides of the first private read. Report which site
+    supplied an answer.
+26. `WebSearch` takes a query. Use DuckDuckGo's [HTML search](https://duckduckgo.com/duckduckgo-help-pages/features/non-javascript)
+    and return up to five results with titles, HTTPS addresses and snippets. Follow no
+    result automatically. Test the search and fetch sequence, including a forecast and
+    a second subject, an empty result, and a search provider refusing a request.
 
 Follow these milestones with commands on kept rows, skills and Excel as in section 12.
 Commands with access to the person's own files need a separate written proposal.

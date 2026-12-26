@@ -240,6 +240,8 @@ pub enum Outcome {
     /// The person sees it and has to press. The model may only answer now, so the text says that nothing
     /// has happened yet and that no more steps are left.
     Offered(String),
+    /// The person refused this request. Finish with one answer and run no further calls.
+    Declined,
 }
 
 impl fmt::Debug for Outcome {
@@ -250,6 +252,7 @@ impl fmt::Debug for Outcome {
             Outcome::Bad(text) => ("Bad", text),
             Outcome::Silent(text) => ("Silent", text),
             Outcome::Offered(text) => ("Offered", text),
+            Outcome::Declined => return f.write_str("Declined"),
         };
         write!(f, "{kind}({} bytes)", text.len())
     }
@@ -355,6 +358,7 @@ impl Looking {
             State::Over(ended) => return Next::Over(ended.clone()),
             _ => return Next::Wait,
         };
+        let declined = matches!(outcome, Outcome::Declined);
         let text = match outcome {
             Outcome::Good(text) => {
                 self.good = true;
@@ -379,9 +383,17 @@ impl Looking {
                 self.last = true;
                 text
             }
+            Outcome::Declined => {
+                self.good = true;
+                self.last = true;
+                crate::SAID_NO.into()
+            }
         };
         self.result(number, &text);
-        self.go_on()
+        let next = self.go_on();
+        // A refusal is final. Even a further broken or written call gets no retry.
+        self.told |= declined;
+        next
     }
 
     fn knows(&mut self, call: String, kept: Option<String>) {

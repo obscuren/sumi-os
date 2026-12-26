@@ -25,6 +25,8 @@
 //! - `call save WORD`: the same, but the `find` asks what each customer spent, as in the orders of Print Shop,
 //!   and then `save` offers those rows as a file.
 //! - `call wrong`: `nothing`, a tool that nobody has.
+//! - `call search WORD`: search, then fetch the fixture page if the result names it.
+//! - `call fetch URL`: request one page.
 //! - `call broken`: half a call, and then an error in the stream, as `mlx-vlm` does it.
 //! - `call again`: `windows`, after each result too, for ever.
 //! - `call many`: `windows` five times in one answer.
@@ -136,6 +138,18 @@ impl Keep {
             .open(self.dir.join("shown"))?;
         file.write_all(format!("{shown}\n").as_bytes())?;
         let mut line = "kept what Kokoro shows".to_string();
+        for marker in [
+            "Web asks",
+            "Web asks again",
+            "Web refused",
+            "Web failed",
+            "Web answered",
+        ] {
+            if shown.split(" | ").any(|s| s == marker) {
+                line.push_str("; ");
+                line.push_str(marker);
+            }
+        }
         match steps(shown) {
             Some(1) => line += "; an answer is over after 1 step",
             Some(n) => line += &format!("; an answer is over after {n} steps"),
@@ -407,6 +421,15 @@ fn with_tools(question: &str, results: &[&str]) -> Option<Turn> {
         ("save", call.to_string())
     };
     let calls = match (what, results.len()) {
+        ("search", 0) => vec![("WebSearch", json!({"query": word?}).to_string())],
+        ("search", 1) if results[0].contains("https://page.example/a") => {
+            vec![(
+                "WebFetch",
+                json!({"url":"https://page.example/a"}).to_string(),
+            )]
+        }
+        ("fetch", 0) => vec![("WebFetch", json!({"url": word?}).to_string())],
+        ("fetch" | "search", _) => Vec::new(),
         ("windows" | "look" | "find" | "save", 0) | ("again", _) => vec![windows()],
         ("many", 0) => vec![windows(); 5],
         ("wrong", 0) => vec![("nothing", "{}".to_owned())],
@@ -553,9 +576,9 @@ fn call(client: &mut TcpStream, calls: &[(&str, String)]) -> io::Result<()> {
     start(client)?;
     for (index, (name, arguments)) in calls.iter().enumerate() {
         client.write_all(begun(index, name).as_bytes())?;
-        // Only signs of one byte: `llmfake` makes the arguments itself, from names in ASCII.
+        // A search word can contain several bytes per letter.
         let (first, rest) = arguments.split_at(1);
-        let (middle, last) = rest.split_at(rest.len() / 2);
+        let (middle, last) = rest.split_at(rest.floor_char_boundary(rest.len() / 2));
         for part in [first, middle, last] {
             client.write_all(more(index, part).as_bytes())?;
         }

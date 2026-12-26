@@ -200,7 +200,15 @@ pub(crate) fn panel(window: &Window, env: &kami::Environment) -> View {
     let picked = window.picked().get().first().copied().unwrap_or(0);
     let offered = face.slip.as_ref();
     let offered = offered.filter(|slip| slip.is_at(picked.wrapping_sub(1), face.runs));
-    let wants = offered.map(|its| (its.ticket, over + its.high(slip_size(size))));
+    let web = face.web.as_ref();
+    let web_size = Size {
+        width: size.width.min(760),
+        ..size
+    }
+    .area();
+    let wants = web
+        .map(|its| (its.ticket, over + its.high(web_size)))
+        .or_else(|| offered.map(|its| (its.ticket, over + its.high(slip_size(size)))));
     window.wants(wants);
     let opens = wants.map_or(talks, |(_, high)| high.max(talks));
     window
@@ -249,7 +257,10 @@ pub(crate) fn panel(window: &Window, env: &kami::Environment) -> View {
     match window.sheet().at() {
         At::Conversation(_) if talks <= height => {
             all.push(space(0, TOP.saturating_sub(gap)));
-            all.push(if face.open {
+            all.push(if let Some(its) = web {
+                let card = its.card(window, web_size, height.saturating_sub(over));
+                Row::new((side(), scroll(card, PARTS + 19, window).quiet(), side())).grow(1)
+            } else if face.open {
                 Row::new((side(), what_goes(window, &face, size), side())).grow(1)
             } else {
                 let slip = offered.map(|its| {

@@ -1466,6 +1466,7 @@ fn shipped_configs_load() {
             "netd",
             "dnsd",
             "llmd",
+            "webd",
             "ramfsd",
             "logind",
             "privd",
@@ -1844,6 +1845,7 @@ fn accountd_is_configured() {
             "netd",
             "dnsd",
             "llmd",
+            "webd",
             "ramfsd",
             "logind",
             "privd",
@@ -3707,7 +3709,7 @@ fn session_keeps_sys_and_bin() {
         }
     }
     for &(_, path) in OPTIONAL {
-        assert!(KEEP.contains(&path), "{path}");
+        assert_eq!(KEEP.contains(&path), path != "/svc/web", "{path}");
     }
     for text in [
         include_str!("../../../user/conf/services.conf"),
@@ -3726,12 +3728,16 @@ fn session_keeps_sys_and_bin() {
 }
 
 /// `appd`'s view, path by path: what a console session keeps, but for the drivers' list, the log
-/// and `/var`, and with two `/admin` nodes of its own. Both kinds of session keep the network
+/// and `/var`, and with two `/admin` nodes and the web service. Both kinds of session keep the network
 /// services (phase 11) and the model service (assistant design §4.1), and no two kept paths overlap (`nsd` would refuse the derive).
 #[test]
-fn the_desktop_view_is_a_sessions_and_two_nodes_more() {
+fn the_desktop_view_is_a_sessions_and_three_nodes_more() {
     use session_view::{DESKTOP_VIEW, KEEP};
-    let own = ["/admin/window/admission", "/admin/display/consent"];
+    let own = [
+        "/admin/window/admission",
+        "/admin/display/consent",
+        "/svc/web",
+    ];
     assert_eq!(
         DESKTOP_VIEW,
         [
@@ -3748,6 +3754,7 @@ fn the_desktop_view_is_a_sessions_and_two_nodes_more() {
             "/svc/net",
             "/svc/dns",
             "/svc/llm",
+            own[2],
             own[0],
             own[1],
         ]
@@ -3782,10 +3789,16 @@ fn a_path_that_is_not_bound_is_left_out() {
     assert_eq!(missing, left_out);
     assert_eq!(
         missing,
-        ["/svc/privilege", "/svc/net", "/svc/dns", "/svc/llm"]
+        [
+            "/svc/privilege",
+            "/svc/net",
+            "/svc/dns",
+            "/svc/llm",
+            "/svc/web"
+        ]
     );
     // One service down: that one alone.
-    let names = ["net", "dns", "privilege"].map(String::from);
+    let names = ["net", "dns", "privilege", "web"].map(String::from);
     let (kept, missing) = bound(DESKTOP_VIEW, &names);
     assert_eq!(missing, ["/svc/llm"]);
     assert_eq!(kept.len(), DESKTOP_VIEW.len() - 1);
@@ -4402,17 +4415,67 @@ fn llmd_is_configured() {
     }
 }
 
+#[test]
+fn webd_is_configured() {
+    for config in [shipped_normal(), shipped_login(), whole(DESKTOP_CONFIG)] {
+        let n = config.nodes.iter().find(|n| n.name == "webd").unwrap();
+        assert_eq!(n.parent.as_deref(), Some(ROOT));
+        assert_eq!(n.program.as_deref(), Some("/sys/services/webd"));
+        assert_eq!(n.restart, Restart::Always);
+        assert!(n.grants.is_empty() && n.net_listen.is_empty());
+        assert_eq!(n.ns, ["/boot", "/sys", "/etc", "/svc/net", "/svc/dns"]);
+        assert!(n.ns_optional.is_empty());
+        assert_eq!(n.publish, [(String::new(), "/svc/web".to_string())]);
+        assert_eq!(n.limits.frames, Some(Amount::Exact(8192)));
+        assert_eq!(n.limits.max_priority, Some(16));
+        assert_eq!(n.limits.reserve_frames, None);
+        let at = |name: &str| config.nodes.iter().position(|n| n.name == name).unwrap();
+        assert!(at("dnsd") < at("webd") && at("webd") < at("logind"));
+        let holders: Vec<&str> = config
+            .nodes
+            .iter()
+            .filter(|n| n.view_keeps().iter().any(|k| inside("/svc/web", k)))
+            .map(|n| n.name.as_str())
+            .collect();
+        assert_eq!(holders, ["logind", "privd"]);
+    }
+}
+
+#[test]
+fn no_shell_session_gets_the_web_service() {
+    use session_view::{DESKTOP_VIEW, KEEP, ROOT_EXTRA, bound};
+    for &path in KEEP.iter().chain(ROOT_EXTRA) {
+        assert!(!inside("/svc/web", path), "{path}");
+    }
+    let names = ["privilege", "net", "dns", "llm"].map(String::from);
+    let (kept, missing) = bound(DESKTOP_VIEW, &names);
+    assert_eq!(missing, ["/svc/web"]);
+    assert!(kept.contains(&"/svc/llm") && !kept.contains(&"/svc/web"));
+}
+
+#[test]
+fn webd_can_reach_no_window() {
+    no_desktop_access("webd");
+}
+
 /// Assistant design §4.8: the model gets what a person sends it and nothing else. `llmd`, which
 /// talks to it, has no way to the desktop: no path of `windowd`, `appd` or the display is in its
 /// view, and it has no grant.
 #[test]
 fn llmd_can_reach_no_window() {
+    no_desktop_access("llmd");
+}
+
+fn no_desktop_access(name: &str) {
     use session_view::DESKTOP_VIEW;
     for config in [shipped_normal(), shipped_login(), whole(DESKTOP_CONFIG)] {
         let node = |name: &str| config.nodes.iter().find(|n| n.name == name);
-        let llmd = node("llmd").unwrap();
-        assert_eq!(llmd.ns, ["/boot", "/sys", "/etc", "/svc/net", "/svc/dns"]);
-        assert!(llmd.ns_optional.is_empty() && llmd.grants.is_empty());
+        let service = node(name).unwrap();
+        assert_eq!(
+            service.ns,
+            ["/boot", "/sys", "/etc", "/svc/net", "/svc/dns"]
+        );
+        assert!(service.ns_optional.is_empty() && service.grants.is_empty());
         let served = ["windowd", "appd", "dispd"].into_iter().filter_map(node);
         let served = served.flat_map(|n| n.publish.iter().map(|(_, path)| path.as_str()));
         let desktop = DESKTOP_VIEW.iter().copied();
@@ -4423,7 +4486,7 @@ fn llmd_can_reach_no_window() {
         assert!(paths.contains(&"/admin/window/admission"));
         assert!(paths.contains(&"/svc/display"));
         for path in paths {
-            for keep in &llmd.ns {
+            for keep in &service.ns {
                 assert!(!inside(path, keep) && !inside(keep, path), "{path}: {keep}");
             }
         }
@@ -4764,7 +4827,7 @@ fn shipped_two_stages_check() {
             ["devd", "clockd", "dispd", "logscreen", "kurafsd"]
         );
         let mut want_roots = vec![
-            "accountd", "netd", "dnsd", "llmd", "ramfsd", "logind", "privd", "consoles",
+            "accountd", "netd", "dnsd", "llmd", "webd", "ramfsd", "logind", "privd", "consoles",
         ];
         want_roots.extend(extra);
         assert_eq!(roots(&second), want_roots);
@@ -4780,7 +4843,7 @@ fn shipped_two_stages_check() {
             match node.name.as_str() {
                 // `tlsfake` and `llmfake` too, a test's: their size stays out of the memory a boot
                 // holds for good.
-                "accountd" | "netd" | "dnsd" | "llmd" | "ramfsd" | "logind" | "privd"
+                "accountd" | "netd" | "dnsd" | "llmd" | "webd" | "ramfsd" | "logind" | "privd"
                 | "tlsfake" | "llmfake" => {
                     assert_eq!(
                         program,

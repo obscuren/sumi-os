@@ -9,6 +9,8 @@
 //! for a text from a pipe or a file what a [`Context`] does for windows. The lines around such a text
 //! have the [`Code`] of the conversation. A model that can call [`Tools`] gets no windows with the
 //! question: it asks for what it needs, and [`Looking`] has the question until it answers.
+//! The program decides when a web request may leave the computer. After approval [`Web::ask`]
+//! fetches a page or searches the web. [`Pages`] keeps one page to read in parts.
 //!
 //! ```
 //! use sumi_ai::fake::Fake;
@@ -34,8 +36,8 @@
 //! # Ok::<(), sumi_ai::Error>(())
 //! ```
 //!
-//! Linking this crate gives no access to a model. A program has it only if `/svc/llm` is in
-//! its view.
+//! Linking this crate gives no access to a model or the web. A program needs `/svc/llm`
+//! in its view to ask a model and `/svc/web` for the web.
 
 mod code;
 mod context;
@@ -55,6 +57,7 @@ mod seen;
 mod service;
 mod stop;
 mod tools;
+mod web;
 
 use std::fmt;
 use std::iter::FusedIterator;
@@ -79,6 +82,7 @@ pub use service::Service;
 pub use stop::Stop;
 pub use sumi_proto::llm::{Call, Role, Tool};
 pub use tools::{Filter, FindRequest, Name, Request, SaveRequest, Tools};
+pub use web::{Pages, Web, WebText, web_error, web_result};
 
 /// The computer a model runs on, with the name that the administrator gave it.
 #[derive(Clone, Debug, PartialEq, Eq)]

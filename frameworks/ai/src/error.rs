@@ -9,7 +9,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Error {
-    /// This program's view has no model service, or it is not running.
+    /// The requested service is missing from this program's view, or it is not running.
     NoService,
     /// The question named no model, and none is the default.
     NoModel,
@@ -39,6 +39,8 @@ pub enum Error {
     Failed(String),
     /// The service went away in the middle.
     Gone,
+    /// Why the web service could not answer. [`crate::web_error`] also names the site.
+    Web(sumi_proto::web::Why),
 }
 
 impl fmt::Display for Error {
@@ -56,6 +58,7 @@ impl fmt::Display for Error {
             Error::TooLong => f.write_str("the conversation is too long"),
             Error::Failed(why) => f.write_str(why),
             Error::Gone => f.write_str("the model service stopped in the middle"),
+            Error::Web(why) => f.write_str(&crate::web::reason("The website", why)),
         }
     }
 }

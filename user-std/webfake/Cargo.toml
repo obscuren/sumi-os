@@ -1,0 +1,15 @@
+[package]
+name = "webfake"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# Only on kokoro-check's own disk.
+[dependencies]
+sumi-tls = { path = "../sumi-tls" }
+rustls = { version = "0.23.43", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+sumi-http = { path = "../sumi-http" }
+webd = { path = "../webd" }

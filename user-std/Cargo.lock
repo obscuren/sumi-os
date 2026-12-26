@@ -1535,6 +1535,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ccf3ec651a847eb01de73ccad15eb7d99f80485de043efb2f370cd654f4ea44b"
 
 [[package]]
+name = "webd"
+version = "0.1.0"
+dependencies = [
+ "rustls",
+ "sumi-abi",
+ "sumi-http",
+ "sumi-net",
+ "sumi-proto",
+ "sumi-rt",
+ "sumi-tls",
+]
+
+[[package]]
+name = "webfake"
+version = "0.1.0"
+dependencies = [
+ "rustls",
+ "sumi-http",
+ "sumi-tls",
+ "webd",
+]
+
+[[package]]
 name = "webpki-roots"
 version = "1.0.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -24,6 +24,7 @@ mod left_out;
 mod looking;
 mod looks;
 mod news;
+mod online;
 mod panel;
 mod sending;
 mod slip;
@@ -247,6 +248,11 @@ impl Desk {
         self.acts.push(format!("{act:?}"));
         match act {
             Act::Run { ticket, what } => match what {
+                Wants::Web(what) => {
+                    let stop = self.kokoro.web_stop(ticket).unwrap();
+                    let answer = sumi_ai::Web::ask(&self.fake, &what, &stop);
+                    self.kokoro.web_answer(ticket, answer)
+                }
                 Wants::Windows => self.kokoro.windows(ticket, self.rows.clone()),
                 Wants::Inside(row) => self.answer_read(ticket, &row),
                 Wants::Found(row, query) => {
@@ -256,7 +262,11 @@ impl Desk {
             },
             Act::ListWindows(ticket) => self.kokoro.windows(ticket, self.rows.clone()),
             Act::Read(ticket, row) => self.answer_read(ticket, &row),
-            Act::ListModels(ticket) => self.kokoro.models(ticket, self.models.clone()),
+            Act::ListModels(ticket) => self.kokoro.models_with_web(
+                ticket,
+                self.models.clone(),
+                sumi_ai::Web::is_there(&self.fake),
+            ),
             Act::Ask {
                 ticket,
                 to,
