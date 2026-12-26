@@ -15,6 +15,7 @@ use sumi_ai::{
     visible,
 };
 
+use crate::Clock;
 use crate::shown::{self, Choice, Goes, Identity, Part, Shown, Windows, identity};
 use crate::slip::{Saving, Slip};
 use crate::steps::{self, Did, Search, StepState, Then, Wants};
@@ -244,6 +245,8 @@ impl News {
 struct Question {
     /// As they stood in the field.
     words: String,
+    /// The time at that press, before the second look.
+    time: Option<Clock>,
     /// The notice said that the earlier part goes to this model too.
     agreed: Option<Model>,
 }
@@ -348,6 +351,10 @@ impl Kokoro {
     /// It does nothing without words that can be seen, while a question is being compared, and while
     /// an answer runs.
     pub fn enter(&mut self) -> Vec<Act> {
+        self.enter_at(None)
+    }
+
+    pub(crate) fn enter_at(&mut self, time: Option<Clock>) -> Vec<Act> {
         if text::is_blank(&self.words) || !matches!(self.doing(), Doing::Nothing | Doing::Looking) {
             return Vec::new();
         }
@@ -361,6 +368,7 @@ impl Kokoro {
         self.unseen = None;
         let question = Question {
             words: self.words.clone(),
+            time,
             agreed: self.earlier.take(),
         };
         self.look(Some(question), self.choice(), false)
@@ -1105,7 +1113,7 @@ impl Kokoro {
             } else if self.shown.is_none() && self.news.place.is_none() {
                 self.say(["This is what goes along.".into(), AGAIN.into()]);
             } else if self.news.is_empty() && agreed {
-                return self.ask(question.words);
+                return self.ask(question.words, question.time);
             } else {
                 self.say([AGAIN.into()]);
             }
@@ -1130,7 +1138,7 @@ impl Kokoro {
     }
 
     /// Sends the `typed` words with what is shown.
-    fn ask(&mut self, typed: String) -> Vec<Act> {
+    fn ask(&mut self, typed: String, time: Option<Clock>) -> Vec<Act> {
         let (words, taken_out) = text::own(&typed);
         let Some((to, shown)) = self.shown.as_ref().and_then(|shown| {
             let to = shown.model.as_ref().ok()?.clone();
@@ -1138,12 +1146,13 @@ impl Kokoro {
         }) else {
             return Vec::new();
         };
-        let Some(code) = self.code_for(shown, &words) else {
+        let time = time.as_ref().map(Clock::date);
+        let Some(code) = self.code_for(shown, &words, sumi_ai::now(time).as_deref()) else {
             self.say([NO_CODE.into(), NOTHING_SENT.into()]);
             return Vec::new();
         };
         // With tools the context is empty.
-        let mut question = shown.context.question(&code, &words);
+        let mut question = shown.context.question_at(&code, &words, time);
         let tools = shown.tools.is_some();
         if let Some(no) = self.saving.told().filter(|_| tools) {
             question = format!("{no}\n{question}");
@@ -1215,10 +1224,11 @@ impl Kokoro {
 
     /// The code of this conversation, or a new one if a text that goes along has it. `None` if there is
     /// none to be had.
-    fn code_for(&self, shown: &Shown, words: &str) -> Option<Code> {
+    fn code_for(&self, shown: &Shown, words: &str, time: Option<&str>) -> Option<Code> {
         let going = self.turns.iter().filter(|turn| turn.goes);
         let texts = going.flat_map(|turn| [turn.question.as_str(), &turn.answer]);
         let mut texts: Vec<_> = texts.chain([shown.context.text(), words]).collect();
+        texts.extend(time);
         if shown.tools.is_some() {
             let titles = shown.windows.nameable();
             texts.extend(titles.flat_map(|row| [&*row.title, &*row.app]));

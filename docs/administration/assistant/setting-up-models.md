@@ -5,7 +5,7 @@ audience: administration
 subsystem: assistant
 topic: setting-up-models
 status: current
-verified_at: "3066bec45927e33dc5da187db9a98cf1bce7c7c1"
+verified_at: "4083a6b83b1dada21e622adffaf8e9f36fdebf13"
 order: 10
 sources:
   - user-std/llmd/src/models.rs
@@ -18,6 +18,11 @@ sources:
   - user/conf/services-system.conf
   - crates/sumi-config/src/session_view.rs
   - user-std/appd/src/terminal.rs
+  - user-std/appd/src/guest.rs
+  - user-std/appd/src/system.rs
+  - user-std/kokoro/src/clock.rs
+  - user-std/kokoro/src/main.rs
+  - user-std/kokoro/src/state.rs
   - xtask/src/kura.rs
 ---
 
@@ -342,6 +347,7 @@ short`, `cancelled` or `failed`.
 | What | When | To whom |
 | --- | --- | --- |
 | The question, with the text that was piped in | Someone asks a model that is not on this computer | The server in `address`, over `https`, or without encryption to `10.0.2.2` |
+| Local date, time to the minute and time zone abbreviation | Kokoro asks with the clock set, with or without tools | The same |
 | What the server calls the model, and that `llmd` asks, with its version | With each question | The same |
 | `effort`, `temperature`, `top_p` and `top_k`, if the entry has them | With each question | The same |
 | The tools that a program offers, the model's calls, and what came of them | With each question of a program that offers tools | The same |
@@ -353,6 +359,10 @@ from your file. What a program writes into the question itself is its own matter
 there, for example, so that the model knows what it is. `llmd` sends nothing on its own:
 without a question it connects to no server. The server sees the network address of this
 computer.
+
+The desktop passes the session's `TZ` rule to the sealed assistant. Kokoro sends only
+the abbreviation in effect at the time of the question. A missing or invalid rule gives
+UTC. A clock earlier than 1 January 2026 UTC counts as unset. The command `ask` adds no time.
 
 **If you change `address` to another computer, change `place` too.** People see only `place`, and
 nothing else tells them that their questions go to another computer now. `llmd` refuses a

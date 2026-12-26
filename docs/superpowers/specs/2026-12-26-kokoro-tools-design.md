@@ -258,8 +258,10 @@ trial is left out. The menu under Kokoro's name lists them, with where each is f
 
 One text in `sumi-ai`, sent by Kokoro and, for its own case, by `ask`: it is "Kokoro", the assistant of Sumi, the operating system of this computer; its words come from a
 language model on the computer that `/etc/models.toml` names; it can do what its tools do and nothing else; it remembers this conversation and nothing after that. With each
-question, not in the fixed part, stand the date, the time and the zone if the clock is set. **[as built]** They are not sent yet. The zone is in `/etc/console.conf`, and Kokoro may
-use no file, so how it gets the zone is still to be decided. `ask` sends this text too, with one line on how `ask` works.
+Kokoro question go the local date, time to the minute and the short zone name if the clock is set.
+Kokoro gets the session's `TZ` rule from `appd`. The same reading goes with every request of
+that question. It stays out of the fixed instructions. `ask` sends the description of itself
+with one line on how `ask` works and leaves out the date and time.
 
 - The model's name comes from a new key `called = "Qwen3.8 27B"`, else it is left out. The server's own name for it is never sent: on the Mac that is the path of a folder.
 - Never sent: the person's name, the computer's name, the city.
@@ -315,7 +317,6 @@ command and wait for **Run**. The first version of `work` has no such access.
 ## 14. Open
 
 - **[as built]** A person cannot choose the model in Kokoro: it asks the default one.
-- **[as built]** Date, time and zone for the model (§11).
 - **Terminals under the label.** A terminal can hold secrets, and it was read without need once in 30. Proposal: leave it in the label, as decided; each window has its ×.
 - Short notes to the model about earlier steps, against false claims: not sent until a trial shows that they help. The line of §4 already protects the person.
 - `amount` and every effect are the app's word. An app can lie about its own data.

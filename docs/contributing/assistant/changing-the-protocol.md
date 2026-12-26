@@ -5,10 +5,12 @@ audience: contributing
 subsystem: assistant
 topic: changing-the-protocol
 status: current
-verified_at: "72c06d98600b8e70e88f9f47e1fe89d4dc8943d1"
+verified_at: "4083a6b83b1dada21e622adffaf8e9f36fdebf13"
 order: 10
 sources:
   - crates/sumi-proto/src/llm.rs
+  - crates/sumi-proto/src/web.rs
+  - crates/sumi-proto/src/web/tests.rs
   - crates/sumi-proto/src/tests.rs
   - user-std/llmd/src/
   - frameworks/ai/
@@ -167,6 +169,19 @@ shared QEMU lock. If you change what `ask` or `llmfake` prints, change the steps
 text fails only in the boot. For the later ones `ask_steps_say_what_the_programs_say` (xtask)
 compares the list of `ask -l`, the messages for `Busy`, `Stopped` and `PlaceChanged`, and
 `llmfake`'s lines with their sources.
+
+## Web messages
+
+The [web protocol](../../reference/assistant/web-service-protocol.md) has its own ordinals
+and limits in [`web.rs`](../../../crates/sumi-proto/src/web.rs). A model's call reaches Kokoro
+through `/svc/llm`. Deciding whether to send anything to a web service is a separate step.
+This revision defines only the web codec.
+
+Run `cargo test --locked --offline -p sumi-proto web`. Start a change with an exact byte
+sequence in [the tests](../../../crates/sumi-proto/src/web/tests.rs). Check both directions,
+every truncation, the largest valid message and an overlong field. Keep the ordinal and tag
+numbers stable. Check that debug output of a request, part or failure contains none of its
+text. Check the message size including its header against the channel limit.
 
 ## Review
 

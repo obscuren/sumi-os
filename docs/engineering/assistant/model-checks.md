@@ -5,7 +5,7 @@ audience: engineering
 subsystem: assistant
 topic: model-checks
 status: current
-verified_at: "72c06d98600b8e70e88f9f47e1fe89d4dc8943d1"
+verified_at: "4083a6b83b1dada21e622adffaf8e9f36fdebf13"
 order: 10
 sources:
   - user-std/llmfake/
@@ -18,6 +18,13 @@ sources:
   - user/testconf/login-system.conf
   - user/testconf/desktop-system.conf
   - user-std/kokoro/Cargo.toml
+  - user-std/kokoro/src/clock.rs
+  - user-std/kokoro/src/main.rs
+  - user-std/kokoro/src/state.rs
+  - user-std/kokoro/src/window.rs
+  - user-std/kokoro/src/tests/clock.rs
+  - user-std/appd/src/guest.rs
+  - user-std/appd/src/system.rs
   - user-std/kokoro/src/guest_check.rs
   - user-std/kokoro/src/steps.rs
   - user-std/kokoro/src/slip.rs
@@ -249,6 +256,9 @@ memory, on the screen of 1280x800. It adds:
    of the answer and shows the line below it, so **Escape** closes the panel and does not stop the answer. Then
    the shell looks into the files, and a window of 380x280 says that all of this holds:
    - `shown` has `calls on this computer`, `2 windows` and `1 step. Nothing was changed.`
+   - With the guest clock set, `/tmp/asked/3` has a line beginning with `Sumi: It is ` with
+     the local date and minute. The same line appears in `/tmp/asked/4`, even if the minute
+     changed. The request from `ask hello` in `/tmp/asked/1` has no such line.
    - `/tmp/asked/3`, the first request, has neither `Print Shop` nor `Suzuri`: no name goes before the model asks.
    - `/tmp/asked/4` has `Print Shop` and `Suzuri — /sys`, and not the word `signal`, which stands in the terminal
      several times. So the names went, and nothing of what the terminal shows.
@@ -283,7 +293,8 @@ memory, on the screen of 1280x800. It adds:
 
    **How long the search took:** take the time of `answered a call, 4 tools, 2 results` in the boot log from that of
    `answered a result, 4 tools, 3 results`. It is the search with all that is around it: the way of the call to Kokoro, the
-   question to the app, the answer, and the next request. An app has 3 seconds for the search alone. It was
+   question to the app, the answer, and the next request. Kami searches for up to 2.5 seconds.
+   `appd` allows 3 seconds for the first reply. The measured round trip was
    0.10 seconds on aarch64 and 0.22 on x86 in the four-tool run on 26 December 2026.
 9. **A model that offers a file.** Before the 400x300 signal, the shell creates `~/documents` for the
    disposable test account. Without that folder the broker declines before showing a box.

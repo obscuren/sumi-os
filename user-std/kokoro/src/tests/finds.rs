@@ -708,8 +708,8 @@ fn a_search_that_took_too_long_says_how_far_it_came() {
     assert_eq!(engine.step(&book, 1_200), Ok(false));
     let acts = desk.kokoro.found(ticket, Ok(Ok(engine.end())));
     let (_, result) = asked(&mut desk, acts);
-    let first = "the app searched only the first 1,200, and all of those match. Asking again, or for less, does not \
-                 reach the others.";
+    let first = "the app searched only the first 1,200, and all of those match. A new search starts at the \
+                 beginning and may stop early again.";
     assert!(result.contains(first), "{result}");
     let beside = "only the first 1,200 of 5,000 were searched";
     let step = step(&desk);

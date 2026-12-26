@@ -17,6 +17,8 @@ The first version, for asking a model:
   `RULES`, with which a model reads it. New dependency: `sumi-exchange`.
 - `Context::named`, which gives the things in the windows short names, `Names`, and
   `RULES_WITH_NAMES`, which tells the model about them. `Context::of` and `RULES` are as before.
+- `Context::question_at` accepts a date for the current question. The line appears
+  after the window text and before the user's words. `Context::question` still leaves it out.
 - `Reader` and `read`, which find these names, code and lists in an answer: a `Reply` with `Span`s and
   `Target`s.
 - `with_input` and `RULES_FOR_INPUT`, for a text from a pipe or a file, and `visible`, which leaves out of a text

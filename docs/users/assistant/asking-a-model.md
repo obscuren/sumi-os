@@ -5,7 +5,7 @@ audience: users
 subsystem: assistant
 topic: asking-a-model
 status: current
-verified_at: "72c06d98600b8e70e88f9f47e1fe89d4dc8943d1"
+verified_at: "4083a6b83b1dada21e622adffaf8e9f36fdebf13"
 order: 10
 sources:
   - user-std/tools/src/ask.rs
@@ -20,6 +20,7 @@ sources:
   - user-std/logind/src/dialogue.rs
   - user-std/suzuri/src/client.rs
   - user-std/kokoro/src/
+  - crates/sumi-tz/src/lib.rs
 ---
 
 # Ask a language model
@@ -323,6 +324,11 @@ row, `Ask Kokoro “…”`, with **Down** or a click. Then look at what goes al
 - **Where the question goes**, before **Ask**, such as `to My Mac`. `to this computer` means a model
   server on this one.
 - **Sometimes a notice** above the line, such as "The window has changed."
+
+Kokoro includes the local day, date, time to the minute and short time zone, such as `CET`,
+so you can ask about “today”. It uses the time you asked throughout that question. The line
+does not include your city. If the clock is unset, Kokoro leaves out the line. The terminal
+command `ask` leaves it out too.
 
 Then the panel gets higher. Your questions are at the left, and the answer to the one that you choose is beside them.
 A new question shows its own answer. You can drag the lower edge of the panel to change its height. For now that works only with the mouse.

@@ -33,6 +33,8 @@ sumi-shell = { path = "../sumi-shell" }
 sumi-exchange = { path = "../sumi-exchange" }
 # Which characters a person cannot see, and how many windows there are at most.
 sumi-proto = { path = "../../crates/sumi-proto" }
+# The desktop time zone at the moment of Enter.
+sumi-tz = { path = "../../crates/sumi-tz" }
 
 [dev-dependencies]
 # The tests move the sheet as the desktop does.

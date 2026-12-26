@@ -17,6 +17,7 @@ use crate::{Act, Doing, Goes, Kokoro, Part, Ticket, Wants};
 
 mod any_order;
 mod apps;
+mod clock;
 mod finds;
 mod late;
 mod left_out;

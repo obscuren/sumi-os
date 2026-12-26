@@ -2426,6 +2426,11 @@ assistant (AI6), which alone may read windows, alone may offer a new file (`save
 else. (What reading windows means is D7u.) `Kokoro.app` is in the graphical image alone
 (`kokoro_is_sealed_in_the_graphical_image_only`).
 
+Among window apps started by `ChildJob::sealed`, only the one with the sheet right gets
+the desktop's `TZ` rule (`SystemApp::window_zone`, `only_the_sheet_gets_the_zone`).
+That is Kokoro, including when it opens as a window. This gives it no access to the
+configuration file. The terminal's shell still receives its own environment.
+
 - **The rights belong to a running copy, never to a name, an id or a path.** At every start
   `appd` reads the code from `/boot/applications` and compares the folder's name, the id, the
   program, the manifest and the code with what it found at login. Only then the copy gets its line
@@ -6561,7 +6566,7 @@ aarch64 and the desktop login on x86 passed, and `ask` said that there is no mod
 boot repeats this. An `llmd` that crashes or hangs is **untested** in a guest.
 
 **AI6. Kokoro sends a question only when the person presses Enter or Ask, and only to the model that it named.
-With their words goes only what the window let them see before that press. A model with tools can then also get
+With their words go the local time if set and only the window information shown before that press. A model with tools can then also get
 the names of the windows that the label counted, what is selected in the one in front, and what is in those that it
 asks for, and nothing of any other window.** Kokoro is the
 assistant with a window (`user-std/kokoro`). It is in the graphical
@@ -6569,6 +6574,14 @@ boot image, where `appd` starts it with `/svc/llm` (AI3, D7j) and answers when i
 (D7u). **In a guest it has looked into the terminal's window, and asked nothing before the person did**
 (`kokoro-check`, 25 December 2026). A copy that somebody installs gets neither, and says "Kokoro may not see
 windows."
+
+**The clock.** The window takes one reading when the person asks. At or after 1 January 2026 UTC,
+`kokoro::clock` converts it to the local date and minute using the session's rule (D7j). A missing or
+invalid rule means UTC. `Context::question_at` puts the date, time and short zone name just before
+`From the user`. The time line contains no city, rule, account or computer name. Every call for
+that question gets the same line. Earlier turns, the fixed instructions and the terminal command
+`ask` get no such line. See `the_date_goes_with_the_question`,
+`it_is_the_same_in_all_requests_of_a_question` and step 6 of `kokoro-check`.
 
 Opening Kokoro, a look at the windows and the time begin no question. An answer sends nothing either, unless the
 model has tools. Then a call in it has Kokoro look something up and send the result, within the question that the

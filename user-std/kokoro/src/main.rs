@@ -8,7 +8,7 @@ mod hang;
 
 #[cfg(feature = "guest-check")]
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use kami::{App, Background, ExportRequest, Reader};
 use kokoro::{Act, Wants, Window, commands, view};
@@ -29,6 +29,8 @@ fn main() -> kami::Result<()> {
     // Only the Kokoro that the desktop starts by itself has this one. By it come the apps.
     let programs = app.line("programs");
     let window = Window::with_sheet(app.sheet(), move |window, act| look(&reader, window, act));
+    let zone = zone(std::env::var("TZ").as_deref().ok());
+    let window = window.with_clock(move || kokoro::clock(SystemTime::now(), &zone));
     let (sends, says) = (programs.clone(), window.clone());
     let window = window.with_apps(move |message| sends.send(message));
     programs.on_message(move |message| says.apps_say(message));
@@ -74,6 +76,19 @@ fn main() -> kami::Result<()> {
     let with = |app: App, command| app.command(command);
     let app = commands().into_iter().try_fold(app, with);
     app.map_err(|_| kami::Error::Host)?.run()
+}
+
+fn zone(rule: Option<&str>) -> sumi_tz::Rule {
+    rule.and_then(|rule| sumi_tz::Rule::parse(rule).ok())
+        .unwrap_or(sumi_tz::Rule::UTC)
+}
+
+#[test]
+fn an_unreadable_zone_means_utc() {
+    for rule in [None, Some(""), Some("Europe/Amsterdam")] {
+        assert_eq!(zone(rule), sumi_tz::Rule::UTC);
+    }
+    assert_eq!(zone(Some("CET-1")).standard_name(), "CET");
 }
 
 /// Looks at the windows. The answer comes later, on this thread. The desktop decides whether Kokoro may:

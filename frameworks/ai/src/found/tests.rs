@@ -649,8 +649,8 @@ fn a_cut_walk_says_so_and_gives_no_largest() {
     let cut = |rest: &str| lines(find_some(&BOOK, rest, 3_000));
     let head = |n: &str| {
         format!(
-            "5,000 rows, but the app searched only the first 3,000, and {n} of those match. Asking again, or for \
-             less, does not reach the others. So nothing is sorted or added up, and rows can be missing. Tell the \
+            "5,000 rows, but the app searched only the first 3,000, and {n} of those match. A new search starts \
+             at the beginning and may stop early again. Nothing is sorted or added up, and rows can be missing. Tell the \
              user that."
         )
     };

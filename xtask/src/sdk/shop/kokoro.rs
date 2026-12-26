@@ -80,10 +80,14 @@ const CALL: &str = "call windows";
 /// Typed after the answer. Kokoro said into how many windows the model can look, and that one step was done.
 /// The question went without them, and the second request has the names of both windows, but nothing of what
 /// the terminal shows: `signal` stands there several times.
+/// Only Kokoro sends a clock reading. Both requests of this question carry the same one.
 const LOOKED: &str = "\
     until grep '1 step. Nothing was changed.' /tmp/asked/shown; do sleep 1; done; \
     grep 'calls on this computer.*2 windows' /tmp/asked/shown && \
     test ! -e /tmp/asked/5 && \
+    grep '^Sumi: It is .* 20[0-9][0-9], ' /tmp/asked/3 && \
+    test \"$(grep '^Sumi: It is ' /tmp/asked/3)\" = \"$(grep '^Sumi: It is ' /tmp/asked/4)\" && \
+    ! grep '^Sumi: It is ' /tmp/asked/1 && \
     ! grep Suzuri /tmp/asked/3 && ! grep 'Print Shop' /tmp/asked/3 && \
     grep 'Print Shop' /tmp/asked/4 && grep 'Suzuri.*/sys' /tmp/asked/4 && \
     ! grep signal /tmp/asked/4 && /sys/share/test/signal 380 280\n";
@@ -1220,6 +1224,9 @@ mod tests {
             "until grep '1 step. Nothing was changed.' /tmp/asked/shown; do sleep 1; done; ",
             "grep 'calls on this computer.*2 windows' /tmp/asked/shown && ",
             "test ! -e /tmp/asked/5 && ",
+            "grep '^Sumi: It is .* 20[0-9][0-9], ' /tmp/asked/3 && ",
+            "test \"$(grep '^Sumi: It is ' /tmp/asked/3)\" = \"$(grep '^Sumi: It is ' /tmp/asked/4)\" && ",
+            "! grep '^Sumi: It is ' /tmp/asked/1 && ",
             "! grep Suzuri /tmp/asked/3 && ! grep 'Print Shop' /tmp/asked/3 && ",
             "grep 'Print Shop' /tmp/asked/4 && grep 'Suzuri.*/sys' /tmp/asked/4 && ",
             "! grep signal /tmp/asked/4 && ",

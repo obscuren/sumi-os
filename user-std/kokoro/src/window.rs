@@ -22,7 +22,7 @@ use crate::steps::{Step, did, worked_out};
 use crate::text::is_blank;
 use crate::view::ASK;
 use crate::work::{Heard, Job, What, Work};
-use crate::{Act, Doing, File, Goes, Kokoro, Other, Part, Ticket};
+use crate::{Act, Clock, Doing, File, Goes, Kokoro, Other, Part, Ticket};
 
 /// So much is shown of one text. More would take long to lay out, and Kami shows no more.
 const SHOWN: usize = 256 * 1024;
@@ -132,6 +132,7 @@ pub(crate) struct Found {
 }
 
 type Look = Box<dyn Fn(&Window, Act)>;
+type Now = Box<dyn Fn() -> Option<Clock>>;
 type Saves = Box<dyn Fn(Export)>;
 
 /// Kokoro's window. All clones are the same one.
@@ -156,6 +157,7 @@ enum Second {
 struct Inner {
     kokoro: RefCell<Kokoro>,
     look: Look,
+    now: RefCell<Option<Now>>,
     /// Has the system ask whether a file may be saved.
     saves: RefCell<Option<Saves>>,
     /// Goes up with each key in the field while a slip is there.
@@ -259,6 +261,7 @@ impl Window {
         let window = Window(Rc::new(Inner {
             kokoro: RefCell::new(kokoro),
             look: Box::new(look),
+            now: RefCell::default(),
             saves: RefCell::default(),
             keyed: State::new(0),
             words: RefCell::default(),
@@ -317,6 +320,13 @@ impl Window {
     #[must_use]
     pub fn with_apps(self, send: impl Fn(&[u8]) -> bool + 'static) -> Window {
         self.0.apps.replace(Some(Apps::new(Box::new(send))));
+        self
+    }
+
+    /// Add the time at Enter to this question, also if its windows take a while to compare.
+    #[must_use]
+    pub fn with_clock(self, now: impl Fn() -> Option<Clock> + 'static) -> Window {
+        self.0.now.replace(Some(Box::new(now)));
         self
     }
 
@@ -753,7 +763,8 @@ impl Window {
     /// A click on **Ask**.
     pub(crate) fn ask(&self) {
         if !self.moves() {
-            self.act(Kokoro::enter);
+            let now = self.0.now.borrow().as_ref().and_then(|read| read());
+            self.act(|kokoro| kokoro.enter_at(now));
         }
     }
 

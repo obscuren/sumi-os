@@ -1,5 +1,5 @@
 //! HTTP/1.1, the client's side (phase 11 spec §5.6), as much of it as Sumi's own programs need: a
-//! [`Url`], one request on one connection ([`get`], [`get_as`], [`post`]), and redirects
+//! [`Url`], one request on one connection ([`get`], [`get_as`], [`get_with`], [`post`]), and redirects
 //! ([`fetch`]). For `https` the connection is [`secure`]'s. These work over any [`Read`] and
 //! [`Write`], so they know nothing of sockets; [`connect`] leads from a URL to a connection.
 //!
@@ -35,7 +35,7 @@ use crate::host_port::{Target, parse_port, parse_target, whole};
 pub mod connect;
 pub mod host_port;
 
-/// The most bytes of the status line and headers, those of 1xx answers included.
+/// The most bytes of the status line and headers, those of 1xx answers included, unless [`Get`] says otherwise.
 const HEAD_MAX: usize = 8 * 1024;
 /// The most bytes of a chunk's size line, with its extensions.
 const CHUNK_LINE_MAX: usize = 1024;
@@ -148,8 +148,13 @@ impl Url {
         }
     }
 
-    /// The URL that `reference`, a `Location`, means on a page of this one (RFC 3986 §5.2).
-    fn join(&self, reference: &str) -> Result<Url, String> {
+    /// Resolves a `Location` relative to this URL (RFC 3986 §5.2). The caller must check the
+    /// resulting scheme, host and port before following a redirect.
+    ///
+    /// # Errors
+    ///
+    /// As [`Url::parse`] for the resulting URL.
+    pub fn join(&self, reference: &str) -> Result<Url, String> {
         let first = reference.split(['/', '?', '#']).next().unwrap_or_default();
         if first.contains(':') {
             return Url::parse(reference);
@@ -491,6 +496,64 @@ pub fn get_as<S: Read + Write>(
     ask(s, url, request.as_bytes(), out).map_err(Fault::without_place)
 }
 
+/// What [`get_with`] asks for. As for [`get_as`], both strings must be the program's own.
+pub struct Get {
+    pub agent: &'static str,
+    pub accept: &'static str,
+    /// Byte limit for all status lines and headers together, including interim answers.
+    pub head_max: usize,
+}
+
+/// The final status and the fields a program can use to decide whether to take the body.
+/// Header values are untrusted and may contain private text.
+pub struct Answer {
+    pub status: u16,
+    pub location: Option<String>,
+    pub content_type: Option<String>,
+    /// The server's `Content-Encoding`, even if it ignored the request for identity.
+    pub encoding: Option<String>,
+}
+
+impl fmt::Debug for Answer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Answer")
+            .field("status", &self.status)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Makes one GET on a new connection. Redirects and other non-2xx answers, as well as 204,
+/// return their headers and `None`. For a successful answer, `body` sees the headers first.
+/// Its writer receives the body as it arrives, without decompression, and is returned at the end.
+/// Rejecting the headers stops further reads even if some body bytes were buffered with them.
+///
+/// # Errors
+///
+/// As for [`get_as`], including refusal of a partial response (206). Conflicting `Content-Type`
+/// or `Content-Encoding` fields are also refused. A rejection by `body` is [`Failure::Failed`].
+pub fn get_with<S: Read + Write, W: Write>(
+    s: &mut S,
+    url: &Url,
+    get: &Get,
+    body: impl FnOnce(&Answer) -> Result<W, String>,
+) -> Result<(Answer, Option<W>), Failure> {
+    let request = format!(
+        "GET {} HTTP/1.1\r\n\
+         Host: {}\r\n\
+         User-Agent: {}\r\n\
+         Accept: {}\r\n\
+         Accept-Encoding: identity\r\n\
+         Connection: close\r\n\r\n",
+        url.path,
+        url.authority(),
+        get.agent,
+        get.accept
+    );
+    let (head, out, _) =
+        exchange(s, request.as_bytes(), Some(get), body).map_err(Fault::without_place)?;
+    Ok((head.answer, out))
+}
+
 /// What [`post`] sends. The texts go into the request as they are, so they are only ever the
 /// program's own.
 pub struct Post<'a> {
@@ -559,15 +622,31 @@ impl Fault {
     }
 }
 
-/// Sends `request` for `url` on `s`, and reads the answer: the rest of [`get`], [`get_as`] and
-/// [`post`]. Where the request did not go out whole, only a refusal is taken for its answer.
-/// Without one the fault is TLS's if it has one, and else that of the sending.
+/// The common case for [`get`], [`get_as`] and [`post`], with a writer chosen in advance.
 fn ask<S: Read + Write>(
     s: &mut S,
     url: &Url,
     request: &[u8],
     out: &mut impl Write,
 ) -> Result<Response, Fault> {
+    let (head, _, bytes) = exchange(s, request, None, |_| Ok(out))?;
+    Ok(Response {
+        url: url.clone(),
+        status: head.answer.status,
+        reason: head.reason,
+        location: head.answer.location,
+        bytes,
+    })
+}
+
+/// Where the request did not go out whole, only a refusal is taken for its answer.
+/// Without one the fault is TLS's if it has one, and else that of the sending.
+fn exchange<S: Read + Write, W: Write>(
+    s: &mut S,
+    request: &[u8],
+    get: Option<&Get>,
+    body: impl FnOnce(&Answer) -> Result<W, String>,
+) -> Result<(Head, Option<W>, u64), Fault> {
     let failed = |stop| {
         Fault::Other(Failure::Failed(match stop {
             Stop::Ended => "the server closed the connection within the headers".into(),
@@ -579,10 +658,10 @@ fn ask<S: Read + Write>(
     let unsent = s.write_all(request).and_then(|()| s.flush()).err();
 
     let mut from = BufReader::with_capacity(BUFFER, ReadOn(s));
-    let head = read_head(&mut from);
+    let head = read_head(&mut from, get);
     // The server's own reason, a refusal or an alert of TLS, says more than how the sending failed.
     let told = match &head {
-        Ok(head) => !(200..300).contains(&head.status),
+        Ok(head) => !(200..300).contains(&head.answer.status),
         Err(stop) => matches!(stop, Stop::Tls(_)),
     };
     if let Some(e) = unsent
@@ -591,35 +670,32 @@ fn ask<S: Read + Write>(
         return Err(failed(e.into()));
     }
     let head = head.map_err(failed)?;
-    if head.status == 206 {
+    let status = head.answer.status;
+    if status == 206 {
         let why = "the server sent only a part of it (206)";
         return Err(failed(Stop::Broken(why.into())));
     }
-    let mut bytes = 0;
-    if (200..300).contains(&head.status) && head.status != 204 {
-        read_body(&mut from, head.framing, out, &mut bytes).map_err(|stop| {
-            let came = match head.framing {
-                Framing::Length(all) => format!("{bytes} of {all} bytes"),
-                _ => format!("{bytes} bytes"),
-            };
-            Fault::Other(match (stop, head.framing) {
-                (Stop::Ended, Framing::Length(_)) => {
-                    Failure::CutShort(format!("ended early, after {came}"))
-                }
-                (Stop::Ended, _) => Failure::Failed(format!("ended early, after {came}")),
-                (Stop::TimedOut, _) => Failure::Failed(format!("timed out, after {came}")),
-                (Stop::Output(why), _) => Failure::Output(why),
-                (broken, _) => return failed(broken),
-            })
-        })?;
+    if !(200..300).contains(&status) || status == 204 {
+        return Ok((head, None, 0));
     }
-    Ok(Response {
-        url: url.clone(),
-        status: head.status,
-        reason: head.reason,
-        location: head.location,
-        bytes,
-    })
+    let mut bytes = 0;
+    let mut out = body(&head.answer).map_err(|why| Fault::Other(Failure::Failed(why)))?;
+    read_body(&mut from, head.framing, &mut out, &mut bytes).map_err(|stop| {
+        let came = match head.framing {
+            Framing::Length(all) => format!("{bytes} of {all} bytes"),
+            _ => format!("{bytes} bytes"),
+        };
+        Fault::Other(match (stop, head.framing) {
+            (Stop::Ended, Framing::Length(_)) => {
+                Failure::CutShort(format!("ended early, after {came}"))
+            }
+            (Stop::Ended, _) => Failure::Failed(format!("ended early, after {came}")),
+            (Stop::TimedOut, _) => Failure::Failed(format!("timed out, after {came}")),
+            (Stop::Output(why), _) => Failure::Output(why),
+            (broken, _) => return failed(broken),
+        })
+    })?;
+    Ok((head, Some(out), bytes))
 }
 
 /// How the end of a body is known.
@@ -633,40 +709,42 @@ enum Framing {
 
 /// The status line and the headers that matter.
 struct Head {
-    status: u16,
+    answer: Answer,
     reason: String,
     framing: Framing,
-    location: Option<String>,
 }
 
 /// Reads the status line and headers of the final answer.
-fn read_head(from: &mut impl BufRead) -> Result<Head, Stop> {
-    let mut left = HEAD_MAX;
+fn read_head(from: &mut impl BufRead, get: Option<&Get>) -> Result<Head, Stop> {
+    let mut left = get.map_or(HEAD_MAX, |get| get.head_max);
     loop {
-        let head = read_one_head(from, &mut left)?;
-        if head.status == 101 || head.status >= 200 {
+        let head = read_one_head(from, &mut left, get)?;
+        if head.answer.status == 101 || head.answer.status >= 200 {
             return Ok(head);
         }
     }
 }
 
 /// Reads the status line and headers of one answer, which may take `left` bytes.
-fn read_one_head(from: &mut impl BufRead, left: &mut usize) -> Result<Head, Stop> {
-    let mut line = || {
-        let nothing_yet = *left == HEAD_MAX;
-        match read_line(from, left) {
-            Ok(Some(line)) => Ok(line),
-            Ok(None) => broken(format!("the headers are longer than {HEAD_MAX} bytes")),
-            Err(Stop::Ended) if nothing_yet && *left == HEAD_MAX => {
-                broken("the server closed the connection without an answer")
-            }
-            Err(stop) => Err(stop),
+fn read_one_head(
+    from: &mut impl BufRead,
+    left: &mut usize,
+    get: Option<&Get>,
+) -> Result<Head, Stop> {
+    let max = get.map_or(HEAD_MAX, |get| get.head_max);
+    let mut line = || match read_line(from, left) {
+        Ok(Some(line)) => Ok(line),
+        Ok(None) => broken(format!("the headers are longer than {max} bytes")),
+        Err(Stop::Ended) if *left == max => {
+            broken("the server closed the connection without an answer")
         }
+        Err(stop) => Err(stop),
     };
     let Some((status, reason)) = parse_status(&line()?) else {
         return broken("not an HTTP/1 answer");
     };
     let (mut length, mut location, mut chunked) = (None, None, false);
+    let (mut content_type, mut encoding) = (None, None);
     loop {
         let line = line()?;
         if line.is_empty() {
@@ -682,6 +760,10 @@ fn read_one_head(from: &mut impl BufRead, left: &mut usize) -> Result<Head, Stop
             once(&mut length, bytes, "Content-Length")?;
         } else if name.eq_ignore_ascii_case("Location") {
             once(&mut location, value, "Location")?;
+        } else if get.is_some() && name.eq_ignore_ascii_case("Content-Type") {
+            once(&mut content_type, value, "Content-Type")?;
+        } else if get.is_some() && name.eq_ignore_ascii_case("Content-Encoding") {
+            once(&mut encoding, value, "Content-Encoding")?;
         } else if name.eq_ignore_ascii_case("Transfer-Encoding") {
             if chunked {
                 return broken("more than one Transfer-Encoding header");
@@ -702,10 +784,14 @@ fn read_one_head(from: &mut impl BufRead, left: &mut usize) -> Result<Head, Stop
         (None, false) => Framing::Close,
     };
     Ok(Head {
-        status,
+        answer: Answer {
+            status,
+            location,
+            content_type,
+            encoding,
+        },
         reason,
         framing,
-        location,
     })
 }
 
@@ -1168,6 +1254,138 @@ mod tests {
         assert_eq!(result, Err(Failure::Failed("not an HTTP/1 answer".into())));
         let (result, out, _) = asked(b"HTTP/1.1 302 Go\r\nLocation: /b\r\n\r\nmove");
         assert_eq!((result.unwrap().status, out.len()), (302, 0));
+    }
+
+    const PAGE: Get = Get {
+        agent: "Sumi/0.1",
+        accept: "text/html",
+        head_max: 64 * 1024,
+    };
+
+    #[test]
+    fn the_head_is_told_before_the_body() {
+        let events = RefCell::new(Vec::new());
+        let mut s = Told {
+            pieces: VecDeque::from([
+                &b"HTTP/1.1 103 Early\r\nContent-Type: other\r\n\r\n"[..],
+                b"HTTP/1.1 200 OK\r\ncontent-TYPE:\ttext/html; charset=UTF-8 \r\n\
+                  Content-encoding: identity\r\nTransfer-Encoding: chunked\r\n\r\n",
+                b"3\r\none\r\n",
+                b"3\r\ntwo\r\n",
+                b"0\r\n\r\n",
+            ]),
+            events: &events,
+        };
+        let (answer, out) = get_with(&mut s, &web(), &PAGE, |head| {
+            assert_eq!(head.status, 200);
+            assert_eq!(
+                head.content_type.as_deref(),
+                Some("text/html; charset=UTF-8")
+            );
+            assert_eq!(head.encoding.as_deref(), Some("identity"));
+            events.borrow_mut().push("head".into());
+            Ok(Noted(&events))
+        })
+        .unwrap();
+        assert!(out.is_some());
+        assert_eq!(answer.status, 200);
+        assert_eq!(
+            &*events.borrow(),
+            &["read", "read", "head", "read", "one", "read", "two", "read"]
+        );
+    }
+
+    #[test]
+    fn an_unwanted_body_is_not_read() {
+        let mut s = server(b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n\r\nbody");
+        s.piece = 1;
+        let result = get_with(&mut s, &web(), &PAGE, |head| {
+            assert_eq!(head.encoding.as_deref(), Some("gzip"));
+            Err::<Vec<u8>, _>("unwanted".into())
+        });
+        assert!(matches!(result, Err(Failure::Failed(why)) if why == "unwanted"));
+        assert_eq!(s.answer, b"body");
+    }
+
+    #[test]
+    fn get_with_follows_no_redirect_and_requests_identity() {
+        let mut s = server(b"HTTP/1.1 302 Go\r\nLocation: /private\r\n\r\nbody");
+        s.piece = 1;
+        let (answer, out) = get_with(&mut s, &url("https://web.test/p?q"), &PAGE, |_| {
+            Err::<Vec<u8>, _>("unexpected body".into())
+        })
+        .unwrap();
+        assert_eq!(
+            (answer.status, answer.location.as_deref()),
+            (302, Some("/private"))
+        );
+        assert!(!format!("{answer:?}").contains("private"));
+        assert!(out.is_none());
+        assert_eq!(s.answer, b"body");
+        assert_eq!(
+            s.got,
+            b"GET /p?q HTTP/1.1\r\n\
+              Host: web.test\r\n\
+              User-Agent: Sumi/0.1\r\n\
+              Accept: text/html\r\n\
+              Accept-Encoding: identity\r\n\
+              Connection: close\r\n\r\n"
+        );
+    }
+
+    #[test]
+    fn a_large_head_fits_64_kib_and_not_8() {
+        let start = "HTTP/1.1 103 Early\r\n\r\nHTTP/1.1 200 OK\r\nPad: ";
+        let end = "\r\nContent-Length: 2\r\n\r\n";
+        let pad = "x".repeat(PAGE.head_max - start.len() - end.len());
+        let full = format!("{start}{pad}{end}ok");
+        let read = |s: &str| get_with(&mut server(s.as_bytes()), &web(), &PAGE, |_| Ok(Vec::new()));
+        assert_eq!(read(&full).unwrap().1.unwrap(), b"ok");
+        assert_eq!(
+            refused(full.as_bytes()),
+            "the headers are longer than 8192 bytes"
+        );
+        let long = format!("{start}{pad}x{end}ok");
+        assert!(
+            matches!(read(&long), Err(Failure::Failed(why)) if why == "the headers are longer than 65536 bytes")
+        );
+    }
+
+    #[test]
+    fn the_old_requests_keep_their_bytes() {
+        for field in ["Content-Encoding", "Content-Type"] {
+            let response = format!("HTTP/1.1 200 OK\r\n{field}: one\r\n{field}: two\r\n\r\nok");
+            let mut s = server(response.as_bytes());
+            let read = get_with(&mut s, &web(), &PAGE, |_| Ok(Vec::new()));
+            assert!(
+                matches!(read, Err(Failure::Failed(why)) if why == format!("two different {field} headers"))
+            );
+            let mut s = server(response.as_bytes());
+            let mut out = Vec::new();
+            get_as(&mut s, &web(), PAGE.agent, PAGE.accept, &mut out).unwrap();
+            assert_eq!(out, b"ok");
+            assert_eq!(
+                s.got,
+                b"GET / HTTP/1.1\r\n\
+                  Host: web.test\r\n\
+                  User-Agent: Sumi/0.1\r\n\
+                  Accept: text/html\r\n\
+                  Connection: close\r\n\r\n"
+            );
+        }
+    }
+
+    #[test]
+    fn join_goes_to_another_path_and_host() {
+        let here = url("https://web.test/path/start");
+        assert_eq!(
+            here.join("../next?p").unwrap(),
+            url("https://web.test/next?p")
+        );
+        assert_eq!(
+            here.join("//other.test/").unwrap(),
+            url("https://other.test/")
+        );
     }
 
     /// A question goes to the server it was meant for, and to no other.

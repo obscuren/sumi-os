@@ -479,6 +479,7 @@ dependencies = [
  "sumi-exchange",
  "sumi-proto",
  "sumi-shell",
+ "sumi-tz",
 ]
 
 [[package]]

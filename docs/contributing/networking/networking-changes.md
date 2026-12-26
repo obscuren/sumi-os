@@ -5,7 +5,7 @@ audience: contributing
 subsystem: networking
 topic: networking-changes
 status: current
-verified_at: "72c06d98600b8e70e88f9f47e1fe89d4dc8943d1"
+verified_at: "4083a6b83b1dada21e622adffaf8e9f36fdebf13"
 order: 10
 sources:
   - user/virtio-net/src/main.rs
@@ -135,6 +135,12 @@ then check the parts that call it.
   modules with host tests, and the programs in `src/bin/` only connect it.
   `fetch`'s HTTP is a library of its own, in
   [`user-std/sumi-http/src/`](../../../user-std/sumi-http/src/).
+  To inspect a response before accepting its body, use `get_with` for one request.
+  It asks for identity encoding and leaves the decision to follow a redirect to the
+  caller. `Url::join` resolves a location. Check the result before connecting again.
+  A page reader can allow 64 KiB for headers. The existing `fetch`, `get`, `get_as`
+  and `post` still use 8 KiB. Check the request bytes and both budgets with
+  `cargo test --manifest-path user-std/Cargo.toml -p sumi-http`.
   Options and help come from [`specs.rs`](../../../user-std/tools/src/specs.rs).
 - **Fude's `only net`** decides which services and certificate folders a narrowed
   program keeps, in

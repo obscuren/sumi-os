@@ -56,6 +56,7 @@ pub mod sessions;
 pub mod startup;
 pub mod storage;
 pub mod term;
+pub mod web;
 pub mod window;
 
 #[cfg(test)]

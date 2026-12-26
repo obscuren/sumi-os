@@ -47,6 +47,12 @@ pub struct SystemApp {
     pub rights: Rights,
 }
 impl SystemApp {
+    /// Only the sealed app of the sheet gets the time zone with its window, also when the
+    /// launcher starts it as a separate window. A shell gets its own environment.
+    pub fn window_zone(&self, read: impl FnOnce() -> Option<String>) -> Option<String> {
+        self.rights.sheet.then(read).flatten()
+    }
+
     /// Whether it may ask for a box about files: one to `save` a file, or one to open one.
     pub fn asks_for_files(&self, save: bool) -> bool {
         save && self.rights.saves
@@ -335,6 +341,24 @@ pub(crate) mod tests {
 
     const SUZURI: &[u8] = include_bytes!("../../suzuri/Suzuri.app/app.toml");
     const KOKORO: &[u8] = include_bytes!("../../kokoro/Kokoro.app/app.toml");
+
+    #[test]
+    fn only_the_sheet_gets_the_zone() {
+        for app in &APPS {
+            let zone = app.window_zone(|| {
+                assert_eq!(app.id, "org.sumi.kokoro");
+                Some("CET-1".into())
+            });
+            let wants = (app.id == "org.sumi.kokoro").then_some("CET-1");
+            assert_eq!(zone.as_deref(), wants);
+        }
+        assert!(sheet().unwrap().window_zone(|| None).is_none());
+        let code = guest_code();
+        assert_eq!(places(&code, ".window_zone("), once("guest.rs"));
+        assert!(!code["driver/access.rs"].contains("zone:"));
+        assert!(code["guest.rs"].contains("ifletSome(zone)=extras.zone{cmd.env(\"TZ\",zone);"));
+    }
+
     fn at(origin: Origin, directory: &str) -> Location {
         Location::new(origin, directory).unwrap()
     }
@@ -1113,7 +1137,7 @@ pub(crate) mod tests {
             "ready.into_parts()",
             ".system=Some(app)",
             "Some((window_view,EXTRAS))",
-            "Interactive{clipboard:Some(clipboard),sheet,programs,..Default::default()}",
+            "Interactive{clipboard:Some(clipboard),sheet,zone:app.window_zone(||std::env::var(\"TZ\").ok()),programs,..Default::default()}",
             "ifapp.rights.shell=>",
             "if!app.rights.shell&&(app.rights.sheet||!sheet)&&(programs.is_none()||sheet&&app.rights.programs)=>",
         ] {

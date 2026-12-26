@@ -125,6 +125,7 @@ pub const RULES_FOR_INPUT: Rules = Rules(concat!(
 pub(crate) const BEGIN: &str = "From outside CODE:\n";
 pub(crate) const END: &str = "End of this part CODE.\n";
 pub(crate) const USER: &str = "From the user CODE:\n";
+const TIME: &str = "Sumi: ";
 /// Before each line of a text that was piped in. No line of ours begins like this.
 pub(crate) const PIPED: &str = "| ";
 /// The line that says what the lines with [`PIPED`] are.
@@ -387,12 +388,24 @@ impl Context {
     /// without it. So an earlier question goes along as `Context::default().question(code, words)`.
     #[must_use]
     pub fn question(&self, code: &Code, words: &str) -> String {
+        self.question_at(code, words, None)
+    }
+
+    /// Like [`question`](Self::question), with the time when the person asked. It stands outside
+    /// the text of the windows and just before the line that marks the person's own words.
+    #[must_use]
+    pub fn question_at(&self, code: &Code, words: &str, time: Option<crate::Date<'_>>) -> String {
         let [begin, end, user] = [BEGIN, END, USER].map(|ours| code.write(ours));
-        let mut out = String::with_capacity(self.text.len() + user.len() + words.len());
+        let line = crate::now(time);
+        let extra = line.as_ref().map_or(0, |time| TIME.len() + time.len() + 1);
+        let mut out = String::with_capacity(self.text.len() + extra + user.len() + words.len());
         for part in self.parts() {
             // Only our lines: a text of an app can have the stand-in too.
             let inside = &part[BEGIN.len()..part.len() - END.len()];
             out.extend([&begin, inside, &end]);
+        }
+        if let Some(time) = line {
+            out.extend([TIME, &time, "\n"]);
         }
         out + &user + words
     }

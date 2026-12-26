@@ -132,6 +132,8 @@ pub struct Interactive {
     pub placement: Option<appd::checkpoint::Placement>,
     /// The place of the sheet, and not one of an ordinary window.
     pub sheet: bool,
+    /// The desktop's TZ for the sealed app of the sheet.
+    pub zone: Option<String>,
     /// The list of apps, and the way to open them.
     pub programs: Option<OwnedHandle>,
 }
@@ -173,6 +175,7 @@ impl ChildJob {
                 let extras = Interactive {
                     clipboard: Some(clipboard),
                     sheet,
+                    zone: app.window_zone(|| std::env::var("TZ").ok()),
                     programs,
                     ..Default::default()
                 };
@@ -399,6 +402,9 @@ impl ChildJob {
         }
         if extras.sheet {
             cmd.env("SUMI_SHEET", "1");
+        }
+        if let Some(zone) = extras.zone {
+            cmd.env("TZ", zone);
         }
         if let Some(end) = extras.clipboard {
             cmd.handle("clipboard", end);

@@ -60,5 +60,6 @@ check its scope and status before relying on it.
 - [`ask`](assistant/ask-command.md)
 - [`/etc/models.toml`](assistant/models-file.md)
 - [The `/svc/llm` protocol](assistant/model-service-protocol.md)
+- [The `/svc/web` protocol](assistant/web-service-protocol.md)
 
 [All Sumi documentation](../README.md)

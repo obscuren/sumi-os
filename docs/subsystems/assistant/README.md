@@ -60,6 +60,7 @@ Start with the page for your role.
 - reference · [ask](../../reference/assistant/ask-command.md) (current)
 - reference · [/etc/models.toml](../../reference/assistant/models-file.md) (current)
 - reference · [The /svc/llm protocol](../../reference/assistant/model-service-protocol.md) (current)
+- reference · [The /svc/web protocol](../../reference/assistant/web-service-protocol.md) (current)
 
 <!-- sumi:topics:end -->
 

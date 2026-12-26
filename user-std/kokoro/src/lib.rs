@@ -2,9 +2,10 @@
 //! compares when the person presses Enter, and what is to be done next. [`Window`] does that and keeps
 //! what is on the screen, and [`view`] draws it.
 //!
-//! **What the person sees is what is sent, and nothing is sent unless they press Enter.** A question
+//! **Nothing is sent unless the person presses Enter or Ask.** A question
 //! goes with [`RULES`](sumi_ai::RULES), the [`turns`](Kokoro::turns) that still go, the text
-//! [`going`](Kokoro::going) and the words of the field, and with nothing else. Characters in the words
+//! [`going`](Kokoro::going) and the words of the field. If the clock is set, the window adds
+//! the local date, time to the minute and short zone name at that press. Characters in the words
 //! that nobody can see do not go, since they could tell the model something that the person does not
 //! know of, for example after a paste. The notice says so, and what went stands in `turns`.
 //!
@@ -104,6 +105,7 @@
 //! answer.
 
 mod apps;
+mod clock;
 mod finding;
 mod panel;
 mod shown;
@@ -118,6 +120,7 @@ mod view;
 mod window;
 mod work;
 
+pub use clock::{Clock, clock};
 pub use panel::commands;
 pub use shown::{Goes, Identity, Part};
 pub use slip::File;

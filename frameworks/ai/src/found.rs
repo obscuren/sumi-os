@@ -379,7 +379,7 @@ impl Table {
                 &grouped(found.walked),
                 ", and ",
                 &match_(found.walked),
-                " of those match. Asking again, or for less, does not reach the others. So nothing is sorted or \
+                " of those match. A new search starts at the beginning and may stop early again. Nothing is sorted or \
                  added up, and rows can be missing. Tell the user that.",
             ]);
         }

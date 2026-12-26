@@ -859,7 +859,7 @@ fn a_search_that_was_cut_is_not_kept() {
                 "{told}"
             );
             assert!(
-                told.contains("Asking again, or for less, does not reach the others."),
+                told.contains("A new search starts at the beginning and may stop early again."),
                 "{told}"
             );
             assert!(told.contains("Nothing is kept."), "{told}");

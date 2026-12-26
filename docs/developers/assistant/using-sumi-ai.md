@@ -5,7 +5,7 @@ audience: developers
 subsystem: assistant
 topic: using-sumi-ai
 status: current
-verified_at: "72c06d98600b8e70e88f9f47e1fe89d4dc8943d1"
+verified_at: "4083a6b83b1dada21e622adffaf8e9f36fdebf13"
 order: 10
 sources:
   - frameworks/Cargo.toml
@@ -542,8 +542,12 @@ does, and it decides what a model may get.
    }
    ```
 
-   `question` is what [`Context::question`](#send-windows-along) makes, with an empty `Context`. A line that
-   `now` gives can stand before it, after `Sumi: `.
+   Use [`Context::question`](#send-windows-along) with an empty `Context`, or
+   `Context::question_at(code, words, time)` with an `Option<Date<'_>>`. If `now` accepts
+   that date, the latter puts a `Sumi: It is …` line immediately before `From the user`,
+   outside any window text. Take the time once when the person asks. Use the same question
+   for each call and omit that line when replaying earlier turns. For the zone use the
+   short name in effect at that moment.
 3. **Take the calls out of the answer.** They come as `Piece::Call` after the text and before `Piece::End`.
    `Piece::BrokenCall` is a call that nobody could read. None of the calls of that answer comes then.
 4. **Read each call** with `Request::read(tools, &call)`. An error is the sentence for the model, such as
