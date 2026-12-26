@@ -77,8 +77,9 @@ for it. AI6 there says when Kokoro's window may send a question, and with what. 
 says how the desktop tells the real Kokoro from a copy, and D7u when it may read a window. NET12 to
 NET14 cover the certificates of `https`.
 
-The paths are in the [file hierarchy](../../hierarchy.md). The wire format is
-`crates/sumi-proto/src/llm.rs`.
+The paths are in the [file hierarchy](../../hierarchy.md). The wire formats are in
+[`llm.rs`](../../../crates/sumi-proto/src/llm.rs) for model calls and
+[`web.rs`](../../../crates/sumi-proto/src/web.rs) for web requests.
 
 Decisions are in the [assistant
 design](../../superpowers/specs/2026-12-23-assistant-design.md) and the [plan of round

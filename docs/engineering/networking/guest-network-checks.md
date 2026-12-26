@@ -5,7 +5,7 @@ audience: engineering
 subsystem: networking
 topic: guest-network-checks
 status: current
-verified_at: "72c06d98600b8e70e88f9f47e1fe89d4dc8943d1"
+verified_at: "0cc3b224ab69d3f6591c5fb4b23a6ff5ecbc5b13"
 order: 10
 sources:
   - xtask/src/net.rs

@@ -5,7 +5,7 @@ audience: developers
 subsystem: kami
 topic: reading-windows
 status: current
-verified_at: "ee52c4ff657887f1c1a7f9086a7f01fdf1297cbf"
+verified_at: "0cc3b224ab69d3f6591c5fb4b23a6ff5ecbc5b13"
 order: 22
 sources:
   - user-std/kami/src/runtime/reading.rs

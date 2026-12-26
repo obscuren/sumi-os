@@ -5,7 +5,7 @@ audience: administration
 subsystem: assistant
 topic: setting-up-models
 status: current
-verified_at: "25a650388a44a782a215845653dd9a1a3665eca9"
+verified_at: "0cc3b224ab69d3f6591c5fb4b23a6ff5ecbc5b13"
 order: 10
 sources:
   - user-std/llmd/src/models.rs
@@ -300,8 +300,10 @@ the model invents. **Web ×** withdraws that approval. Once the model has read p
 data, even a window title, Kokoro asks before every web request until **New conversation**.
 Avoid putting secrets in the question itself. The window rule cannot identify those.
 
-To stop offering all tools for this model, set `tools = false` and check the new entry with
-`ask -l`. Start a new conversation in Kokoro. This does not recall data already sent.
+To stop offering all tools for this model, set `tools = false` in its entry. Run `ask -l`
+to check that the model is still listed as usable. The list omits the `tools` setting,
+so check its value in the file. Start a new conversation in Kokoro. This does not recall
+data already sent.
 There is no per-model list of web destinations. The address in the model file limits
 where `llmd` asks the model.
 

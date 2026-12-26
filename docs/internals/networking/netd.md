@@ -5,7 +5,7 @@ audience: internals
 subsystem: networking
 topic: netd
 status: current
-verified_at: "f1ef352461e87e769bbb43c74b3ad7729f54df3b"
+verified_at: "0cc3b224ab69d3f6591c5fb4b23a6ff5ecbc5b13"
 order: 20
 sources:
   - user-std/netd/src/
