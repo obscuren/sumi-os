@@ -5,7 +5,7 @@ audience: internals
 subsystem: kami
 topic: describing-windows
 status: current
-verified_at: "280a92be7fdc3301f64c82da685a34de6763c110"
+verified_at: "f7ae2f83f1e5114161fd4fd43a6733e74188b58c"
 order: 20
 sources:
   - user-std/kami/src/describe.rs
@@ -44,6 +44,8 @@ sources:
   - user-std/sumi-exchange/src/semantics/tests.rs
   - user-std/sumi-exchange/src/find.rs
   - user-std/sumi-exchange/src/find/engine.rs
+  - user-std/sumi-exchange/src/find/parts.rs
+  - user-std/sumi-exchange/src/find/tests/walks.rs
   - user-std/sumi-exchange/src/wire.rs
   - user-std/sumi/src/clipboard.rs
   - user-std/appd/src/exchange.rs

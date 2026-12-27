@@ -5,7 +5,7 @@ audience: developers
 subsystem: kami
 topic: table
 status: current
-verified_at: "72c06d98600b8e70e88f9f47e1fe89d4dc8943d1"
+verified_at: "f7ae2f83f1e5114161fd4fd43a6733e74188b58c"
 order: 28
 sources:
   - user-std/kami/src/tables.rs
@@ -625,7 +625,9 @@ assistant can ask your app for it, and Kami answers. You need no code for that, 
 say: that "€ 1,310.00" is a number. **Kami never reads a text as a number.** It could not know what
 "1.310" is.
 
-So give the column an `amount`, and each cell its value:
+Give the column an `amount` and each cell its value. The separate
+example below deliberately gives two orders the same total. Run it
+to check that the orders stay distinct when their places change.
 
 ```rust
 use kami::{prelude::*, table::*};
