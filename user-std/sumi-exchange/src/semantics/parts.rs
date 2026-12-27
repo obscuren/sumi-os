@@ -13,9 +13,12 @@ const HEADER: usize = 44;
 const RECORD: usize = 5;
 /// Records from here on are for later versions, and a reader that does not know them goes on.
 const LATER: u8 = 128;
-// Assistant round 4 reserves record 129 for callable commands. Pointing uses no record.
+// Assistant round 4 reserves record 129 for callable commands.
 /// What a column is worth, right after the node of its header. Readers from before this go on without it.
 const WORTH: u8 = 130;
+/// The sender understands Point and Light. There are no marks in the description.
+const POINTING: u8 = 132;
+const POINTING_VERSION: u8 = 1;
 
 /// What a snapshot is made of, in the order of the kinds.
 #[derive(Clone, Copy)]
@@ -210,6 +213,16 @@ impl Snapshot {
         self.split()
     }
     pub(super) fn split(&self) -> Result<Vec<Vec<u8>>> {
+        self.pack(false).map(|(parts, _)| parts)
+    }
+    /// Like [`parts`](Self::parts), with an optional last record offering support for pointing.
+    /// Returns whether the offer fit. If it did not, the complete plain description still goes out.
+    /// The offer confers no authority. The broker decides who may point.
+    pub fn parts_with_pointing(&self) -> Result<(Vec<Vec<u8>>, bool)> {
+        self.check()?;
+        self.pack(true)
+    }
+    fn pack(&self, offer: bool) -> Result<(Vec<Vec<u8>>, bool)> {
         let mut packing = Packing::default();
         let mut parts: Vec<(Vec<u8>, u16)> = Vec::new();
         for r in self.records() {
@@ -226,6 +239,20 @@ impl Snapshot {
             b[start + 1..start + RECORD].copy_from_slice(&size.to_le_bytes());
             *records += 1;
         }
+        // All ordinary records have their place already. A failed trial here cannot displace one.
+        let offered = if offer && let Ok(begins) = packing.add(1) {
+            if begins {
+                parts.push((vec![0; HEADER], 0));
+            }
+            let (bytes, count) = parts.last_mut().ok_or(Error::Invalid)?;
+            bytes.push(POINTING);
+            bytes.extend(1u32.to_le_bytes());
+            bytes.push(POINTING_VERSION);
+            *count += 1;
+            true
+        } else {
+            false
+        };
         let of = parts.len() as u16;
         let done = |(at, (mut b, records)): (usize, (Vec<u8>, u16))| {
             let header = Header {
@@ -239,7 +266,7 @@ impl Snapshot {
             b[..HEADER].copy_from_slice(&header.write());
             b
         };
-        Ok(parts.into_iter().enumerate().map(done).collect())
+        Ok((parts.into_iter().enumerate().map(done).collect(), offered))
     }
     /// Read a snapshot that is whole in one part, of whatever window it names.
     pub(crate) fn from_part(part: &[u8]) -> Result<Self> {
@@ -495,6 +522,11 @@ impl Assembler {
     }
     /// Take the next part. Returns the snapshot with the last one, checked, and is then empty.
     pub fn push(&mut self, part: &[u8]) -> Result<Option<Snapshot>> {
+        Ok(self.push_with_pointing(part)?.map(|(snapshot, _)| snapshot))
+    }
+    /// Like [`push`](Self::push), also reporting whether this description offers pointing.
+    /// Only the last part of a complete, checked set can supply that information.
+    pub fn push_with_pointing(&mut self, part: &[u8]) -> Result<Option<(Snapshot, bool)>> {
         // Taken out, so that every return below but the one for a good part drops the set.
         let begun = self.begun.take();
         if part.len() > PART {
@@ -524,10 +556,22 @@ impl Assembler {
         if set.bytes > TOTAL {
             return Err(Error::TooLarge);
         }
-        for _ in 0..header.records {
+        let mut pointing = false;
+        for at in 0..header.records {
             let kind = b.u8()?;
             let size = b.u32()? as usize;
-            set.record(kind, b.take(size)?)?
+            let body = b.take(size)?;
+            if kind == POINTING {
+                if body != [POINTING_VERSION]
+                    || at + 1 != header.records
+                    || header.at + 1 != header.of
+                {
+                    return Err(Error::Invalid);
+                }
+                pointing = true;
+            } else {
+                set.record(kind, body)?
+            }
         }
         b.end()?;
         set.next.at += 1;
@@ -540,7 +584,7 @@ impl Assembler {
             return Err(Error::Invalid);
         }
         set.snapshot.check()?;
-        Ok(Some(set.snapshot))
+        Ok(Some((set.snapshot, pointing)))
     }
 }
 impl Begun {

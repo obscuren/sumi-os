@@ -35,13 +35,13 @@ const WAITING: usize = 8;
 type Done<T> = Box<dyn FnOnce(StdResult<T, ReadError>)>;
 /// A callback with its answer.
 type Told = Box<dyn FnOnce()>;
+/// The generation and window number within one desktop session.
+type Identity = (u64, u64);
 /// The connection to the desktop.
 #[cfg(any(test, target_os = "sumi"))]
 #[derive(Clone, Copy)]
 pub(super) struct Desktop<'a> {
     pub session: u64,
-    /// The broker must explicitly support pointing before either message can go out.
-    pub pointing: bool,
     /// Whether the message went out.
     pub send: &'a dyn Fn(&Message) -> bool,
     /// Something lies in the channel.
@@ -109,6 +109,12 @@ struct Line {
     requests: VecDeque<Request>,
     ready: VecDeque<Told>,
     serial: u64,
+    session: Option<u64>,
+    /// Only complete descriptions delivered by this desktop can offer pointing.
+    pointing: VecDeque<Identity>,
+    /// The windows marked for one answer can fall outside the next eight
+    /// listed windows. Retain their identities for clearing alone.
+    marked: VecDeque<Identity>,
     /// A callback has run. It can have done anything, so the loop looks at all once more before it
     /// waits.
     again: bool,
@@ -128,8 +134,7 @@ struct Request {
 enum Wish {
     List(Done<Vec<WindowRow>>),
     Window {
-        /// The window's generation and number.
-        identity: (u64, u64),
+        identity: Identity,
         /// The part that is wanted next.
         part: u16,
         /// From the first question on.
@@ -145,12 +150,12 @@ enum Wish {
         done: Done<find::Answer>,
     },
     Marks {
-        window: u64,
+        identity: Identity,
         marks: Vec<Mark>,
         done: Done<Vec<u16>>,
     },
     Light {
-        window: u64,
+        identity: Identity,
         number: u16,
         bring: bool,
     },
@@ -248,7 +253,8 @@ impl Reader {
             done: Box::new(done),
         })
     }
-    /// Internal to Kokoro. Without broker support a valid request gives
+    /// Internal to Kokoro. Unless a complete [read](Self::read) of this window and
+    /// generation offered pointing through the broker, a valid request gives
     /// [`ReadError::NotDescribed`] locally. No message goes out. Bypassing
     /// this check can cause the broker to end the app, losing unsaved work.
     ///
@@ -269,7 +275,7 @@ impl Reader {
             || marks.len() > MARKS
             || marks.iter().any(|m| m.number == 0 || m.spot.node == 0);
         let wish = Wish::Marks {
-            window: window.window,
+            identity: (window.generation, window.window),
             marks,
             done: Box::new(done),
         };
@@ -278,7 +284,8 @@ impl Reader {
         }
         self.ask(wish)
     }
-    /// Internal to Kokoro. Without broker support nothing goes out.
+    /// Internal to Kokoro. Without a [read](Self::read) offering pointing for
+    /// this window and generation nothing goes out.
     /// A direct send can cause the broker to end the app, as for [`point`](Self::point).
     ///
     /// Highlight one mark, or clear the highlight with 0. With `bring`, scroll to the mark.
@@ -286,18 +293,18 @@ impl Reader {
     /// the queue keeps the last highlight and the last request to scroll. It drops the oldest
     /// of these messages if more than eight would wait.
     pub fn light(&self, window: &WindowRow, number: u16, bring: bool) {
-        let window = window.window;
-        if window == 0 {
+        if window.window == 0 {
             return;
         }
+        let identity = (window.generation, window.window);
         // Leaving a mark just after pressing it should still scroll to it.
         let superseded = |r: &Request| {
-            matches!(r.wish, Wish::Light { window: same, bring: scrolls, .. }
-                if same == window && (bring || !scrolls))
+            matches!(r.wish, Wish::Light { identity: same, bring: scrolls, .. }
+                if same == identity && (bring || !scrolls))
         };
         self.0.borrow_mut().requests.retain(|r| !superseded(r));
         self.ask(Wish::Light {
-            window,
+            identity,
             number,
             bring,
         })
@@ -379,9 +386,20 @@ impl Reader {
             return;
         };
         let told: Told = match (request.wish, message) {
-            (wish, ReadFailed(_, why)) => wish.refused(why),
-            (wish, _) if !request.asked => wish.refused(ReadError::Bad),
-            (Wish::List(done), WindowRows(_, rows)) => Box::new(move || done(Ok(rows))),
+            (wish, ReadFailed(_, why)) => line.refused(wish, why),
+            (wish, _) if !request.asked => line.refused(wish, ReadError::Bad),
+            (Wish::List(done), WindowRows(_, rows)) => {
+                line.marked.retain(|&(generation, window)| {
+                    rows.iter().all(|row| {
+                        row.window != window || (row.describes && row.generation == generation)
+                    })
+                });
+                line.pointing.retain(|&identity| {
+                    rows.iter()
+                        .any(|row| row.describes && (row.generation, row.window) == identity)
+                });
+                Box::new(move || done(Ok(rows)))
+            }
             (
                 Wish::Window {
                     identity,
@@ -390,7 +408,7 @@ impl Reader {
                     done,
                 },
                 ReadPart(_, bytes),
-            ) => match set.push(&bytes) {
+            ) => match set.push_with_pointing(&bytes) {
                 Ok(None) => {
                     request.asked = false;
                     request.wish = Wish::Window {
@@ -401,8 +419,23 @@ impl Reader {
                     };
                     return line.requests.push_front(request);
                 }
-                Ok(Some(snapshot)) => Box::new(move || done(Ok(snapshot))),
-                Err(_) => Box::new(move || done(Err(ReadError::Bad))),
+                Ok(Some((snapshot, offered))) => {
+                    // This read replaces an earlier offer, even for the same window number.
+                    line.pointing.retain(|&(_, window)| window != identity.1);
+                    line.marked
+                        .retain(|&old| old.1 != identity.1 || (offered && old == identity));
+                    if offered {
+                        if line.pointing.len() == WAITING {
+                            line.pointing.pop_front();
+                        }
+                        line.pointing.push_back(identity);
+                    }
+                    Box::new(move || done(Ok(snapshot)))
+                }
+                Err(_) => {
+                    line.pointing.retain(|&old| old != identity);
+                    Box::new(move || done(Err(ReadError::Bad)))
+                }
             },
             (
                 Wish::Rows {
@@ -434,12 +467,28 @@ impl Reader {
                 }
                 Err(_) => Box::new(move || done(Err(ReadError::Bad))),
             },
-            (Wish::Marks { marks, done, .. }, Pointed(_, numbers)) => {
+            (
+                Wish::Marks {
+                    identity,
+                    marks,
+                    done,
+                },
+                Pointed(_, numbers),
+            ) => {
                 let mut asked: BTreeSet<u16> = marks.iter().map(|mark| mark.number).collect();
                 let fits = numbers.iter().all(|number| asked.remove(number));
+                if fits {
+                    line.marked.retain(|old| *old != identity);
+                    if !numbers.is_empty() {
+                        if line.marked.len() == WAITING {
+                            line.marked.pop_front();
+                        }
+                        line.marked.push_back(identity);
+                    }
+                }
                 Box::new(move || done(fits.then_some(numbers).ok_or(ReadError::Bad)))
             }
-            (wish, _) => wish.refused(ReadError::Bad),
+            (wish, _) => line.refused(wish, ReadError::Bad),
         };
         line.ready.push_back(told)
     }
@@ -470,8 +519,46 @@ impl Reader {
 }
 #[cfg(any(test, target_os = "sumi"))]
 impl Line {
+    fn refused(&mut self, wish: Wish, why: ReadError) -> Told {
+        // A temporary refusal (for example after losing focus) must still allow clearing marks.
+        use ReadError::*;
+        match (&wish, why) {
+            (Wish::Window { .. }, NotNow | Busy | NoAnswer) => {}
+            (Wish::Window { identity, .. }, _) => {
+                self.pointing.retain(|old| old != identity);
+                // A failed layout can leave the old marks on a live window.
+                // A clear still goes through the broker's identity checks.
+                if why == Gone {
+                    self.marked.retain(|old| old != identity);
+                }
+            }
+            (Wish::Marks { identity, .. }, Gone | Denied | NotDescribed) => {
+                self.pointing.retain(|old| old != identity);
+                self.marked.retain(|old| old != identity);
+            }
+            (Wish::Rows { window, .. }, Gone) => {
+                self.pointing.retain(|old| old.1 != *window);
+                self.marked.retain(|old| old.1 != *window);
+            }
+            _ => {}
+        }
+        wish.refused(why)
+    }
     /// Ends what has waited too long, and asks for what is next.
     fn go_on(&mut self, now: u64, desktop: Option<Desktop<'_>>) {
+        let session = desktop.map(|d| d.session);
+        if self.session != session {
+            self.session = session;
+            self.pointing.clear();
+            self.marked.clear();
+            // Never finish the old desktop's partial answer on a replacement connection.
+            if self.requests.front().is_some_and(|r| !r.is_new())
+                && let Some(request) = self.requests.pop_front()
+            {
+                self.ready
+                    .push_back(request.wish.refused(ReadError::NoAnswer));
+            }
+        }
         // What comes after a search has its whole time once that is over.
         let mut from = now;
         for request in &mut self.requests {
@@ -485,8 +572,11 @@ impl Line {
         while let Some(request) = self.requests.front_mut() {
             // An unknown message can cause the broker to end this app.
             // Refuse locally, leaving subsequent reads in the queue.
-            if desktop.is_some_and(|d| !d.pointing)
-                && matches!(request.wish, Wish::Marks { .. } | Wish::Light { .. })
+            if desktop.is_some()
+                && let Wish::Marks { identity, .. } | Wish::Light { identity, .. } = &request.wish
+                && !self.pointing.contains(identity)
+                && !matches!(&request.wish, Wish::Marks { marks, .. }
+                    if marks.is_empty() && self.marked.contains(identity))
             {
                 if let Some(request) = self.requests.pop_front()
                     && request.wish.has_answer()
@@ -520,7 +610,8 @@ impl Line {
                 ReadError::NoAnswer
             };
             if let Some(request) = self.requests.pop_front() {
-                self.ready.push_back(request.wish.refused(why))
+                let told = self.refused(request.wish, why);
+                self.ready.push_back(told)
             }
         }
     }
@@ -563,11 +654,13 @@ impl Request {
                 set.get_or_insert_default();
                 Message::Seek(self.serial, *window, *part, query.clone())
             }
-            Wish::Marks { window, marks, .. } => {
-                Message::Point(self.serial, *window, marks.clone())
-            }
+            Wish::Marks {
+                identity: (_, window),
+                marks,
+                ..
+            } => Message::Point(self.serial, *window, marks.clone()),
             Wish::Light {
-                window,
+                identity: (_, window),
                 number,
                 bring,
             } => Message::Light(*window, *number, *bring),

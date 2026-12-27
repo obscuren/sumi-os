@@ -180,8 +180,11 @@ impl Describing {
             self.0 = None;
             let surface = target.surface;
             let snapshot = target.up_to_date(size)?.describe(surface);
-            let parts = snapshot.map_err(|_| ReadError::NotDescribed)?.parts();
-            let parts = parts.map_err(|_| ReadError::NotDescribed)?;
+            // Older desktops skip this offer. If it would crowd out content, send a plain answer.
+            let parts = snapshot
+                .map_err(|_| ReadError::NotDescribed)?
+                .parts_with_pointing();
+            let (parts, _) = parts.map_err(|_| ReadError::NotDescribed)?;
             self.0 = Some(Kept::new(asked, parts, now))
         }
         Kept::next(&mut self.0, asked)

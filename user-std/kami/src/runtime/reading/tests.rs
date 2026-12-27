@@ -16,12 +16,14 @@ struct Desk {
     unread: RefCell<VecDeque<Message>>,
     /// Its channel takes nothing.
     full: bool,
-    no_pointing: bool,
     now: u64,
     log: Log,
 }
 impl Desk {
     fn turn(&self) {
+        self.turn_on(SESSION)
+    }
+    fn turn_on(&self, session: u64) {
         let send = |m: &Message| {
             // As it goes over the channel.
             assert_eq!(Message::decode(&m.encode().unwrap()).as_ref(), Ok(m));
@@ -31,8 +33,7 @@ impl Desk {
             !self.full
         };
         let desktop = Desktop {
-            session: SESSION,
-            pointing: !self.no_pointing,
+            session,
             send: &send,
             unread: &|| !self.unread.borrow().is_empty(),
         };
@@ -102,13 +103,21 @@ fn surface(window: u64) -> Surface {
     }
 }
 fn parts(surface: Surface, revision: u64, rows: u64) -> Vec<Vec<u8>> {
+    snapshot(surface, revision, rows).parts().unwrap()
+}
+fn snapshot(surface: Surface, revision: u64, rows: u64) -> Snapshot {
     let mut s = Snapshot::new(surface, revision);
     s.nodes = vec![Node::new(1, None, Role::Group)];
     s.nodes.extend((2..2 + rows).map(|id| Node {
         label: "x".repeat(1_000),
         ..Node::new(id, Some(1), Role::Row)
     }));
-    s.parts().unwrap()
+    s
+}
+fn offering(surface: Surface, rows: u64) -> Vec<Vec<u8>> {
+    let (parts, offered) = snapshot(surface, 7, rows).parts_with_pointing().unwrap();
+    assert!(offered);
+    parts
 }
 
 #[test]
@@ -572,10 +581,12 @@ fn an_app_can_read_its_own_window() {
     }
     assert!(bytes > PART);
     assert_eq!(desk.told(), ["4 Ok((4, 602))"]);
+    desk.light(4, 1, false);
+    assert_eq!(desk.asked(), [Message::Light(4, 1, false)]);
     // What is for `describing` is nothing for the reader.
     desk.read(4);
     desk.run();
-    desk.say(Message::Describe(2, 4, 0));
+    desk.say(Message::Describe(3, 4, 0));
     assert!(desk.told().is_empty());
 }
 fn question() -> Query {
@@ -735,6 +746,29 @@ fn marks(numbers: impl IntoIterator<Item = u16>) -> Vec<Mark> {
     numbers.into_iter().map(mark).collect()
 }
 impl Desk {
+    /// Get support through a complete read, including the desktop's copy of the offer.
+    fn support(&self, window: u64) {
+        self.read(window);
+        let [Message::Read(serial, asked, 0)] = self.asked()[..] else {
+            panic!("expected a read");
+        };
+        assert_eq!(asked, window);
+        self.say(Message::ReadPart(
+            serial,
+            offering(surface(window), 1).remove(0),
+        ));
+        assert_eq!(self.told(), [format!("{window} Ok(({window}, 2))")]);
+    }
+    fn unsupported(&self, window: &WindowRow) {
+        let log = self.log.clone();
+        self.reader.point(window, marks([1]), move |there| {
+            log.borrow_mut().push(format!("point {there:?}"))
+        });
+        self.reader.light(window, 1, true);
+        assert!(self.told().is_empty());
+        assert_eq!(self.asked(), []);
+        assert_eq!(self.told(), ["point Err(NotDescribed)"]);
+    }
     fn point(&self, window: u64, marks: Vec<Mark>) {
         let log = self.log.clone();
         self.reader.point(&row(window), marks, move |there| {
@@ -751,11 +785,245 @@ impl Desk {
     }
 }
 #[test]
-fn a_broker_without_pointing_gets_neither_message_and_can_still_read() {
-    let desk = Desk {
-        no_pointing: true,
-        ..Desk::default()
+fn pointing_needs_a_complete_checked_read_of_this_window() {
+    let desk = Desk::default();
+    desk.unsupported(&row(4));
+    desk.support(4);
+    desk.unsupported(&row(9));
+    desk.unsupported(&WindowRow {
+        generation: 105,
+        ..row(4)
+    });
+    desk.light(4, 1, false);
+    assert_eq!(desk.asked(), [Message::Light(4, 1, false)]);
+    // An earlier broker forwards the plain snapshot without the offer.
+    desk.read(4);
+    let [Message::Read(serial, 4, 0)] = desk.asked()[..] else {
+        panic!("expected a read");
     };
+    let bytes = offering(surface(4), 1).remove(0);
+    let plain = Assembler::new(surface(4)).push(&bytes).unwrap().unwrap();
+    desk.say(Message::ReadPart(serial, plain.parts().unwrap().remove(0)));
+    assert_eq!(desk.told(), ["4 Ok((4, 2))"]);
+    desk.unsupported(&row(4));
+}
+#[test]
+fn a_partial_failed_or_mismatched_offer_does_not_enable_pointing() {
+    let parts = offering(surface(4), 120);
+    assert!(parts.len() > 2);
+    for wrong in [
+        Message::ReadFailed(1, ReadError::NotNow),
+        Message::ReadPart(1, parts.last().unwrap().clone()),
+        Message::ReadPart(1, offering(surface(9), 1).remove(0)),
+    ] {
+        let desk = Desk::default();
+        desk.read(4);
+        desk.run();
+        desk.say(Message::ReadPart(1, parts[0].clone()));
+        assert_eq!(
+            desk.asked(),
+            [Message::Read(1, 4, 0), Message::Read(1, 4, 1)]
+        );
+        desk.say(wrong);
+        assert!(matches!(desk.told().as_slice(), [failure] if failure.starts_with("4 Err(")));
+        // A complete answer arriving after failure is too late.
+        desk.say(Message::ReadPart(1, offering(surface(4), 1).remove(0)));
+        desk.unsupported(&row(4));
+    }
+}
+#[test]
+fn an_offer_does_not_follow_the_reader_to_another_desktop() {
+    let desk = Desk::default();
+    desk.support(4);
+    desk.light(4, 1, false);
+    desk.turn_on(SESSION + 1);
+    assert_eq!(desk.asked(), []);
+    desk.unsupported(&row(4));
+    desk.support(4);
+    desk.reader.turn(0, None);
+    desk.unsupported(&row(4));
+}
+#[test]
+fn another_desktop_cannot_finish_an_old_read() {
+    let desk = Desk::default();
+    let parts = offering(surface(4), 120);
+    desk.read(4);
+    assert_eq!(desk.asked(), [Message::Read(1, 4, 0)]);
+    desk.reader.receive(Message::ReadPart(1, parts[0].clone()));
+    desk.turn_on(SESSION + 1);
+    assert_eq!(desk.asked(), []);
+    assert_eq!(desk.told(), ["4 Err(NoAnswer)"]);
+    for part in parts.into_iter().skip(1) {
+        desk.say(Message::ReadPart(1, part));
+    }
+    desk.unsupported(&row(4));
+}
+#[test]
+fn a_new_list_retires_offers_without_granting_new_ones() {
+    let desk = Desk::default();
+    for window in [4, 5, 6] {
+        desk.support(window);
+    }
+    desk.reader.windows(|result| assert!(result.is_ok()));
+    assert_eq!(desk.asked(), [Message::Windows(4)]);
+    let replacement = WindowRow {
+        generation: 200,
+        ..row(4)
+    };
+    desk.say(Message::WindowRows(
+        4,
+        vec![replacement.clone(), row(5), row(7)],
+    ));
+    for missing in [row(4), replacement, row(6), row(7)] {
+        desk.unsupported(&missing);
+    }
+    desk.light(5, 1, false);
+    assert_eq!(desk.asked(), [Message::Light(5, 1, false)]);
+}
+#[test]
+fn a_replacement_does_not_take_requests_for_the_previous_generation() {
+    let desk = Desk::default();
+    desk.support(4);
+    let new = WindowRow {
+        generation: 105,
+        ..row(4)
+    };
+    desk.reader.read(&new, |result| assert!(result.is_ok()));
+    desk.point(4, marks([1]));
+    desk.light(4, 1, true);
+    assert_eq!(desk.asked(), [Message::Read(2, 4, 0)]);
+    let replacement = Surface {
+        generation: 105,
+        ..surface(4)
+    };
+    desk.say(Message::ReadPart(2, offering(replacement, 1).remove(0)));
+    assert_eq!(desk.asked(), []);
+    assert_eq!(desk.told(), ["point Err(NotDescribed)"]);
+    desk.reader.light(&new, 2, false);
+    desk.light(4, 1, true);
+    assert_eq!(desk.asked(), [Message::Light(4, 2, false)]);
+}
+#[test]
+fn a_temporary_read_failure_does_not_prevent_clearing_old_marks() {
+    for why in [ReadError::NotNow, ReadError::Busy, ReadError::NoAnswer] {
+        let desk = Desk::default();
+        desk.support(4);
+        desk.point(4, marks([2]));
+        assert_eq!(desk.asked(), [Message::Point(2, 4, marks([2]))]);
+        desk.say(Message::Pointed(2, vec![2]));
+        assert_eq!(desk.told(), ["point Ok([2])"]);
+        desk.read(4);
+        desk.point(4, vec![]);
+        assert_eq!(desk.asked(), [Message::Read(3, 4, 0)]);
+        desk.say(Message::ReadFailed(3, why));
+        assert_eq!(desk.asked(), [Message::Point(4, 4, vec![])]);
+        desk.say(Message::Pointed(4, vec![]));
+        assert_eq!(
+            desk.told(),
+            [format!("4 Err({why:?})"), "point Ok([])".into()]
+        );
+    }
+}
+#[test]
+fn a_failed_layout_retires_the_offer_but_still_allows_a_clear() {
+    let desk = Desk::default();
+    desk.support(4);
+    desk.point(4, marks([2]));
+    assert_eq!(desk.asked(), [Message::Point(2, 4, marks([2]))]);
+    desk.say(Message::Pointed(2, vec![2]));
+    assert_eq!(desk.told(), ["point Ok([2])"]);
+    desk.read(4);
+    assert_eq!(desk.asked(), [Message::Read(3, 4, 0)]);
+    desk.say(Message::ReadFailed(3, ReadError::NotDescribed));
+    assert_eq!(desk.told(), ["4 Err(NotDescribed)"]);
+    desk.unsupported(&row(4));
+    desk.point(4, vec![]);
+    let [Message::Point(serial, 4, ref clear)] = desk.asked()[..] else {
+        panic!("a failed read must not strand the earlier marks")
+    };
+    assert!(clear.is_empty());
+    desk.say(Message::Pointed(serial, vec![]));
+    assert_eq!(desk.told(), ["point Ok([])"]);
+}
+#[test]
+fn a_clear_survives_offer_eviction_or_an_incomplete_window_list() {
+    for more_reads in [true, false] {
+        let desk = Desk::default();
+        desk.support(4);
+        desk.point(4, marks([2]));
+        assert_eq!(desk.asked(), [Message::Point(2, 4, marks([2]))]);
+        desk.say(Message::Pointed(2, vec![2]));
+        assert_eq!(desk.told(), ["point Ok([2])"]);
+        if more_reads {
+            for other in 10..18 {
+                desk.support(other);
+            }
+        } else {
+            desk.reader.windows(|result| assert!(result.is_ok()));
+            assert_eq!(desk.asked(), [Message::Windows(3)]);
+            desk.say(Message::WindowRows(3, (10..18).map(row).collect()));
+        }
+        desk.unsupported(&row(4));
+        desk.point(4, vec![]);
+        let [Message::Point(serial, 4, ref clear)] = desk.asked()[..] else {
+            panic!("a clear was lost")
+        };
+        assert!(clear.is_empty());
+        desk.say(Message::Pointed(serial, vec![]));
+        assert_eq!(desk.told(), ["point Ok([])"]);
+        desk.point(4, vec![]);
+        assert_eq!(desk.asked(), []);
+        assert_eq!(desk.told(), ["point Err(NotDescribed)"]);
+    }
+}
+#[test]
+fn a_clear_cannot_follow_a_replaced_or_reconnected_window() {
+    for new_session in [true, false] {
+        let desk = Desk::default();
+        desk.support(4);
+        desk.point(4, marks([2]));
+        assert_eq!(desk.asked(), [Message::Point(2, 4, marks([2]))]);
+        desk.say(Message::Pointed(2, vec![2]));
+        assert_eq!(desk.told(), ["point Ok([2])"]);
+        if new_session {
+            desk.reader.turn(0, None);
+        } else {
+            desk.reader.windows(|result| assert!(result.is_ok()));
+            assert_eq!(desk.asked(), [Message::Windows(3)]);
+            desk.say(Message::WindowRows(
+                3,
+                vec![WindowRow {
+                    generation: 200,
+                    ..row(4)
+                }],
+            ));
+        }
+        desk.point(4, vec![]);
+        assert_eq!(desk.asked(), []);
+        assert_eq!(desk.told(), ["point Err(NotDescribed)"]);
+    }
+}
+#[test]
+fn the_reader_remembers_at_most_one_full_list_of_offers() {
+    let desk = Desk::default();
+    for window in 1..=9 {
+        desk.support(window);
+    }
+    desk.unsupported(&row(1));
+    desk.light(2, 2, false);
+    desk.light(9, 3, true);
+    assert_eq!(
+        desk.asked(),
+        [Message::Light(2, 2, false), Message::Light(9, 3, true)]
+    );
+}
+#[test]
+fn a_broker_without_pointing_gets_neither_message_and_can_still_read() {
+    let desk = Desk::default();
+    desk.read(4);
+    assert_eq!(desk.asked(), [Message::Read(1, 4, 0)]);
+    desk.say(Message::ReadPart(1, parts(surface(4), 7, 1).remove(0)));
+    assert_eq!(desk.told(), ["4 Ok((4, 2))"]);
     desk.point(4, marks([1]));
     desk.light(4, 1, true);
     desk.point(4, vec![]);
@@ -771,27 +1039,31 @@ fn a_broker_without_pointing_gets_neither_message_and_can_still_read() {
 #[test]
 fn marks_go_out_and_say_what_is_there() {
     let desk = Desk::default();
+    desk.support(4);
     desk.point(4, marks([1, 2, 3]));
-    assert_eq!(desk.asked(), [Message::Point(1, 4, marks([1, 2, 3]))]);
+    assert_eq!(desk.asked(), [Message::Point(2, 4, marks([1, 2, 3]))]);
     assert!(desk.told().is_empty());
-    desk.say(Message::Pointed(1, vec![1, 3]));
+    desk.say(Message::Pointed(2, vec![1, 3]));
     assert_eq!(desk.told(), ["point Ok([1, 3])"]);
     desk.point(4, vec![]);
-    assert_eq!(desk.asked(), [Message::Point(2, 4, vec![])]);
-    desk.say(Message::Pointed(2, vec![]));
+    assert_eq!(desk.asked(), [Message::Point(3, 4, vec![])]);
+    desk.say(Message::Pointed(3, vec![]));
     desk.point(4, marks([1]));
     desk.run();
-    desk.say(Message::ReadFailed(3, ReadError::Gone));
+    desk.say(Message::ReadFailed(4, ReadError::Gone));
     assert_eq!(desk.told(), ["point Ok([])", "point Err(Gone)"]);
+    assert_eq!(desk.asked(), [Message::Point(4, 4, marks([1]))]);
+    desk.unsupported(&row(4));
 }
 #[test]
 fn an_answer_with_other_numbers_is_refused() {
     let desk = Desk::default();
+    desk.support(4);
     let part = parts(surface(4), 7, 1).remove(0);
     let bad = [
-        Message::Pointed(1, vec![1, 4]),
-        Message::Pointed(2, vec![1, 1]),
-        Message::ReadPart(3, part),
+        Message::Pointed(2, vec![1, 4]),
+        Message::Pointed(3, vec![1, 1]),
+        Message::ReadPart(4, part),
     ];
     for answer in bad {
         desk.point(4, marks([1, 2, 3]));
@@ -803,7 +1075,7 @@ fn an_answer_with_other_numbers_is_refused() {
     // Nor does such an answer end a look.
     desk.read(4);
     desk.run();
-    desk.say(Message::Pointed(4, vec![1]));
+    desk.say(Message::Pointed(5, vec![1]));
     assert_eq!(desk.told(), ["4 Err(Bad)"]);
 }
 #[test]
@@ -829,6 +1101,8 @@ fn marks_that_no_message_can_hold_are_not_sent() {
 #[test]
 fn a_light_comes_after_its_marks_and_needs_no_answer() {
     let desk = Desk::default();
+    desk.support(4);
+    desk.support(9);
     desk.light(4, 2, false);
     assert_eq!(desk.asked(), [Message::Light(4, 2, false)]);
     assert_eq!(desk.reader.deadline(false), u64::MAX);
@@ -840,15 +1114,15 @@ fn a_light_comes_after_its_marks_and_needs_no_answer() {
         desk.light(4, 1, false);
         desk.light(4, 0, false);
     }
-    assert_eq!(desk.asked(), [Message::Point(2, 4, marks([1, 2]))]);
-    desk.say(Message::Pointed(2, vec![1, 2]));
+    assert_eq!(desk.asked(), [Message::Point(4, 4, marks([1, 2]))]);
+    desk.say(Message::Pointed(4, vec![1, 2]));
     assert_eq!(desk.told(), ["point Ok([1, 2])"]);
     assert_eq!(
         desk.asked(),
         [Message::Light(4, 2, true), Message::Light(4, 0, false)]
     );
     // One for another window is another one.
-    desk.read(4);
+    desk.read(20);
     desk.run();
     desk.asked();
     desk.light(4, 1, false);
@@ -861,10 +1135,9 @@ fn a_light_comes_after_its_marks_and_needs_no_answer() {
 }
 #[test]
 fn a_light_that_cannot_go_out_is_forgotten() {
-    let mut desk = Desk {
-        full: true,
-        ..Desk::default()
-    };
+    let mut desk = Desk::default();
+    desk.support(4);
+    desk.full = true;
     desk.light(4, 2, false);
     desk.run();
     desk.full = false;
@@ -876,17 +1149,19 @@ fn a_light_that_cannot_go_out_is_forgotten() {
     desk.run();
     assert!(desk.asked().is_empty() && desk.told().is_empty());
     // It takes no place from what waits for an answer.
+    desk.support(4);
+    desk.support(9);
     desk.light(9, 1, true);
     for _ in 0..8 {
-        desk.read(4)
+        desk.read(20)
     }
     desk.light(4, 2, true);
     assert_eq!(
         desk.asked(),
-        [Message::Light(9, 1, true), Message::Read(4, 4, 0)]
+        [Message::Light(9, 1, true), Message::Read(7, 20, 0)]
     );
     assert!(desk.told().is_empty());
-    for serial in 4..12 {
+    for serial in 7..15 {
         desk.say(Message::ReadFailed(serial, ReadError::Gone))
     }
     assert_eq!(desk.asked().last(), Some(&Message::Light(4, 2, true)));
@@ -894,7 +1169,10 @@ fn a_light_that_cannot_go_out_is_forgotten() {
 #[test]
 fn the_last_light_counts_also_after_many() {
     let desk = Desk::default();
-    desk.read(4);
+    for window in 4..=11 {
+        desk.support(window);
+    }
+    desk.read(20);
     desk.run();
     desk.asked();
     for number in 1..=8 {
@@ -906,12 +1184,12 @@ fn the_last_light_counts_also_after_many() {
     for window in 5..=11 {
         desk.light(window, 1, false)
     }
-    desk.say(Message::ReadFailed(1, ReadError::Gone));
+    desk.end_first();
     let mut last = vec![Message::Light(4, 0, false)];
     last.extend((5..=11).map(|window| Message::Light(window, 1, false)));
     assert_eq!(desk.asked(), last);
     // With fewer windows the wish to scroll stays, and only the last one.
-    desk.read(4);
+    desk.read(20);
     desk.run();
     desk.asked();
     for number in 1..=9 {
@@ -928,5 +1206,5 @@ fn the_last_light_counts_also_after_many() {
             Message::Light(4, 0, false)
         ]
     );
-    assert_eq!(desk.told(), ["4 Err(Gone)", "4 Err(Gone)"]);
+    assert_eq!(desk.told(), ["20 Err(Gone)", "20 Err(Gone)"]);
 }

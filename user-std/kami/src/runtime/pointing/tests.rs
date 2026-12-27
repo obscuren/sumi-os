@@ -188,6 +188,25 @@ fn a_mark_comes_into_a_picture_of_an_idle_window() {
     assert_eq!(shop.red(), 0);
 }
 #[test]
+fn a_light_has_the_same_receipt_even_if_nothing_was_drawn() {
+    let mut shop = Shop::new();
+    let told = shop.read();
+    shop.point(&[mark(1, table(&told), Some(2))]);
+    for (window, number, bring, ending) in [
+        (4, 1, true, false),
+        (4, 0, false, false),
+        (4, 5, true, false),
+        (5, 1, false, false),
+        (4, 1, true, true),
+    ] {
+        assert_eq!(
+            light(window, number, bring, [shop.target()], ending),
+            Message::Light(window, number, bring)
+        );
+    }
+    assert!(shop.heard.borrow().is_empty());
+}
+#[test]
 fn pointing_changes_neither_data_nor_revision() {
     let mut shop = Shop::new();
     let told = shop.read();
@@ -382,6 +401,42 @@ fn another_document_has_no_marks() {
     assert_eq!(shop.point(&[old, fresh]), Message::Pointed(7, vec![2]));
     assert!(shop.red() > 0);
 }
+#[test]
+fn a_busy_channel_only_retries_the_receipt_and_never_replays_a_scroll() {
+    let mut receipts = Receipts::default();
+    let click = Message::Light(4, 9, true);
+    receipts.queue(click.clone());
+    receipts.queue(Message::Light(5, 1, false));
+    receipts.queue(Message::Light(6, 2, false));
+    assert_eq!(receipts.deadline(), 0);
+    let mut sent = Vec::new();
+    receipts.retry(20, |m| {
+        sent.push(m.clone());
+        matches!(m, Message::Light(5, ..))
+    });
+    assert_eq!(sent.len(), 3);
+    let due = receipts.deadline();
+    assert!(due > 20 && due < u64::MAX);
+    receipts.retry(due - 1, |_| panic!("busy loop"));
+    receipts.forget(6);
+    receipts.retry(due, |m| {
+        sent.push(m.clone());
+        false
+    });
+    assert_eq!(sent[3..], [click.clone()]);
+    let next = receipts.deadline();
+    assert!(next > due && next < u64::MAX);
+    receipts.retry(next, |m| {
+        sent.push(m.clone());
+        true
+    });
+    assert_eq!(sent[4..], [click]);
+    assert_eq!(receipts.deadline(), u64::MAX);
+    receipts.queue(Message::Light(5, 2, false));
+    receipts.forget(5);
+    receipts.retry(next, |_| panic!("a new list replaced that mark"));
+}
+
 /// No test on the host runs the loop, so this reads it.
 #[test]
 fn the_loop_draws_marks_and_forgets_them_with_the_desktop() {
@@ -402,9 +457,21 @@ fn the_loop_draws_marks_and_forgets_them_with_the_desktop() {
     let steps = [
         "Some(Message::Point(serial, window, marks)) => {",
         "Some(Message::Light(window, number, bring)) => {",
+        "let receipt = pointing::light(window, number, bring, windows, ending);",
+        "self.receipts.queue(receipt);",
         "Some(message) => self.reader.receive(message),",
         "if !self.arm_clipboard() {",
         "if self.clipboard.desktop.is_none() { self.unmark(scene) }",
     ];
     assert!(steps.map(place).is_sorted());
+    let main = main.replace(" .", ".");
+    for line in [
+        "self.receipts.deadline(),",
+        "self.receipts.retry(clock_get(), |m| desktop.send_reading(m).is_ok());",
+        "self.receipts.forget(window);",
+        "self.receipts.forget(r.surface.target(self.session).surface.window);",
+        "self.receipts = pointing::Receipts::default();",
+    ] {
+        assert!(main.contains(line), "missing {line}");
+    }
 }

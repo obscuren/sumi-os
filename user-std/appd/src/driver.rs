@@ -382,7 +382,11 @@ impl Driver {
             // we slept. Reclaim its slots before any new admission, including
             // a primary root in another job competing for the global limit.
             for child in self.children.values_mut() {
-                child.reap_roots();
+                if child.reap_roots()
+                    && let Some(d) = &mut self.desktop
+                {
+                    d.clients.windows_left(child);
+                }
             }
             // Drain invalidation before a concurrently queued Open.
             if self.watches.take() {
@@ -468,6 +472,9 @@ impl Driver {
                         (Request::Release { generation, launch }, None) => {
                             if let Some(job) = self.children.get_mut(&i) {
                                 job.release_root((generation, launch));
+                                if let Some(d) = &mut self.desktop {
+                                    d.clients.windows_left(job);
+                                }
                             }
                         }
                         (

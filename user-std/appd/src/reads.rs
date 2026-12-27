@@ -21,6 +21,8 @@ use sumi_exchange::{
 };
 use sumi_proto::{ACCESS_DENIED, Status, UNAVAILABLE, from_error, window::listing::Row};
 
+mod pointing;
+
 /// The app has so long from the first question to its last part.
 pub const ANSWER_NS: u64 = 1_000_000_000;
 /// To search a table the app has so long, up to the first part of its answer. By then all is found, so
@@ -87,7 +89,15 @@ pub fn concerns(m: &Message) -> bool {
     use Message::*;
     matches!(
         m,
-        Windows(_) | Read(..) | Seek(..) | Described(..) | Found(..) | ReadFailed(..)
+        Windows(_)
+            | Read(..)
+            | Seek(..)
+            | Described(..)
+            | Found(..)
+            | ReadFailed(..)
+            | Point(..)
+            | Pointed(..)
+            | Light(..)
     )
 }
 /// The app of a window and what it is called there, by the window's number.
@@ -163,6 +173,7 @@ struct Window {
 #[derive(Default)]
 pub struct Reads {
     read: Option<Read>,
+    points: pointing::Pointing,
     /// The number of the last question to an app. The reader's own numbers do not go to an app: a late
     /// answer to an old question could then pass for one to a new question with the same number.
     asked: u64,
@@ -180,7 +191,9 @@ struct Read {
     /// The reader's own number.
     serial: u64,
     owner: Peer,
-    window: u64,
+    surface: Surface,
+    /// The reader has the right. After assembly the target must have offered it too.
+    pointing: bool,
     /// It is a search.
     search: bool,
     step: Step,
@@ -210,11 +223,24 @@ impl Set {
         }
     }
     /// Takes the next part. With the last one all is checked, and written anew.
-    fn push(&mut self, bytes: &[u8]) -> sumi_exchange::Result<Option<Vec<Vec<u8>>>> {
+    fn push(
+        &mut self,
+        bytes: &[u8],
+        pointing: &mut bool,
+    ) -> sumi_exchange::Result<Option<Vec<Vec<u8>>>> {
         match self {
             Self::Description(set) => {
-                let whole = set.push(bytes)?;
-                whole.map(|snapshot| snapshot.parts()).transpose()
+                let Some((snapshot, offered)) = set.push_with_pointing(bytes)? else {
+                    return Ok(None);
+                };
+                if *pointing && offered {
+                    let (parts, fits) = snapshot.parts_with_pointing()?;
+                    *pointing = fits;
+                    Ok(Some(parts))
+                } else {
+                    *pointing = false;
+                    snapshot.parts().map(Some)
+                }
             }
             Self::Answer(q, set) => {
                 let Some(answer) = set.push(bytes)? else {
@@ -268,6 +294,12 @@ impl Reads {
         // What apps say counts from every app, and also while the screen is locked, as nothing is read
         // then.
         match m {
+            Message::Point(..) | Message::Light(..) | Message::Pointed(..) => {
+                return self.pointing(from, app, protected, m, out);
+            }
+            Message::ReadFailed(id, _) if self.points.awaiting(from, *id) => {
+                return self.pointing(from, app, protected, m, out);
+            }
             Message::Described(serial, bytes) => {
                 return self.answered(from, (*serial, bytes, false), out.now(), front);
             }
@@ -318,19 +350,54 @@ impl Reads {
             owner: answers.contains(&app.peer).then_some(app.peer),
             surface,
         });
-        Some(self.begin(from, serial, window, query, out.now(), front))
+        let told = self.begin(from, serial, window, query, out.now(), front);
+        if matches!(told.1, Message::Describe(..))
+            && let Some(read) = &mut self.read
+        {
+            read.pointing = app.is_some_and(|app| app.rights.points)
+                && read.owner != from
+                && from.session == read.owner.session;
+        }
+        Some(told)
     }
     /// `send` says whether the program took it. If an app takes no more messages, the reader hears that
     /// it does not answer. Nobody is ended for it here.
     pub fn send(&mut self, told: Option<Told>, send: impl Fn(Peer, Message) -> bool) {
+        self.send_one(told, &send);
+        for (peer, message) in self.points.extra.drain(..) {
+            send(peer, message);
+        }
+        self.points.send_clears(&send);
+    }
+    fn send_one(&mut self, told: Option<Told>, send: &impl Fn(Peer, Message) -> bool) {
+        let delivery = self.points.delivery.take();
         let Some((to, m)) = told else {
             return;
         };
+        if matches!(
+            m,
+            Message::Point(..) | Message::Light(..) | Message::Pointed(..)
+        ) {
+            self.send_point(to, m, send);
+            return;
+        }
+        // A refusal is already final. Losing one must not end a different
+        // read that happens to be running for this reader.
+        if matches!(m, Message::ReadFailed(..)) {
+            send(to, m);
+            return;
+        }
+        let last = delivery.filter(|(serial, target, _)| {
+            target.reader == to && matches!(m, Message::ReadPart(id, _) if id == *serial)
+        });
         let question = match m {
             Message::Describe(serial, ..) | Message::Find(serial, ..) => Some((to, serial)),
             _ => None,
         };
         if send(to, m) {
+            if let Some((_, target, offered)) = last {
+                self.delivered(target, offered);
+            }
             return;
         }
         // It did not get this one. The older ones can wait there all the same.
@@ -384,7 +451,8 @@ impl Reads {
             reader,
             serial,
             owner,
-            window: surface.window,
+            surface,
+            pointing: false,
             search: query.is_some(),
             step: Step::Asked {
                 asked: self.asked,
@@ -417,11 +485,11 @@ impl Reads {
         let Step::Asked { part, set, .. } = &mut read.step else {
             return None;
         };
-        let parts = match set.push(bytes) {
+        let parts = match set.push(bytes, &mut read.pointing) {
             Ok(Some(parts)) => parts,
             Ok(None) => {
                 *part += 1;
-                let next = set.question(serial, read.window, *part);
+                let next = set.question(serial, read.surface.window, *part);
                 if search && *part == 1 {
                     read.until = now.saturating_add(ANSWER_NS)
                 }
@@ -476,7 +544,7 @@ impl Reads {
             None => return refused(ReadError::NoAnswer),
         };
         let next = matches!(read.step, Step::Checked { part: next, .. } if next == part);
-        let its = (read.serial, read.window, read.search);
+        let its = (read.serial, read.surface.window, read.search);
         if !next || its != (serial, window, search) || now >= read.until {
             return refused(ReadError::NoAnswer);
         }
@@ -505,19 +573,28 @@ impl Reads {
         let told = (read.reader, m);
         if parts.len() > 0 {
             self.read = Some(read)
+        } else if !read.search {
+            self.points.delivery = Some((read.serial, pointing::Target::of(&read), read.pointing));
         }
         told
     }
     /// Call [`expire`](Self::expire) then, also if nothing else happens.
     pub fn deadline(&self) -> u64 {
-        self.read.as_ref().map_or(u64::MAX, |read| read.until)
+        self.read
+            .as_ref()
+            .map_or(u64::MAX, |read| read.until)
+            .min(self.points.deadline())
     }
     pub fn expire(&mut self, now: u64) -> Option<Told> {
+        if self.points.tick(now) {
+            self.cancel_point(ReadError::NoAnswer);
+        }
         let read = self.read.take_if(|read| now >= read.until)?;
         Some(read.refused(ReadError::NoAnswer))
     }
     /// This program is gone, or its channel is. Only the reader can still be told why.
     pub fn left(&mut self, who: Peer, why: ReadError) -> Option<Told> {
+        self.forget_points(Some(who), why);
         self.describe.retain(|app| *app != who);
         self.find.retain(|app| *app != who);
         self.owe.retain(|(app, _)| *app != who);
@@ -532,6 +609,7 @@ impl Reads {
     }
     /// The screen is locked, or the session ends. What was read is forgotten.
     pub fn lock(&mut self) -> Option<Told> {
+        self.forget_points(None, ReadError::NotNow);
         Some(self.read.take()?.refused(ReadError::NotNow))
     }
 }

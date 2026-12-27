@@ -155,7 +155,7 @@ A line has these parts, in this order. Each is there only if there is something 
 | --- | --- | --- |
 | Role | `field` | [See below](#words-for-the-roles) |
 | Label | `"Name"` | Of a `Text` it is the text itself. If that has more than 256 bytes, it is the part in view |
-| Value | `: "North Paper"` | The part of the text of a field or a `Paragraph` that is in view, how far a progress is, the colour of a status, the value of a drawn part |
+| Value | `: "North Paper"` | The visible text of a field or a `Paragraph`, a [reference number](description-limits.md#texts) when it differs from its button's label, progress, the colour of a status or the value of a drawn part |
 | Position | `, 2 of 5` | The place among all rows. In a table it belongs to the word: `row 3 of 5000` |
 | | `, scrolled to 40%` | Of a scroll area. `0%` only at the start and `100%` only at the end. Not there if everything fits |
 | Thing | `, "order" "1042"` | What it stands for. `, type "text/x-order"` follows if it has a type |

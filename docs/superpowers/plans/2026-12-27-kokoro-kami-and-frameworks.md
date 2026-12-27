@@ -348,6 +348,36 @@ is required now. Moving packages is a separate choice.
   documentation, packaging and compatibility with a clean external
   consumer. Apply the design by review until each check actually exists.
 
+## Checks for every new control
+
+Apply the [Kami rules](../specs/2026-12-23-kami-elements-design.md#2-rules-for-new-parts)
+and [framework contracts](../specs/2026-12-20-sumi-frameworks-design.md#4-runtime-contracts)
+to controls in Kokoro, Files and the other apps. Keep reusable behavior
+in Kami. Supply app-specific items and commands from the app. A control
+must still work when Kokoro is unavailable.
+
+1. Compare the rendered states with the owning design and mockup. Use
+   theme colours, spacing and type. For Files, use the desktop design
+   §8.13 and the relevant parts of mockups
+   [14](../specs/2026-12-06-desktop-mockups/14-files.html),
+   [15](../specs/2026-12-06-desktop-mockups/15-files-shell.html),
+   [16](../specs/2026-12-06-desktop-mockups/16-files-versions.html) and
+   [17](../specs/2026-12-06-desktop-mockups/17-files-two-panes.html).
+   Check the shared context menu against 17. Follow the Files release
+   scope when a mockup also shows a later feature.
+2. Exercise each shared element in Print Shop and document a public API
+   example. Test keyboard and pointer paths separately. Compare the
+   rendered result with the Kami description at each step. Fail the
+   test for a missing control, incorrect role, label, value, focus,
+   selection, availability or advertised operation. Cover custom drawings
+   through the same description interface.
+3. Use the description alone to find each public control and navigate
+   to eligible targets through Kokoro. Check that the right item stays
+   identified after scrolling or sorting, and that removing or replacing
+   it invalidates a stale reference. Keep private values hidden and
+   disabled operations unavailable. A mark grants no permission to act.
+   Record the live Kokoro check separately from the framework test.
+
 ## How to verify and hand off each milestone
 
 1. Recheck the branch, base, unmerged work, current design and task list.

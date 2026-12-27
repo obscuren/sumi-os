@@ -15,6 +15,8 @@ const SHOP: Peer = peer(2);
 const EDIT: Peer = peer(3);
 const WINDOW: u64 = 40;
 
+mod pointing;
+
 const fn peer(pid: u64) -> Peer {
     Peer {
         session: 9,
@@ -1124,6 +1126,9 @@ fn only_what_is_about_reading_goes_to_the_reads() {
         (Read(1, 40, 0), true),
         (Described(1, vec![1]), true),
         (ReadFailed(1, ReadError::Gone), true),
+        (Point(1, 40, vec![]), true),
+        (Pointed(1, vec![]), true),
+        (Light(40, 0, false), true),
         (Seek(1, 40, 0, query(false)), true),
         (Found(1, vec![1]), true),
         (Finds, false),

@@ -1196,6 +1196,7 @@ mod guest {
         session: u64,
         pub(super) describing: Describing,
         pub(super) finding: Finding,
+        receipts: pointing::Receipts,
         pub(super) reader: Reader,
         move_support: bool,
         pub(super) sheet: Sheet,
@@ -1210,7 +1211,9 @@ mod guest {
     }
     impl Broker {
         fn remove_root(&mut self, key: u64) {
-            if let Some(r) = self.roots.remove(&key) {
+            if let Some(mut r) = self.roots.remove(&key) {
+                self.receipts
+                    .forget(r.surface.target(self.session).surface.window);
                 r.surface.destroy(self.session_ending);
                 if !self.session_ending {
                     let _ = self.connection.release_root(r.lease);
@@ -1332,6 +1335,7 @@ mod guest {
         }
         /// Without the desktop nobody can take the marks away.
         fn unmark(&mut self, main: &mut Scene) {
+            self.receipts = pointing::Receipts::default();
             main.point(&[]);
             for root in self.roots.values_mut() {
                 root.surface.unmark()
@@ -1364,8 +1368,6 @@ mod guest {
             let unread = || desktop.is_some_and(|d| wait_one(d.handle(), SIG_READABLE, 0).is_ok());
             let desktop = desktop.is_some().then_some(reading::Desktop {
                 session: self.session,
-                // This broker has no way to announce pointing yet.
-                pointing: false,
                 send: &send,
                 unread: &unread,
             });
@@ -1379,6 +1381,7 @@ mod guest {
                     self.clipboard.deadline(),
                     self.describing.deadline(),
                     self.finding.deadline(),
+                    self.receipts.deadline(),
                     self.reader.deadline(ending),
                     self.views.deadline(),
                 ])
@@ -1522,6 +1525,12 @@ mod guest {
             self.describing.expire(clock_get());
             self.finding.expire(clock_get());
             self.say_found();
+            if let Some(desktop) = &self.clipboard.desktop {
+                self.receipts
+                    .retry(clock_get(), |m| desktop.send_reading(m).is_ok());
+            } else {
+                self.receipts = pointing::Receipts::default();
+            }
             // One at a time, so that each finds the window as the one before it left it.
             if let Some(turn) = self.clipboard.next(scene, clock_get()) {
                 return Ok(Some(Next::Turn(turn)));
@@ -1601,6 +1610,7 @@ mod guest {
                         }
                         // The next turn of the loop makes the picture, also if the app does nothing.
                         Some(Message::Point(serial, window, marks)) => {
+                            self.receipts.forget(window);
                             let session = self.session;
                             let more = self.roots.values_mut().map(|r| r.surface.target(session));
                             let windows = std::iter::once(main).chain(more);
@@ -1614,7 +1624,8 @@ mod guest {
                             let session = self.session;
                             let more = self.roots.values_mut().map(|r| r.surface.target(session));
                             let windows = std::iter::once(main).chain(more);
-                            pointing::light(window, number, bring, windows, ending)
+                            let receipt = pointing::light(window, number, bring, windows, ending);
+                            self.receipts.queue(receipt);
                         }
                         Some(message) => self.reader.receive(message),
                         None => {}
@@ -1751,6 +1762,7 @@ mod guest {
                         session,
                         describing: Describing::default(),
                         finding: Finding::default(),
+                        receipts: pointing::Receipts::default(),
                         reader: Reader::default(),
                         sheet: Sheet::default(),
                         line: Line::default(),

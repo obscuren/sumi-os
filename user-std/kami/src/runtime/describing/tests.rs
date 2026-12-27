@@ -88,7 +88,8 @@ fn a_request_gets_the_window_it_names() {
         let windows = [target(&mut main, 4), target(&mut extra, 9)];
         let answer = app.answer(asked(7, window, 0), windows, false, S);
         let mut set = Assembler::new(surface(window));
-        let snapshot = set.push(&part(answer)).unwrap().unwrap();
+        let (snapshot, pointing) = set.push_with_pointing(&part(answer)).unwrap().unwrap();
+        assert!(pointing);
         assert_eq!(snapshot.surface, surface(window));
         assert_eq!(labels(&snapshot), [text]);
     }

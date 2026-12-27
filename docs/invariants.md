@@ -2008,7 +2008,7 @@ anything inside a private part. A mark never enters a description, changes
 the command revision, selects a row or invokes a handler. Only an explicit
 request to bring a mark into view may scroll. Dropping the target or
 changing the document removes the mark. An app can draw its own numbers,
-so no mark proves consent. The current broker grants no right to point.
+so no mark proves consent. The session broker checks who may point (D7y).
 See `sumi-ui/src/marks.rs` and `kami/src/runtime/pointing.rs` under
 `user-std`. Host checks include `pointing_changes_neither_data_nor_revision`,
 `a_mark_on_a_private_part_is_refused`, `no_handler_of_the_app_runs` and
@@ -2890,6 +2890,37 @@ the text of files that are built only for Sumi); `a_listing_decodes_back`,
 **tested**: no host test runs `Dispatch::list` or `Lease::windows`. In `kokoro-check`
 Kokoro got the list, when it opened and each time it came back to the front (D7u).
 
+**D7y. Only the sealed Kokoro that read a window may point at things in it.**
+The broker takes the `points` right from the sender's sealed start (D7j).
+An ordinary copy has no such right. The reader needs a complete description
+of this window delivered under D7u. The last part must have gone out
+successfully. A list of windows, a search, a recipe or a partial read
+cannot establish this. The target must have declared support in the checked
+description. An older broker leaves the declaration out when it writes the
+description anew, so Kami sends it no pointing messages.
+
+For `Point` and `Light`, match the reader, owner, session, window and
+generation against the live instances. A change of focus is allowed.
+It gives no exception to the rules for reading again. The owner can
+return only a subset of the requested numbers, each at most once.
+The owner's answer cannot supply words or authorize a command. D7h
+governs which elements Kami can mark.
+
+A lock, preparation for session end or loss of either endpoint invalidates
+the corresponding reads. New requests must also stop if a lock may be
+waiting. On loss of the reader or protection of the session, send an empty
+list to clear each surviving marked window, including one whose reply
+has yet to arrive. If delivery fails, keep one clear per surviving window
+and retry until delivery, replacement of the marks or loss of the target.
+Never clear a replacement window using its predecessor's identity. A late
+reply cannot restore permission.
+
+See `user-std/appd/src/reads/pointing.rs` and the tests in
+`user-std/appd/src/reads/tests/pointing.rs`. The one-second timeout and
+the shared limit of eight outstanding questions per target app protect
+the same channel as D7u. One highlight per marked window can be in flight.
+Its echo to the broker only releases space for the next one.
+
 **D7u. Only a sealed app with `reads_windows` gets the list of the windows, a description of one, or an answer to a search in one, and only while its window is in front.**
 `appd` answers `Windows`, `Read` and `Seek` of a running copy that it started from the boot image and whose line
 in `appd::system::APPS` has `reads_windows` (D7j). That is Kokoro alone. Every other program gets
@@ -2912,7 +2943,7 @@ last window query. This lookup asks no running app for an answer.
   these requests counts towards the limit below.
 - **A window that others cover, also Kokoro's own panel, can be read.** "Not now" from an app means that the
   window is off the desktop, or has no picture yet (D7h).
-- **Nothing goes out after a lock, or once the end of the session is prepared.** `appd` forgets what it
+- **No window data goes out after a lock, or once the end of the session is prepared.** `appd` forgets what it
   holds as soon as it handles the message of `logind` for a lock, or its request for a logout or a
   shutdown. Until the screen is unlocked or the end is called off, each request gets `NotNow`. The two
   come on different channels:

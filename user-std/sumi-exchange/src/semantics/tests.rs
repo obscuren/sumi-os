@@ -486,6 +486,87 @@ fn a_set_over_1_mib_or_4096_nodes_is_refused() {
     assert_eq!(assemble(&long), Err(Error::TooLarge));
 }
 #[test]
+fn pointing_is_known_only_from_a_complete_description_and_plain_forwarding_drops_it() {
+    let s = large();
+    let (parts, offered) = s.parts_with_pointing().unwrap();
+    assert!(offered && parts.len() > 1);
+    assert!(parts.last().unwrap().ends_with(&[132, 1, 0, 0, 0, 1]));
+    let mut a = Assembler::new(SURFACE);
+    let (last, first) = parts.split_last().unwrap();
+    for part in first {
+        assert_eq!(a.push_with_pointing(part), Ok(None));
+    }
+    assert_eq!(a.push_with_pointing(last), Ok(Some((s.clone(), true))));
+    let plain = assemble(&parts).unwrap().unwrap().parts().unwrap();
+    assert_eq!(plain, s.parts().unwrap());
+    for part in &plain[..plain.len() - 1] {
+        assert_eq!(a.push_with_pointing(part), Ok(None));
+    }
+    assert_eq!(
+        a.push_with_pointing(plain.last().unwrap()),
+        Ok(Some((s, false)))
+    );
+}
+
+#[test]
+fn a_pointing_offer_must_be_the_last_record_of_this_set() {
+    let offer = (132, vec![1]);
+    let mut a = Assembler::new(SURFACE);
+    let plain = raw(&[vec![head()]]);
+    for records in [
+        vec![head(), (132, vec![])],
+        vec![head(), (132, vec![2])],
+        vec![head(), (132, vec![1, 0])],
+        vec![offer.clone(), head()],
+        vec![head(), offer.clone(), offer.clone()],
+        vec![head(), offer.clone(), (200, vec![])],
+    ] {
+        assert_eq!(
+            a.push_with_pointing(&raw(&[records])[0]),
+            Err(Error::Invalid)
+        );
+        assert_eq!(
+            a.push_with_pointing(&plain[0]),
+            Ok(Some((Snapshot::new(SURFACE, 1), false)))
+        );
+    }
+    let early = raw(&[vec![head(), offer.clone()], vec![(200, vec![])]]);
+    assert_eq!(a.push_with_pointing(&early[0]), Err(Error::Invalid));
+    let mut parts = raw(&[vec![head()], vec![offer]]);
+    assert_eq!(a.push_with_pointing(&parts[0]), Ok(None));
+    parts[1][28] = 2;
+    assert_eq!(a.push_with_pointing(&parts[1]), Err(Error::Stale));
+    assert_eq!(
+        a.push_with_pointing(&plain[0]),
+        Ok(Some((Snapshot::new(SURFACE, 1), false)))
+    );
+}
+
+#[test]
+fn a_pointing_offer_never_displaces_content_at_the_byte_limit() {
+    let mut s = fitted(window((2..=4_096).map(|id| Node {
+        label: "a".repeat(280),
+        ..Node::new(id, Some(1), Role::Text)
+    })));
+    let spare = TOTAL - s.parts().unwrap().iter().map(Vec::len).sum::<usize>();
+    s.nodes
+        .last_mut()
+        .unwrap()
+        .label
+        .push_str(&"x".repeat(spare));
+    let plain = s.parts().unwrap();
+    assert_eq!(plain.iter().map(Vec::len).sum::<usize>(), TOTAL);
+    assert_eq!(s.parts_with_pointing(), Ok((plain, false)));
+    for _ in 0..6 {
+        s.nodes.last_mut().unwrap().label.pop();
+    }
+    let (parts, offered) = s.parts_with_pointing().unwrap();
+    assert!(offered);
+    assert_eq!(parts.iter().map(Vec::len).sum::<usize>(), TOTAL);
+    assert_eq!(assemble(&parts), Ok(Some(s)));
+}
+
+#[test]
 fn an_unknown_record_from_128_is_skipped_and_below_refused() {
     let set = |kind| raw(&[vec![head(), (kind, vec![1, 2, 3])]]);
     for kind in [128, 129, 131, 255] {

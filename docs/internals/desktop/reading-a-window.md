@@ -13,10 +13,13 @@ sources:
   - user-std/appd/src/recipes.rs
   - user-std/kokoro/src/app_skills.rs
   - user-std/appd/src/reads.rs
+  - user-std/appd/src/reads/pointing.rs
+  - user-std/appd/src/reads/tests/pointing.rs
   - user-std/appd/src/reads/tests.rs
   - user-std/appd/src/system.rs
   - user-std/appd/src/guest.rs
   - user-std/appd/src/admission.rs
+  - user-std/appd/src/driver.rs
   - user-std/appd/src/driver/desktop.rs
   - user-std/appd/src/driver/desktop/clients.rs
   - user-std/appd/src/driver/ending.rs
@@ -55,6 +58,7 @@ itself](../kami/describing-windows.md) shows what a description is and how an ap
 - follow a description of several parts, and say who holds it when;
 - say at which points a lock or another window in front ends a read;
 - say why `appd` writes a description anew and does not pass it on;
+- distinguish permission to read from permission to point at a result;
 - say what a search in a table has in common with a read, and what is its own;
 - find the code and the tests that hold this.
 
@@ -212,7 +216,7 @@ sequenceDiagram
     A->>W: is Kokoro in front?
     W-->>A: yes
     A->>K: ReadPart(7, last part)
-    Note over A: nothing is kept
+    Note over A: drop the description, remember successful delivery
 ```
 
 **Figure 1. A description of two parts.** Kokoro gets nothing before `appd` has all of it, and `windowd` is
@@ -247,7 +251,9 @@ answer to one settles all before it. The next read that works makes everything g
 ### Why the description is written anew
 
 `appd` puts the parts together with `Assembler` and gets a `Snapshot`, or an error. It could now send on
-the bytes that it has just checked. It does not. It calls `Snapshot::parts` and sends what that writes.
+the bytes that it has just checked. Instead it encodes a fresh set of parts
+from the checked snapshot. Only an eligible reader can receive the
+[optional pointing record](../../reference/kami/description-limits.md#numbered-marks).
 
 The difference is small and matters. The format allows records of kinds that a reader does not
 know: from 128 on they are skipped, so that a later version can add something. `appd` skips them without
@@ -258,6 +264,52 @@ A description that is wrong in any way is dropped whole, and the reader gets `Ba
 that is cut off, one that is missing, or parts of two moments. It may also name another window, another
 copy of the app, or another desktop. The app is not ended for it. It may be an app of a later version,
 and it is the person's.
+
+### Pointing after the read
+
+Suppose the person switches back to Print Shop after Kokoro has read
+window 40. They should still be able to follow a reference to order 4711.
+Asking for a fresh description now would fail the foreground check.
+Following a reference needs only the identity already obtained.
+
+1. When the broker sends the last part successfully, it can record
+   the reader and owner, the session, window 40 and its generation.
+   The description itself is gone. Neither a search nor a list of
+   windows establishes that the reader received this description.
+2. The sealed Kokoro can now ask to mark order 4711 with **2**. The
+   broker checks its separate `points` right, the live owner and
+   generation, support for marks and the state of the session. A copy
+   of Kokoro gets `Denied` even with the same window and order numbers.
+3. The broker assigns its own question number. The
+   [target's Kami](../kami/describing-windows.md#how-kami-points-at-an-order)
+   looks up the row. The broker accepts **2** or an empty list from
+   this owner. An invented number, duplicate or late reply cannot add
+   a target. Highlighting **2** leaves the order and selection alone.
+4. A lock or the end of the reader clears the permission. The broker
+   asks the surviving target to remove the marks even if its answer
+   never arrived. After a lock Kokoro needs another read.
+
+**How much can wait.** The broker waits at most one second for a
+pointing answer and allows one such question at a time. These questions
+share the limit of eight outstanding questions per app with reads and
+searches. A late reply can settle a debt without changing an answer.
+Clearing a list needs no reply. A slow app gets at most one highlight
+at a time per marked window. It echoes the message to the broker after
+processing it, even if the row has gone. This only frees space for the
+next highlight. A pending click can still scroll to the row after the
+pointer has moved away.
+
+If the target cannot take a clear, the broker retries after 100 ms.
+Only one clear waits for each surviving window. It holds no reader
+permission. When a new list reaches that window, it supersedes the
+waiting clear.
+
+An extra window can close without ending the app. The broker drops
+the window's record when the app releases its lease or the reply
+channel closes. This also prevents a delayed clear from reaching a
+replacement. See [the broker tests](../../../user-std/appd/src/reads/tests/pointing.rs).
+Connecting model answers to these requests in the Kokoro window is
+still pending.
 
 ### A search in a table
 
@@ -364,6 +416,7 @@ that end before an app is asked do not count.
 ## Invariants
 
 - **D7u** is the rule of this chapter: who may read, when, and what is kept.
+- **D7y** limits pointing to the same reader and live window after delivery.
 - **D7m** says who gets a list of the windows, and that it is made only for the window in front.
 - **D7j** says how a program becomes a sealed app, and that a copy has none of its rights.
 - **D7h** says what a window tells, and that all of it is a claim of the app.

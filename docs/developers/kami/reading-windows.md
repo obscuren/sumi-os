@@ -19,6 +19,7 @@ sources:
   - user-std/sumi-exchange/src/find/engine.rs
   - user-std/sumi-exchange/src/find/tests/walks.rs
   - user-std/appd/src/reads.rs
+  - user-std/appd/src/reads/pointing.rs
   - user-std/appd/src/driver/desktop/clients.rs
   - user-std/appd/src/driver/desktop.rs
   - user-std/appd/src/driver.rs
@@ -49,11 +50,13 @@ to other windows.
 
 **Keep using `windows`, `read` and `find` for these tasks.** The
 `Reader::point` and `Reader::light` methods are internal to Kokoro.
-With today's broker, Kami declines pointing locally. A valid request
-on the connected reader gets `NotDescribed` and a highlight does nothing.
-**Do not send either message directly.** The broker normally ends the
-sending app and unsaved work can be lost. It ignores these messages
-while locked or preparing to end the session. See the
+The broker allows pointing only after that instance receives the
+whole description of a window that supports it. A search or the list
+of windows alone gives no such access. If either the app or the broker
+lacks support, Kami returns `NotDescribed` for a valid `point` and
+ignores `light`. Keep the answer usable without the numbers.
+**Do not send either message directly.** An older broker may end the
+sending app and lose unsaved work. See the
 [framework limits](../../reference/kami/description-limits.md#numbered-marks).
 
 ## Requirements

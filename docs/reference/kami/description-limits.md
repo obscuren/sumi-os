@@ -39,6 +39,9 @@ sources:
   - user-std/sumi-exchange/src/find/parts.rs
   - user-std/appd/src/driver/desktop/clients.rs
   - user-std/appd/src/reads.rs
+  - user-std/appd/src/reads/pointing.rs
+  - user-std/appd/src/reads/tests/pointing.rs
+  - user-std/sumi-exchange/src/semantics/tests.rs
   - user-std/appd/src/driver/desktop.rs
   - user-std/appd/src/driver.rs
   - user-std/appd/src/guest.rs
@@ -131,8 +134,12 @@ with `View::on_mark` does a reference in view contribute a child
 press, usually the number. A nested reference takes precedence over
 the outer one where they overlap. A button offers
 focus and press when enabled. The ordinary node and description limits
-apply. The full sequence of interactive numbers and ranges counts for
-the revision. A change of focus or of visible lines alone does not.
+apply. The revision counts the full sequence of interactive numbers and
+their ranges after Kami fits them to the text. An endpoint inside a
+grapheme moves to its end. If a range starts with spaces before a word,
+the number moves past the spaces to stay with the word. Nested numbers
+keep their order. A change of focus or of visible lines alone leaves
+the revision unchanged.
 
 The button's label is the marked text on one line, trimmed and subject
 to the label limit. It falls back to the decimal number for a blank
@@ -263,20 +270,27 @@ seconds. For the first part `appd` waits 3 seconds, and 1 more for the others.
 
 ## Numbered marks
 
-These are internal `SX01` messages. **The current desktop broker
-normally ends the sending app if it receives one.** Unsaved work can be
-lost. The broker ignores them while locked or preparing to end the
-session. Kami's reader sends none of them to this broker. A valid
-`point` on a connected reader gets `NotDescribed` locally and `light`
-has no effect. Kami implements the reader and
-app endpoints for [pointing at an element](../../internals/kami/describing-windows.md#how-kami-points-at-an-order).
-The messages carry no access right. Marks are absent from `Snapshot`.
+These internal `SX01` messages let the sealed Kokoro instance
+[point at an element](../../internals/kami/describing-windows.md#how-kami-points-at-an-order)
+after it receives a complete, checked window description. The broker
+checks the separate `points` right and the live window generation.
+Moving focus after the read is allowed. A lock or the start of logout
+ends that permission. Marks are absent from `Snapshot`.
+
+A target that accepts these messages ends its `SMT2` description with
+one optional record of kind 132, length 1, payload byte 1. If there is
+no room within the usual limits, it sends the plain description. The
+broker writes the record anew only for an eligible reader. An older
+broker skips the record and leaves it out when it writes the description.
+Without that record for this window and generation, Kami returns
+`NotDescribed` locally for a valid `point` and drops `light`. Never send
+the messages directly. An older broker can end an app that does so.
 
 | Tag and message | Fields | Result |
 | --- | --- | --- |
 | 53 `Point` | `serial: u64`, `window: u64`, list of `Mark` | Replace all marks of this window. An empty list clears it |
 | 54 `Pointed` | `serial: u64`, list of `u16` | The accepted numbers. Missing numbers have no reason code |
-| 55 `Light` | `window: u64`, `number: u16`, `bring: bool` | Highlight that mark, or clear the highlight with 0. Only `true` requests scrolling. No reply |
+| 55 `Light` | `window: u64`, `number: u16`, `bring: bool` | Highlight that mark, or clear the highlight with 0. Only `true` requests scrolling. No reply to the reader |
 
 Both lists have a one-byte count and at most 64 entries. Serial and
 window numbers must be nonzero. A `Mark` has a nonzero `number: u16`
@@ -285,12 +299,20 @@ row key (`key: Option<u64>`). A present key can be zero. The presence
 flag and `bring` each take one byte, 0 or 1. Integer fields are little
 endian. A number in `Pointed` must be nonzero.
 
+The broker accepts only a subset of the requested numbers, each at most
+once. A second simultaneous `Point` gets `Busy`. An unanswered request
+expires after one second with `NoAnswer`. The reader can highlight a
+number only after the owner has accepted it. The target echoes `Light`
+to the broker to release the next queued highlight for that window.
+This receipt is internal. It gives the reader no information about
+the target. A request to scroll does not yet activate a window.
+
 For a row, name its list or table and use the app's key. For a control,
 omit the key. Private elements and their descendants, passwords, containers,
 headers and individual parts of a drawing are ineligible. A repeated
 number goes to the first eligible target. A table row requires a unique
-reachable key and a public column. Suzuri returns an empty list and
-ignores `Light`. A target can exist outside the view. The number uses
+reachable key and a public column. Suzuri sends a plain description,
+so the broker sends it no marks. A target can exist outside the view. The number uses
 12 px bold type in a 17 px high box, in logical pixels. The foreground
 is `title_text`, the box and frame use `seal`. A number and frame that
 cannot fit safely wait for room. A row must have room for the full width
@@ -313,6 +335,14 @@ the one in progress, share the reader queue. A ninth gives `Busy`.
 `Reader::light` ignores window zero and keeps up to eight pending
 highlights separately. For each window it retains the latest highlight
 and the latest scroll request, dropping the oldest highlight on overflow.
+
+A temporary read failure (`Busy`, `NotNow` or `NoAnswer`) leaves a
+previous offer for that window and generation in place. The reader
+also remembers up to eight windows with accepted marks for clearing.
+If a later list omits one or eight more reads displace its offer, the
+reader can still send an empty list. The same applies when a new layout
+cannot be described (`NotDescribed`). This does not allow new marks or
+highlights. A change of session or a known replacement ends that option.
 
 ## A terminal
 

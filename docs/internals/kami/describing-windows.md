@@ -60,6 +60,7 @@ sources:
   - user-std/appd/src/exchange.rs
   - user-std/appd/src/driver/desktop/clients.rs
   - user-std/appd/src/reads.rs
+  - user-std/appd/src/reads/pointing.rs
   - user-std/appd/src/driver/desktop.rs
   - user-std/appd/src/driver.rs
   - user-std/appd/src/guest.rs
@@ -626,15 +627,17 @@ already hold a different order. A whole control uses `key: None`.
 The visible number belongs to the answer, the element number to the
 window description and the key to the app.
 
-**The two ends are implemented separately.** The current desktop broker
-does not forward these messages. Its normal response to an unknown
-request is to retire the sender, which kills its job and can lose unsaved
-work. While locked or preparing to end the session it ignores the request.
-The reader checks `Desktop::pointing` before sending. With today's broker
-that flag is false. Kami returns `NotDescribed` for pointing and drops
-highlights locally, so later reads can still go through. The
-[message limits](../../reference/kami/description-limits.md#numbered-marks)
-describe what the framework tests exercise on a scripted connection.
+**Start with a description.** The target's Kami adds a small record
+to tell the broker it understands pointing. Only a broker that also
+understands it can write that record into a fresh description for
+Kokoro. The reader learns this at the last part, for this window and
+generation. Without the record it returns `NotDescribed` for pointing
+and drops highlights locally, so later reads can still go through.
+This matters because an older broker can retire a sender that uses
+an unknown message. See the
+[message limits](../../reference/kami/description-limits.md#numbered-marks).
+The [broker check](../desktop/reading-a-window.md#pointing-after-the-read)
+still applies to each request, including those made after a focus change.
 
 1. On the reader side, `Reader::point` queues the whole list for that
    window. The reply must contain only requested numbers, each at most
@@ -646,7 +649,7 @@ describe what the framework tests exercise on a scripted connection.
    the element and its parents for privacy and looks up 4711. A password,
    a private part, a column or a row with no public columns gets no mark.
    The answer goes out immediately. Painting can wait for the next frame.
-   A window without Kami elements, such as Suzuri, returns an empty list.
+   A window such as Suzuri sends a plain description and receives no request.
 3. `Marks` lives alongside the controls. As a result, rebuilding the view
    keeps **2** on order 4711. Sorting can move the order. Scrolling can
    move it out of sight. Removing the row drops the mark permanently,
@@ -658,6 +661,12 @@ describe what the framework tests exercise on a scripted connection.
    It leaves focus and selection alone. An empty list, closure of the
    window or loss of the desktop connection clears the marks. An empty
    list works even when the window cannot be laid out.
+
+Kami echoes each highlight to release the broker's next one. If the
+channel is full, Kami keeps one receipt per window and tries again
+after 100 ms. Only the receipt is retried, so the table scrolls once.
+Replacing the marks, closing the window or losing the connection
+discards the pending receipt.
 
 **The cost of identifying a row.** The first lookup can build an index
 of all reachable row keys. Selection uses the first match. Pointing

@@ -6,6 +6,41 @@
 use super::describing::Target;
 use sumi_exchange::wire::{Mark, Message, ReadError};
 
+/// One echo per window. Retry the echo alone, never the scroll. A new
+/// list supersedes it and the broker then starts with an empty slot.
+#[derive(Default)]
+pub(super) struct Receipts(std::collections::BTreeMap<u64, (u64, Message)>);
+impl Receipts {
+    pub fn queue(&mut self, receipt: Message) {
+        if let Message::Light(window, ..) = receipt {
+            self.0.insert(window, (0, receipt));
+        }
+    }
+    pub fn forget(&mut self, window: u64) {
+        self.0.remove(&window);
+    }
+    pub fn deadline(&self) -> u64 {
+        self.0
+            .values()
+            .map(|(due, _)| *due)
+            .min()
+            .unwrap_or(u64::MAX)
+    }
+    pub fn retry(&mut self, now: u64, mut send: impl FnMut(&Message) -> bool) {
+        const RETRY_NS: u64 = 100_000_000;
+        self.0.retain(|_, (due, message)| {
+            if now < *due {
+                return true;
+            }
+            if send(message) {
+                return false;
+            }
+            *due = now.saturating_add(RETRY_NS);
+            true
+        });
+    }
+}
+
 /// `Message::Point`. A window that is hidden for now takes marks too, and has them when it comes back.
 /// `ending` is as in [`Describing::answer`](super::describing::Describing::answer).
 pub(super) fn point<'a>(
@@ -39,14 +74,15 @@ pub(super) fn point<'a>(
         Err(why) => Message::ReadFailed(serial, why),
     }
 }
-/// `Message::Light`. Nobody waits for an answer.
+/// Echo a delivered `Light` to the broker for flow control, even if the mark or window is gone.
+/// The reader gets no answer and cannot tell whether the highlight was drawn.
 pub(super) fn light<'a>(
     window: u64,
     number: u16,
     bring: bool,
     windows: impl IntoIterator<Item = Target<'a>>,
     ending: bool,
-) {
+) -> Message {
     if !ending
         && let Ok(target) = Target::named(windows, window)
         && let Some(size) = target.shown.size
@@ -54,6 +90,7 @@ pub(super) fn light<'a>(
     {
         scene.light(number, bring)
     }
+    Message::Light(window, number, bring)
 }
 #[cfg(test)]
 mod tests;

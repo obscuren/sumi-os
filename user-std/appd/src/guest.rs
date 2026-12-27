@@ -614,12 +614,15 @@ impl ChildJob {
             .ok_or(Error::AccessDenied)?
             .optional(op, q)
     }
-    pub fn reap_roots(&mut self) {
+    /// Whether a window left and the broker must forget its description.
+    pub fn reap_roots(&mut self) -> bool {
+        let before = self.roots.len();
         sumi_exchange::root::reap(&mut self.roots, |reply| {
             wait_one(raw(reply), SIG_PEER_CLOSED, 0)
                 .ok()
                 .map(|seen| seen & SIG_PEER_CLOSED != 0)
         });
+        self.roots.len() != before
     }
     pub fn release_root(&mut self, id: (u64, u64)) {
         if let Some(i) = self

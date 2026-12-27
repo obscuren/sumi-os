@@ -43,6 +43,8 @@ pub struct Rights {
     pub shell: bool,
     /// Get the list of windows, and what is in one.
     pub reads_windows: bool,
+    /// Ask an app to mark things in a window this instance has read.
+    pub points: bool,
     /// Start with the desktop, closed, in the sheet at the top of it.
     pub sheet: bool,
     /// Start the programs in place of the launcher, as long as it works ([`crate::starter`]). Only for
@@ -110,6 +112,7 @@ pub static APPS: [SystemApp; SYSTEM_APPS] = [
         rights: Rights {
             shell: true,
             reads_windows: false,
+            points: false,
             sheet: false,
             programs: false,
             saves: false,
@@ -127,6 +130,7 @@ pub static APPS: [SystemApp; SYSTEM_APPS] = [
         rights: Rights {
             shell: false,
             reads_windows: true,
+            points: true,
             sheet: true,
             programs: true,
             saves: true,
@@ -800,6 +804,16 @@ pub(crate) mod tests {
         assert!(verifies(reader, &kokoro.0, &kokoro.1));
     }
     #[test]
+    fn only_kokoro_points() {
+        for app in &APPS {
+            assert_eq!(app.rights.points, std::ptr::eq(app, kokoro()));
+            if app.rights.points {
+                assert!(app.rights.reads_windows && app.single);
+            }
+        }
+    }
+
+    #[test]
     fn only_the_verified_assistant_gets_the_skills_channel() {
         for app in &APPS {
             assert_eq!(app.rights.skills, std::ptr::eq(app, kokoro()));
@@ -1107,6 +1121,12 @@ pub(crate) mod tests {
         assert!(!reserved(&mine.location) && !verifies(app, &mine, &record));
         let started = chosen(&mine, record.code, &both);
         assert!(matches!(started, Ok(Selection::Ordinary(c)) if c.location == mine.location));
+        let points = |entry| {
+            sealed(app, entry, &record, &registry, code(&real, 1))
+                .is_ok_and(|ready| ready.app().rights.points)
+        };
+        assert!(points(&real));
+        assert!(!points(&mine));
         assert!(!ORDINARY.contains(&"/sys/share/skills"));
 
         // One in `/applications` while the boot image has none.

@@ -260,6 +260,13 @@ impl Clients {
             self.tell(told);
         }
     }
+    /// An extra window can leave without the client disconnecting.
+    pub(in crate::driver) fn windows_left(&mut self, child: &ChildJob) {
+        let told = self.reads.keep_windows(peer(child), |generation, window| {
+            child.surfaces().any(|pair| pair == (generation, window))
+        });
+        self.tell(told);
+    }
     pub(in crate::driver) fn deadline(&self) -> u64 {
         self.pending
             .map_or(WAIT_FOREVER, |p| p.until)
