@@ -260,12 +260,27 @@ impl Lease {
     pub fn locked(&self, on: bool, until: u64) -> Result<(), Error> {
         self.update(&mut locked(self.binding, on), LOCKED, until)
     }
+    /// Ask on the sheet's own connection. No mark, input or command is sent here.
+    pub fn bring(&self, generation: u64, window: u64, until: u64) -> Result<(), Error> {
+        self.update(
+            &mut bring(self.binding, generation, window, until),
+            BRING,
+            until,
+        )
+    }
     /// `windowd` closes the connection when it takes the place back.
     pub fn watch(&self, port: Handle, key: u64) -> Result<(), Error> {
         wait_async(raw(&self.connection), SIG_PEER_CLOSED, port, key)
     }
     pub fn lost(&self) -> bool {
         wait_one(raw(&self.connection), SIG_PEER_CLOSED, 0).is_ok()
+    }
+    /// Reject a failed probe as well as a connection already closed by windowd.
+    pub fn connected(&self) -> bool {
+        matches!(
+            wait_one(raw(&self.connection), SIG_PEER_CLOSED, 0),
+            Err(Error::TimedOut)
+        )
     }
     pub fn identity(&self) -> (u64, u64) {
         (self.binding.generation, self.binding.launch)

@@ -22,6 +22,7 @@ use sumi_exchange::{
 use sumi_proto::{ACCESS_DENIED, Status, UNAVAILABLE, from_error, window::listing::Row};
 
 mod pointing;
+pub use pointing::Bring;
 
 /// The app has so long from the first question to its last part.
 pub const ANSWER_NS: u64 = 1_000_000_000;
@@ -361,31 +362,38 @@ impl Reads {
         Some(told)
     }
     /// `send` says whether the program took it. If an app takes no more messages, the reader hears that
-    /// it does not answer. Nobody is ended for it here.
-    pub fn send(&mut self, told: Option<Told>, send: impl Fn(Peer, Message) -> bool) {
-        self.send_one(told, &send);
+    /// it does not answer. Nobody is ended for it here. Only a delivered click can ask the driver's
+    /// sheet lease to bring a window forward.
+    pub fn send(
+        &mut self,
+        told: Option<Told>,
+        send: impl Fn(Peer, Message) -> bool,
+    ) -> Option<Bring> {
+        let bring = self.send_one(told, &send);
         for (peer, message) in self.points.extra.drain(..) {
             send(peer, message);
         }
         self.points.send_clears(&send);
+        bring
     }
-    fn send_one(&mut self, told: Option<Told>, send: &impl Fn(Peer, Message) -> bool) {
+    fn send_one(
+        &mut self,
+        told: Option<Told>,
+        send: &impl Fn(Peer, Message) -> bool,
+    ) -> Option<Bring> {
         let delivery = self.points.delivery.take();
-        let Some((to, m)) = told else {
-            return;
-        };
+        let (to, m) = told?;
         if matches!(
             m,
             Message::Point(..) | Message::Light(..) | Message::Pointed(..)
         ) {
-            self.send_point(to, m, send);
-            return;
+            return self.send_point(to, m, send);
         }
         // A refusal is already final. Losing one must not end a different
         // read that happens to be running for this reader.
         if matches!(m, Message::ReadFailed(..)) {
             send(to, m);
-            return;
+            return None;
         }
         let last = delivery.filter(|(serial, target, _)| {
             target.reader == to && matches!(m, Message::ReadPart(id, _) if id == *serial)
@@ -398,13 +406,14 @@ impl Reads {
             if let Some((_, target, offered)) = last {
                 self.delivered(target, offered);
             }
-            return;
+            return None;
         }
         // It did not get this one. The older ones can wait there all the same.
         self.owe.retain(|its| Some(*its) != question);
         if let Some((reader, m)) = self.ended(to, ReadError::NoAnswer) {
             send(reader, m);
         }
+        None
     }
     /// The reader asks for a new description, or with `query` what is in a table. This ends what it was
     /// reading before, whichever of the two it was. Returns the question to the app, or a refusal.

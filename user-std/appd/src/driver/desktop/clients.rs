@@ -4,7 +4,7 @@
 use super::*;
 use appd::admission::shell::{Event, Listener};
 use appd::exchange::{PRESS_NS, Pending};
-use appd::reads::{self, FRONT_NS, Reads, Told};
+use appd::reads::{self, Bring, FRONT_NS, Reads, Told};
 use sumi_exchange::{
     Error as Unreadable, Peer,
     transfer::{Format, Gesture, Operation, Payload, Session, Slot},
@@ -383,7 +383,9 @@ impl Clients {
             };
             let reads = &mut self.reads;
             let told = reads.message(peer, child.system(), protected, &m, &out);
-            self.tell(told);
+            if let Some(request) = self.tell(told) {
+                self.bring(request, broker, children, &desk);
+            }
             return None;
         }
         if protected {
@@ -401,12 +403,53 @@ impl Clients {
         }
         self.message(peer, child, children, m).err().map(|_| i)
     }
-    fn tell(&mut self, told: Option<Told>) {
+    fn tell(&mut self, told: Option<Told>) -> Option<Bring> {
         let clients = &self.clients;
         self.reads.send(told, |to, m| {
             let its = clients.values().find(|c| c.peer == to);
             its.is_some_and(|c| c.send(m).is_ok())
         })
+    }
+    /// The sender of an echo may be the target itself. Only the original
+    /// reader's live sheet lease can ask windowd, once, after delivery.
+    fn bring(
+        &self,
+        request: Bring,
+        broker: &Broker,
+        children: &BTreeMap<Instance, ChildJob>,
+        desk: &Desk<'_>,
+    ) {
+        let live = |who| {
+            let (i, client) = self.clients.iter().find(|(_, c)| c.peer == who)?;
+            let child = children.get(i)?;
+            (child.instance == *i
+                && peer(child) == who
+                && child.running_now()
+                && matches!(
+                    wait_one(raw(&client.exchange), SIG_PEER_CLOSED, 0),
+                    Err(Error::TimedOut)
+                ))
+            .then_some(child)
+        };
+        let target = request.surface;
+        if !desk.protected
+            && let Some(reader) = live(request.reader)
+            && let Some(owner) = live(request.owner)
+            && let Ok(place) = reader.place()
+            && place.connected()
+            && owner.live_surface((target.generation, target.window))
+            && broker.may_bring(
+                &request,
+                reader.instance,
+                reader.system(),
+                owner.instance,
+                clock_get(),
+            )
+            && (desk.calm)()
+        {
+            let until = request.deadline().min(deadline_after(FRONT_NS));
+            let _ = place.bring(target.generation, target.window, until);
+        }
     }
     fn message(
         &mut self,

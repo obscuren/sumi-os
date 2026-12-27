@@ -99,6 +99,19 @@ pub struct Asker {
     pub component: bool,
     pub direct: bool,
 }
+/// One admission as the hub holds it in the turn of a BRING request.
+#[derive(Clone, Copy)]
+pub struct Admission {
+    pub owner: u64,
+    pub broker: Option<Stamp>,
+    pub binding: Binding,
+    pub scoped: bool,
+    pub component: bool,
+    pub direct: bool,
+    pub sheet: bool,
+    /// The actual grants of the bound, mapped client, absent once it starts closing.
+    pub client: Option<Grants>,
+}
 #[derive(Default)]
 pub struct Observer {
     pub grants: Grants,

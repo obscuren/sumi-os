@@ -15,6 +15,7 @@ use sumi_proto::{
         sheet::{CLOSED, CONVERSATION, RUNNER, WINDOW},
     },
 };
+mod bring;
 mod slide;
 mod started;
 mod walk;
@@ -2914,7 +2915,12 @@ fn the_sheet_that_the_bar_asks_for_does_not_wait_for_the_switcher() {
 /// sheet still overrules that choice, and a later one still counts.
 #[test]
 fn asking_for_the_open_sheet_overrules_a_late_switcher_answer() {
-    for seat_changed in [false, true] {
+    enum After {
+        Timeout,
+        Disabled,
+        Restored,
+    }
+    for after in [After::Timeout, After::Disabled, After::Restored] {
         let mut s = Stage::new();
         s.bind_switcher();
         s.super_space();
@@ -2923,18 +2929,22 @@ fn asking_for_the_open_sheet_overrules_a_late_switcher_answer() {
         s.event(KEY, 0xe3, 0, 0);
         assert!(s.w.d.controls.keys.awaits_answer());
         s.letters(&[A]);
-        if seat_changed {
-            s.seat(false);
-        } else {
-            s.wait(2000);
+        match after {
+            After::Timeout => s.wait(2000),
+            After::Disabled => s.seat(false),
+            After::Restored => {
+                // The live panel can ask only once the seat is enabled again.
+                s.seat(false);
+                s.seat(true);
+            }
         }
         assert!(!s.w.d.controls.keys.awaits_answer());
         s.w.d.request_start(&s.w.l, s.now).unwrap();
-        if seat_changed {
-            s.seat(true);
-        } else {
+        match after {
+            After::Disabled => s.seat(true),
+            After::Restored => {}
             // Losing A to the timeout still calls for a pause.
-            s.letters(&[ENTER]);
+            After::Timeout => s.letters(&[ENTER]),
         }
         assert_eq!(s.activate(SWITCHER, 1), Err(UNAVAILABLE));
         assert!(s.sheet_has_keys());

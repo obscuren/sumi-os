@@ -423,7 +423,7 @@ fn a_busy_channel_only_retries_the_receipt_and_never_replays_a_scroll() {
         sent.push(m.clone());
         false
     });
-    assert_eq!(sent[3..], [click.clone()]);
+    assert_eq!(&sent[3..], std::slice::from_ref(&click));
     let next = receipts.deadline();
     assert!(next > due && next < u64::MAX);
     receipts.retry(next, |m| {

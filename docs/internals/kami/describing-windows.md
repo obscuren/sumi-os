@@ -5,7 +5,7 @@ audience: internals
 subsystem: kami
 topic: describing-windows
 status: current
-verified_at: "0a5b93010bc2aa835dfffa3fc7f71bc6cd76221a"
+verified_at: "5832fb7e2f4d63340f3cf5bb6d46dc69b7b3b959"
 order: 20
 sources:
   - crates/sumi-style/src/lib.rs
@@ -658,8 +658,12 @@ still applies to each request, including those made after a focus change.
    then fails even after the next description.
 4. `Light` makes the frame thicker. Only an explicit request to bring
    the target into view scrolls the table and any surrounding areas.
-   It leaves focus and selection alone. An empty list, closure of the
-   window or loss of the desktop connection clears the marks. An empty
+   It leaves the focused control and the selection inside the app
+   alone. The [desktop can bring the window forward](../desktop/reading-a-window.md#pointing-after-the-read)
+   separately. A request that waits a second in the reader's queue
+   behind a search expires before it can bring a window forward.
+   An empty list, closure of the window or loss of the desktop
+   connection clears the marks. An empty
    list works even when the window cannot be laid out.
 
 Kami echoes each highlight to release the broker's next one. If the

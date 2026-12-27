@@ -57,6 +57,40 @@ pub fn parse_locked(b: &[u8]) -> Result<(Binding, bool), Status> {
     }
     Ok((binding, locked))
 }
+/// On the sheet's own connection, after the broker has forwarded a request
+/// to bring a numbered item into view. The target is a different bound
+/// window. The absolute monotonic deadline in ns also bounds the call.
+pub const BRING: u32 = 0x132e;
+pub fn bring(b: Binding, generation: u64, window: u64, until: u64) -> [u8; 76] {
+    let mut out = [0; 76];
+    out[..52].copy_from_slice(&b.encode(Header::new(BRING)));
+    out[52..60].copy_from_slice(&generation.to_le_bytes());
+    out[60..68].copy_from_slice(&window.to_le_bytes());
+    out[68..].copy_from_slice(&until.to_le_bytes());
+    out
+}
+pub fn parse_bring(b: &[u8]) -> Result<(Binding, u64, u64, u64), Status> {
+    let h = Header::decode(b)?;
+    if b.len() != 76 || h.ordinal != BRING || h.flags != 0 || h.status != 0 || h.txid == 0 {
+        return Err(BAD_MESSAGE);
+    }
+    let sheet = Binding::decode(&b[..52])?;
+    let generation = u64::from_le_bytes(b[52..60].try_into().unwrap());
+    let window = u64::from_le_bytes(b[60..68].try_into().unwrap());
+    let until = u64::from_le_bytes(b[68..].try_into().unwrap());
+    if sheet.generation == 0
+        || sheet.launch == 0
+        || sheet.pid == 0
+        || sheet.app == 0
+        || generation == 0
+        || window == 0
+        || until == 0
+        || until == u64::MAX
+    {
+        return Err(BAD_MESSAGE);
+    }
+    Ok((sheet, generation, window, until))
+}
 /// Sent after BIND, before a client can say Hello. The lease owner
 /// supplies the exact approved operations. Later packets can only narrow.
 pub const SCOPE: u32 = 0x1313;
@@ -317,6 +351,45 @@ mod tests {
         assert!(parse_locked(&b).is_err());
         assert_eq!(LOCKED, 0x132a);
         assert_eq!(Component::from_op(LOCKED), None);
+    }
+    #[test]
+    fn bring_names_the_sheet_and_one_exact_window() {
+        let sheet = Binding {
+            generation: 1,
+            launch: 2,
+            pid: 3,
+            app: 4,
+            uid: 5,
+        };
+        assert_eq!(BRING, 0x132e);
+        assert_eq!(Component::from_op(BRING), None);
+        let mut b = bring(sheet, 6, 7, 9);
+        assert_eq!(b.len(), 76);
+        assert_eq!(&b[..52], &sheet.encode(Header::new(BRING)));
+        assert_eq!(&b[52..60], &6u64.to_le_bytes());
+        assert_eq!(&b[60..68], &7u64.to_le_bytes());
+        assert_eq!(&b[68..], &9u64.to_le_bytes());
+        assert_eq!(parse_bring(&b), Err(BAD_MESSAGE));
+        crate::header::set_txid(&mut b, 8).unwrap();
+        assert_eq!(parse_bring(&b), Ok((sheet, 6, 7, 9)));
+        let mut forever = b;
+        forever[68..].fill(0xff);
+        assert_eq!(parse_bring(&forever), Err(BAD_MESSAGE));
+        for n in 0..b.len() {
+            assert_eq!(parse_bring(&b[..n]), Err(BAD_MESSAGE));
+        }
+        assert_eq!(parse_bring(&[&b[..], &[0]].concat()), Err(BAD_MESSAGE));
+        // A different ordinal, a reply status or flags.
+        for at in [4, 8, 12] {
+            let mut bad = b;
+            bad[at] ^= 1;
+            assert_eq!(parse_bring(&bad), Err(BAD_MESSAGE));
+        }
+        for at in [16, 24, 32, 40, 52, 60, 68] {
+            let mut bad = b;
+            bad[at..at + 8].fill(0);
+            assert_eq!(parse_bring(&bad), Err(BAD_MESSAGE));
+        }
     }
     #[test]
     fn optional_access_requires_a_gesture_and_one_reply_channel() {

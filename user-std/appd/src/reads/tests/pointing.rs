@@ -6,13 +6,16 @@ use sumi_exchange::{
 };
 
 fn send(reads: &mut Reads, told: Option<Told>, ok: bool) -> Vec<Told> {
+    deliver(reads, told, ok).0
+}
+fn deliver(reads: &mut Reads, told: Option<Told>, ok: bool) -> (Vec<Told>, Option<Bring>) {
     let sent = RefCell::new(Vec::new());
-    reads.send(told, |to, msg| {
+    let bring = reads.send(told, |to, msg| {
         let wire = Message::decode(&msg.encode().unwrap()).unwrap();
         sent.borrow_mut().push((to, wire));
         ok
     });
-    sent.into_inner()
+    (sent.into_inner(), bring)
 }
 fn point() -> Message {
     Point(
@@ -269,6 +272,333 @@ fn a_busy_target_has_room_for_a_clear_and_the_last_highlight_survives() {
     let lock = r.lock();
     assert!(matches!(send(&mut r,lock,true).as_slice(),[(SHOP,Point(_,40,v))] if v.is_empty()));
     assert!(receipt(&mut r, SHOP, Light(40, 0, false)).is_empty());
+}
+
+#[test]
+fn a_click_waits_behind_two_hundred_hovers_and_brings_its_window_once() {
+    let mut m = Machine::new();
+    let mut r = ready(&m);
+    placed(&mut r, &m);
+    m.front = EDIT;
+    m.asked();
+    let hover = Light(40, 2, false);
+    let click = Light(40, 2, true);
+    for i in 0..200 {
+        let t = r.message(KOKORO, kokoro(), false, &hover, &m);
+        let (sent, bring) = deliver(&mut r, t, true);
+        assert_eq!(sent.len(), usize::from(i == 0));
+        assert!(bring.is_none());
+    }
+    let deadline = m.now + ANSWER_NS;
+    for msg in [&click, &Light(40, 0, true)] {
+        let t = r.message(KOKORO, kokoro(), false, msg, &m);
+        assert_eq!(deliver(&mut r, t, true), (vec![], None));
+    }
+    for (from, msg) in [(EDIT, &hover), (SHOP, &click)] {
+        let t = r.message(from, None, false, msg, &m);
+        assert_eq!(deliver(&mut r, t, true), (vec![], None));
+    }
+    m.now += ANSWER_NS - 1;
+    let t = r.message(SHOP, None, false, &hover, &m);
+    let (sent, bring) = deliver(&mut r, t.clone(), true);
+    assert_eq!(sent, [(SHOP, click.clone())]);
+    let bring = bring.unwrap();
+    assert_eq!(bring.deadline(), deadline);
+    assert_eq!((bring.reader, bring.owner), (KOKORO, SHOP));
+    assert_eq!(
+        bring.surface,
+        Surface {
+            generation: 43,
+            ..surface(40)
+        }
+    );
+    assert_eq!(deliver(&mut r, t, true), (vec![], None));
+    let t = r.message(SHOP, None, false, &click, &m);
+    assert_eq!(
+        deliver(&mut r, t, true),
+        (vec![(SHOP, Light(40, 0, false))], None)
+    );
+    let t = r.message(SHOP, None, false, &click, &m);
+    assert_eq!(deliver(&mut r, t, true), (vec![], None));
+    assert!(!m.asked().contains(&"active"));
+}
+
+/// Print Shop and Edit have both accepted number 2. Print Shop has not
+/// yet echoed the hover that preceded the first click.
+fn waiting_in_shop(m: &Machine) -> Reads {
+    let mut r = ready(m);
+    placed(&mut r, m);
+    r.describes(EDIT);
+    let q = asks(&mut r, Read(4, 41, 0), m);
+    let (EDIT, Describe(id, 41, 0)) = q else {
+        panic!()
+    };
+    send(&mut r, Some(q), true);
+    let s = snapshot(
+        Surface {
+            generation: 40,
+            ..surface(41)
+        },
+        1,
+        1,
+    );
+    let bytes = s.parts_with_pointing().unwrap().0.remove(0);
+    let t = r.message(EDIT, None, false, &Described(id, bytes), m);
+    send(&mut r, t, true);
+    let Point(_, _, marks) = point() else {
+        panic!()
+    };
+    let q = asks(&mut r, Point(8, 41, marks), m);
+    let (EDIT, Point(id, 41, _)) = q else {
+        panic!()
+    };
+    send(&mut r, Some(q), true);
+    let t = r.message(EDIT, None, false, &Pointed(id, vec![2]), m);
+    assert_eq!(send(&mut r, t, true), [(KOKORO, Pointed(8, vec![2]))]);
+    let t = asks(&mut r, Light(40, 2, false), m);
+    send(&mut r, Some(t), true);
+    for msg in [Light(40, 2, true), Light(40, 0, false)] {
+        let t = r.message(KOKORO, kokoro(), false, &msg, m);
+        assert_eq!(deliver(&mut r, t, true), (vec![], None));
+    }
+    r
+}
+
+#[test]
+fn a_new_click_in_another_window_wins_in_either_receipt_order() {
+    let m = Machine::new();
+    for (busy, shop_first) in [(false, false), (true, false), (true, true)] {
+        let mut r = waiting_in_shop(&m);
+        let hover = Light(41, 2, false);
+        let click = Light(41, 2, true);
+        if busy {
+            let t = asks(&mut r, hover.clone(), &m);
+            send(&mut r, Some(t), true);
+        }
+        let shop_receipt = |r: &mut Reads| {
+            let t = r.message(SHOP, None, false, &Light(40, 2, false), &m);
+            // Only the pending hover clear survives.
+            assert_eq!(
+                deliver(r, t, true),
+                (vec![(SHOP, Light(40, 0, false))], None)
+            );
+        };
+        let mut t = r.message(KOKORO, kokoro(), false, &click, &m);
+        if busy {
+            assert_eq!(deliver(&mut r, t, true), (vec![], None));
+            if shop_first {
+                shop_receipt(&mut r);
+            }
+            t = r.message(EDIT, None, false, &hover, &m);
+        }
+        let (sent, bring) = deliver(&mut r, t, true);
+        assert_eq!(sent, [(EDIT, click)]);
+        let b = bring.unwrap();
+        assert_eq!((b.owner, b.surface.window), (EDIT, 41));
+        if !shop_first {
+            shop_receipt(&mut r);
+        }
+    }
+}
+
+#[test]
+fn a_hover_clear_or_refused_click_elsewhere_keeps_the_waiting_click() {
+    let m = Machine::new();
+    let mut r = waiting_in_shop(&m);
+    for msg in [Light(41, 2, false), Light(41, 0, true), Light(41, 3, true)] {
+        let t = r.message(KOKORO, kokoro(), false, &msg, &m);
+        assert!(deliver(&mut r, t, true).1.is_none());
+    }
+    let t = r.message(SHOP, None, false, &Light(40, 2, false), &m);
+    let (sent, bring) = deliver(&mut r, t, true);
+    assert_eq!(sent, [(SHOP, Light(40, 2, true))]);
+    assert_eq!(bring.unwrap().owner, SHOP);
+}
+
+#[test]
+fn only_a_delivered_click_on_an_accepted_number_can_bring_a_window() {
+    let m = Machine::new();
+    let mut r = ready(&m);
+    placed(&mut r, &m);
+    let click = Light(40, 2, true);
+    for (app, protected, msg) in [
+        (None, false, &click),
+        (kokoro(), true, &click),
+        (kokoro(), false, &Light(40, 3, true)),
+        (kokoro(), false, &Light(43, 2, true)),
+    ] {
+        let t = r.message(KOKORO, app, protected, msg, &m);
+        assert_eq!(deliver(&mut r, t, true), (vec![], None));
+    }
+    let t = asks(&mut r, click.clone(), &m);
+    assert_eq!(
+        deliver(&mut r, Some(t), false),
+        (vec![(SHOP, click.clone())], None)
+    );
+    let t = r.message(SHOP, None, false, &click, &m);
+    assert_eq!(deliver(&mut r, t, true), (vec![], None));
+    let t = asks(&mut r, click.clone(), &m);
+    let (sent, bring) = deliver(&mut r, Some(t), true);
+    assert_eq!(sent, [(SHOP, click.clone())]);
+    assert!(bring.is_some());
+    let t = r.message(SHOP, None, false, &click, &m);
+    assert_eq!(deliver(&mut r, t, true), (vec![], None));
+}
+
+#[test]
+fn a_waiting_click_cannot_survive_revocation_or_a_new_list() {
+    for change in [
+        "lock",
+        "pending lock",
+        "reader",
+        "owner",
+        "generation",
+        "list",
+    ] {
+        let mut m = Machine::new();
+        let mut r = ready(&m);
+        placed(&mut r, &m);
+        let hover = Light(40, 2, false);
+        let t = asks(&mut r, hover.clone(), &m);
+        send(&mut r, Some(t), true);
+        let t = r.message(KOKORO, kokoro(), false, &Light(40, 2, true), &m);
+        assert_eq!(deliver(&mut r, t, true), (vec![], None));
+        match change {
+            "lock" => {
+                let t = r.lock();
+                send(&mut r, t, true);
+            }
+            "pending lock" => m.locked = true,
+            "reader" => {
+                let t = r.left(KOKORO, ReadError::Gone);
+                send(&mut r, t, true);
+            }
+            "owner" => m.apps[1].0 = peer(8),
+            "generation" => m.apps[1].2[0].0 += 1,
+            "list" => placed(&mut r, &m),
+            _ => unreachable!(),
+        }
+        let t = r.message(SHOP, None, false, &hover, &m);
+        assert_eq!(deliver(&mut r, t, true), (vec![], None), "{change}");
+    }
+}
+
+#[test]
+fn a_late_receipt_drops_a_queued_click_but_still_releases_the_next_hover() {
+    let mut m = Machine::new();
+    let mut r = ready(&m);
+    placed(&mut r, &m);
+    let hover = Light(40, 2, false);
+    let t = asks(&mut r, hover.clone(), &m);
+    assert_eq!(send(&mut r, Some(t), true), [(SHOP, hover.clone())]);
+    for msg in [Light(40, 2, true), Light(40, 0, false)] {
+        let t = r.message(KOKORO, kokoro(), false, &msg, &m);
+        assert!(send(&mut r, t, true).is_empty());
+    }
+    m.now += ANSWER_NS;
+    let t = r.message(SHOP, None, false, &hover, &m);
+    assert_eq!(send(&mut r, t, true), [(SHOP, Light(40, 0, false))]);
+}
+
+#[test]
+fn only_the_live_sheet_in_this_session_can_follow_a_delivered_click() {
+    use crate::{Intent, Outcome, Owner, Profile, Session};
+    use sumi_proto::app::termination::Reason;
+
+    let m = Machine::new();
+    let mut r = ready(&m);
+    placed(&mut r, &m);
+    let t = asks(&mut r, Light(40, 2, true), &m);
+    let request = deliver(&mut r, Some(t), true).1.unwrap();
+    let mut broker = Session::new(KOKORO.session, KOKORO.uid).unwrap();
+    let mut launch = |p: Peer| {
+        let profile = Profile {
+            installation: [p.app as u8; 32],
+            multiple: false,
+            document: false,
+            background: false,
+        };
+        let i = broker
+            .submit(profile, None, Intent::Launch, 1, 100, ())
+            .unwrap()
+            .instance;
+        broker
+            .bind(
+                i,
+                Owner {
+                    pid: p.pid,
+                    app: p.app,
+                    uid: p.uid,
+                },
+            )
+            .unwrap();
+        i
+    };
+    let reader = launch(KOKORO);
+    let owner = launch(SHOP);
+    let wrong = launch(EDIT);
+    let allowed = |b: &Session<()>| b.may_bring(&request, reader, kokoro(), owner, m.now);
+    for holder in [None, Some(wrong)] {
+        broker.sheet = holder;
+        assert!(!allowed(&broker));
+    }
+    broker.sheet = Some(reader);
+    assert!(allowed(&broker));
+    for app in [None, Some(crate::system::terminal())] {
+        assert!(!broker.may_bring(&request, reader, app, owner, m.now));
+    }
+    assert!(!broker.may_bring(&request, reader, kokoro(), wrong, m.now));
+    assert!(!broker.may_bring(&request, reader, kokoro(), owner, m.now + ANSWER_NS));
+    let _ = broker.lock(true);
+    assert!(!allowed(&broker));
+    let _ = broker.lock(false);
+    let attempt = broker.prepare(Reason::Logout).unwrap();
+    assert!(!allowed(&broker));
+    broker
+        .finish(attempt, crate::termination::Decision::Abort)
+        .unwrap();
+    broker.reject(reader, Outcome::Lost);
+    assert!(!allowed(&broker));
+}
+
+#[test]
+fn the_driver_uses_the_live_readers_lease_and_the_exact_delivered_target() {
+    let text = clients();
+    let bring = function(&text, "fnbring(", "fnmessage(");
+    in_order(
+        bring,
+        &[
+            "let(i,client)=self.clients.iter().find(|(_,c)|c.peer==who)?;",
+            "letchild=children.get(i)?;",
+            "child.instance==*i&&peer(child)==who&&child.running_now()",
+            "matches!(wait_one(raw(&client.exchange),SIG_PEER_CLOSED,0),Err(Error::TimedOut))",
+            "lettarget=request.surface;",
+            "if!desk.protected&&letSome(reader)=live(request.reader)&&letSome(owner)=live(request.owner)",
+            "&&letOk(place)=reader.place()&&place.connected()",
+            "&&owner.live_surface((target.generation,target.window))",
+            "&&broker.may_bring(&request,reader.instance,reader.system(),owner.instance,clock_get())",
+            "&&(desk.calm)(){letuntil=request.deadline().min(deadline_after(FRONT_NS));",
+            "let_=place.bring(target.generation,target.window,until);}",
+        ],
+    );
+    let guest = code(include_str!("../../guest.rs"));
+    let live = function(&guest, "fnlive_surface(", "pubfnwindows(");
+    in_order(
+        live,
+        &[
+            "lease.identity()==pair&&lease.connected()",
+            "self._lease.as_ref().is_some_and(live)",
+            "self.roots.iter().any(|(lease,reply)|",
+            "live(lease)&&reply.as_ref().is_none_or(",
+            "matches!(wait_one(raw(h),SIG_PEER_CLOSED,0),Err(Error::TimedOut))",
+        ],
+    );
+    let admission = code(include_str!("../../admission.rs"));
+    assert!(
+        admission
+            .contains("self.update(&mutbring(self.binding,generation,window,until),BRING,until)")
+    );
+    assert!(admission.contains("fnconnected(&self)->bool{matches!(wait_one(raw(&self.connection),SIG_PEER_CLOSED,0),Err(Error::TimedOut))}"));
 }
 
 #[test]

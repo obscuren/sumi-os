@@ -889,6 +889,13 @@ ordinary window of it. When you close that, Kokoro goes back to the top and runs
 it from the login on, and asks for your password first. [The user
 page](users/assistant/asking-a-model.md#the-window-of-kokoro) says how to use it.
 
+The sheet's place also lets the broker bring forward a window that
+Kokoro has read. This is the desktop part of
+[following a numbered reference](internals/desktop/reading-a-window.md#pointing-after-the-read).
+Highlighting a number leaves the current window in front. Following it
+can switch desktops and scroll to the item without selecting or editing it.
+Connecting these requests to numbers in Kokoro's answers is still pending.
+
 Open **Skills** under the assistant's name to see the recipes that
 came with Sumi and [review a personal recipe](users/assistant/asking-a-model.md#use-a-personal-skill).
 The desktop reads the file on the user's behalf. Kokoro cannot browse

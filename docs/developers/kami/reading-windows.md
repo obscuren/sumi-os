@@ -5,7 +5,7 @@ audience: developers
 subsystem: kami
 topic: reading-windows
 status: current
-verified_at: "0a5b93010bc2aa835dfffa3fc7f71bc6cd76221a"
+verified_at: "5832fb7e2f4d63340f3cf5bb6d46dc69b7b3b959"
 order: 22
 sources:
   - user-std/appd/src/recipes/bundle.rs
@@ -55,6 +55,11 @@ whole description of a window that supports it. A search or the list
 of windows alone gives no such access. If either the app or the broker
 lacks support, Kami returns `NotDescribed` for a valid `point` and
 ignores `light`. Keep the answer usable without the numbers.
+Hover and keyboard focus use `bring = false`. Reserve `bring = true`
+for a deliberate choice of an accepted number. It can switch desktops,
+bring the window forward and scroll to the item. The app receives no
+command and keeps its selection.
+
 **Do not send either message directly.** An older broker may end the
 sending app and lose unsaved work. See the
 [framework limits](../../reference/kami/description-limits.md#numbered-marks).

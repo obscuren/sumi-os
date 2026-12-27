@@ -5,7 +5,7 @@ audience: reference
 subsystem: kami
 topic: description-limits
 status: current
-verified_at: "0a5b93010bc2aa835dfffa3fc7f71bc6cd76221a"
+verified_at: "5832fb7e2f4d63340f3cf5bb6d46dc69b7b3b959"
 order: 10
 sources:
   - crates/sumi-style/src/lib.rs
@@ -41,6 +41,11 @@ sources:
   - user-std/appd/src/reads.rs
   - user-std/appd/src/reads/pointing.rs
   - user-std/appd/src/reads/tests/pointing.rs
+  - user-std/appd/src/admission.rs
+  - user-std/windowd/src/program/hub/scope.rs
+  - user-std/windowd/src/start.rs
+  - user-std/windowd/src/spaces/manage.rs
+  - crates/sumi-proto/src/window/admission.rs
   - user-std/sumi-exchange/src/semantics/tests.rs
   - user-std/appd/src/driver/desktop.rs
   - user-std/appd/src/driver.rs
@@ -290,7 +295,7 @@ the messages directly. An older broker can end an app that does so.
 | --- | --- | --- |
 | 53 `Point` | `serial: u64`, `window: u64`, list of `Mark` | Replace all marks of this window. An empty list clears it |
 | 54 `Pointed` | `serial: u64`, list of `u16` | The accepted numbers. Missing numbers have no reason code |
-| 55 `Light` | `window: u64`, `number: u16`, `bring: bool` | Highlight that mark, or clear the highlight with 0. Only `true` requests scrolling. No reply to the reader |
+| 55 `Light` | `window: u64`, `number: u16`, `bring: bool` | Highlight that mark, or clear the highlight with 0. For a nonzero accepted number, `true` requests scrolling and window activation. No reply to the reader |
 
 Both lists have a one-byte count and at most 64 entries. Serial and
 window numbers must be nonzero. A `Mark` has a nonzero `number: u16`
@@ -305,7 +310,19 @@ expires after one second with `NoAnswer`. The reader can highlight a
 number only after the owner has accepted it. The target echoes `Light`
 to the broker to release the next queued highlight for that window.
 This receipt is internal. It gives the reader no information about
-the target. A request to scroll does not yet activate a window.
+the target. A newer accepted request to bring a window forward cancels
+that reader's older queued request, even for a different window.
+
+Only the broker for the live sheet can request activation after it
+forwards `Light` successfully. The request expires one second after
+the broker receives it, including time spent waiting for a receipt.
+The broker and the desktop use the same deadline for activation,
+shortened if necessary to the 500 ms call limit. The desktop checks
+the target window and generation. It can restore a minimized window
+and switch desktops.
+Kami checks the item separately before scrolling. Either operation can
+fail independently. Neither changes the selection or runs a command.
+Zero always clears the highlight without requesting activation.
 
 For a row, name its list or table and use the app's key. For a control,
 omit the key. Private elements and their descendants, passwords, containers,
@@ -335,6 +352,9 @@ the one in progress, share the reader queue. A ninth gives `Busy`.
 `Reader::light` ignores window zero and keeps up to eight pending
 highlights separately. For each window it retains the latest highlight
 and the latest scroll request, dropping the oldest highlight on overflow.
+A nonzero request with `bring` has a separate local limit of one second
+from the reader's first turn after the call, including any wait behind
+a search. On expiry the reader drops it without sending it.
 
 A temporary read failure (`Busy`, `NotNow` or `NoAnswer`) leaves a
 previous offer for that window and generation in place. The reader

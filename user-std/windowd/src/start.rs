@@ -615,6 +615,105 @@ impl Desk {
             self.hold_on_seat();
         }
     }
+    /// The broker followed a numbered reference. Check both of its leases in
+    /// this turn, before asking for the same activation as the sheet itself.
+    pub fn bring_by(
+        &mut self,
+        l: &AttachedDesktop,
+        (conn, from): (u64, &Stamp),
+        handles: usize,
+        msg: &[u8],
+        find: impl Fn(u64) -> Option<observe::Admission>,
+        clock: impl FnOnce() -> u64,
+    ) -> Result<(), Status> {
+        use desktop::{ACTIVATE, Manage};
+        if handles != 0 {
+            return Err(BAD_MESSAGE);
+        }
+        let (binding, generation, window, until) = admission::parse_bring(msg)?;
+        let live = |id, sheet| {
+            let lease = find(id).ok_or(NOT_FOUND)?;
+            let b = lease.binding;
+            if lease.broker.as_ref() != Some(from)
+                || lease.sheet != sheet
+                || !lease.scoped
+                || lease.component
+                || lease.direct
+                || b.pid == 0
+                || b.app == 0
+            {
+                return Err(ACCESS_DENIED);
+            }
+            let grants = lease.client.ok_or(NOT_FOUND)?;
+            if grants.sheet != sheet {
+                return Err(ACCESS_DENIED);
+            }
+            let owner = self.owners.get(&id).ok_or(NOT_FOUND)?;
+            if b.generation != generation
+                || b.launch != id
+                || (owner.pid, owner.app, owner.uid) != (b.pid, b.app, b.uid)
+            {
+                return Err(NOT_FOUND);
+            }
+            Ok((lease, grants))
+        };
+        let (sheet, grants) = live(binding.launch, true)?;
+        if sheet.owner != conn {
+            return Err(ACCESS_DENIED);
+        }
+        if sheet.binding != binding {
+            return Err(NOT_FOUND);
+        }
+        if !self.controls.leased
+            || self.controls.locked
+            || self.unseen()
+            || self.sheet_at(binding.launch).is_none()
+            || self.sheet_closed(binding.launch)
+            || self.controls.keys.awaits_answer()
+            || self.controls.keys.awaits_bar()
+            || self
+                .controls
+                .hold
+                .as_ref()
+                .is_some_and(|h| h.waits || h.sheet != Some(binding.launch))
+        {
+            return Err(UNAVAILABLE);
+        }
+        let (target, _) = live(window, false)?;
+        if target.owner == conn
+            || target.binding.uid != binding.uid
+            || target.binding.pid == binding.pid
+            || target.binding.app == binding.app
+        {
+            return Err(ACCESS_DENIED);
+        }
+        let q = Manage {
+            generation,
+            operation: ACTIVATE,
+            target: window,
+            value: 0,
+            x: 0,
+            y: 0,
+            w: 0,
+            h: 0,
+        };
+        // A timeout ends the caller's wait. It cannot retract a packet
+        // that is already in this channel.
+        if clock() >= until {
+            return Err(UNAVAILABLE);
+        }
+        // Yield the sheet's hold, but never treat a broker message as a
+        // new press. The person may already be typing another line. Let
+        // Keys::look observe a programmatic focus change and apply D7e.
+        let had = (self.keys(), self.held);
+        self.manage_now(l, grants, binding.generation, &q)?;
+        if self.keys() == had.0 {
+            self.held = had.1;
+        } else {
+            self.drop_hold();
+        }
+        Ok(())
+    }
     /// A seat that is disabled may be locked. What was typed before is over, and
     /// if nobody can say more, so is the press.
     pub(super) fn hold_on_seat(&mut self) {

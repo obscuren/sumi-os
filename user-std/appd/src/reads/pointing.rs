@@ -2,7 +2,58 @@
 //! A new one must also remember *who received it*. No title, text, key or
 //! table contents are kept here. See D7y.
 use super::*;
+use crate::{Instance, Owner, Session};
 use sumi_exchange::wire::Message::*;
+
+/// One successful delivery, for immediate use on the reader's sheet lease.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Bring {
+    pub reader: Peer,
+    pub owner: Peer,
+    pub surface: Surface,
+    until: u64,
+}
+impl Bring {
+    /// Waiting for an earlier receipt does not extend the click's lifetime.
+    pub fn deadline(&self) -> u64 {
+        self.until
+    }
+}
+
+impl<T> Session<T> {
+    /// Even a queued click belongs to the reader, whichever client sent
+    /// the last receipt. Check both jobs against this session again.
+    pub fn may_bring(
+        &self,
+        request: &Bring,
+        reader: Instance,
+        app: Option<&SystemApp>,
+        owner: Instance,
+        now: u64,
+    ) -> bool {
+        let live = |instance: Instance, peer: Peer| {
+            let who = Owner {
+                pid: peer.pid,
+                app: peer.app,
+                uid: peer.uid,
+            };
+            instance.session == self.generation
+                && peer.session == self.generation
+                && self
+                    .live
+                    .get(&instance)
+                    .is_some_and(|job| job.owner == Some(who))
+        };
+        now < request.until
+            && self.check_launch().is_ok()
+            && self.sheet == Some(reader)
+            && app.is_some_and(|a| a.rights.sheet && a.rights.points)
+            && request.surface.session == self.generation
+            && reader != owner
+            && live(reader, request.reader)
+            && live(owner, request.owner)
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Target {
@@ -33,20 +84,30 @@ impl Target {
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Highlight(u16, bool);
 
+#[derive(PartialEq, Eq)]
+enum Flight {
+    Prepared(Highlight, u64),
+    Sent(Highlight),
+}
+
 #[derive(Default)]
 struct Marks {
     accepted: Vec<u16>,
-    sent: Option<Highlight>,
-    scroll: Option<Highlight>,
-    hover: Option<Highlight>,
+    flight: Option<Flight>,
+    /// A slow target cannot hold a click indefinitely and then take focus.
+    scroll: Option<(u16, u64)>,
+    hover: Option<u16>,
 }
 impl Marks {
-    fn next(&mut self, target: Target) -> Option<Told> {
-        if self.sent.is_some() {
+    fn next(&mut self, target: Target, now: u64) -> Option<Told> {
+        if self.flight.is_some() {
             return None;
         }
-        let light = self.scroll.take().or_else(|| self.hover.take())?;
-        self.sent = Some(light);
+        let (light, until) = match self.scroll.take() {
+            Some((number, until)) if now < until => (Highlight(number, true), until),
+            _ => (Highlight(self.hover.take()?, false), 0),
+        };
+        self.flight = Some(Flight::Prepared(light, until));
         Some((target.owner, Light(target.surface.window, light.0, light.1)))
     }
 }
@@ -173,16 +234,16 @@ impl Reads {
             .iter_mut()
             .find(|s| s.target.owner == from && s.target.surface.window == window)?;
         let marks = share.marks.as_mut()?;
-        if marks.sent != Some(light) {
+        if marks.flight != Some(Flight::Sent(light)) {
             return None;
         }
-        marks.sent = None;
+        marks.flight = None;
         if protected || !share.target.live(&out.apps()) || !out.calm() {
             marks.hover = None;
             marks.scroll = None;
             return None;
         }
-        marks.next(share.target)
+        marks.next(share.target, out.now())
     }
 
     /// Check the current owner without asking for a window list or a fresh read.
@@ -287,13 +348,25 @@ impl Reads {
                 if marks.accepted.is_empty() || (*number != 0 && !marks.accepted.contains(number)) {
                     return None;
                 }
-                if *bring && *number != 0 {
-                    marks.scroll = Some(Highlight(*number, true));
-                    marks.hover = None;
-                } else {
-                    marks.hover = Some(Highlight(*number, false));
+                let now = out.now();
+                if !*bring || *number == 0 {
+                    marks.hover = Some(*number);
+                    return marks.next(t, now);
                 }
-                marks.next(t)
+                marks.scroll = Some((*number, now.saturating_add(ANSWER_NS)));
+                marks.hover = None;
+                let next = marks.next(t, now);
+                // Focus follows this reader's latest accepted click, even
+                // when the two windows send their receipts out of order.
+                for share in &mut self.points.shares {
+                    if share.target.reader == from
+                        && share.target != t
+                        && let Some(other) = &mut share.marks
+                    {
+                        other.scroll = None;
+                    }
+                }
+                next
             }
             _ => None,
         }
@@ -345,7 +418,7 @@ impl Reads {
         to: Peer,
         m: Message,
         send: &impl Fn(Peer, Message) -> bool,
-    ) {
+    ) -> Option<Bring> {
         match m {
             Point(id, ..) if self.points.awaiting(to, id) => {
                 if send(to, m) {
@@ -372,20 +445,34 @@ impl Reads {
                     self.clear(t);
                 }
             }
-            Light(window, ..) => {
-                if !send(to, m)
-                    && let Some(s) = self
-                        .points
-                        .shares
-                        .iter_mut()
-                        .find(|s| s.target.owner == to && s.target.surface.window == window)
-                    && let Some(marks) = s.marks.as_mut()
-                {
-                    marks.sent = None;
+            Light(window, number, bring) => {
+                let share = self
+                    .points
+                    .shares
+                    .iter_mut()
+                    .find(|s| s.target.owner == to && s.target.surface.window == window)?;
+                let marks = share.marks.as_mut()?;
+                let Some(Flight::Prepared(light, until)) = marks.flight else {
+                    return None;
+                };
+                if light != Highlight(number, bring) {
+                    return None;
                 }
+                marks.flight = None;
+                if !send(to, m) {
+                    return None;
+                }
+                marks.flight = Some(Flight::Sent(light));
+                return (bring && number != 0).then_some(Bring {
+                    reader: share.target.reader,
+                    owner: to,
+                    surface: share.target.surface,
+                    until,
+                });
             }
             _ => {}
         }
+        None
     }
 
     fn clear(&mut self, target: Target) {

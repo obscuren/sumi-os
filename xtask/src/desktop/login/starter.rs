@@ -191,6 +191,10 @@ fn without_kokoro(capture: &Path) -> Vec<qemu::Step<'_>> {
         launcher_pixel(capture, false, LISTED),
         Pause(REST),
         Type("suz"),
+        // Monitor commands alone do not drain serial output. Watch for
+        // an early launch through the repaint for the fresh name.
+        Within(20),
+        told("size=500x320 serial=1"),
         Pause(900),
         qemu::Step::Allow {
             tag: "windowd",
@@ -366,9 +370,10 @@ mod tests {
         assert!(steps.contains(&qemu::Step::Batch(&["meta_l-spc", "s", "u", "z", "ret"])));
         let program = [LAUNCHER_FRAME, TERMINAL, GONE];
         let dropped = "10.0  windowd  keys dropped";
+        let repaint = "10.8  windowd  client frame 10 pid 20 size=500x320 serial=1";
         let lines = [
             &program[..],
-            &[dropped, TERMINAL, GONE],
+            &[dropped, repaint, TERMINAL, GONE],
             &program,
             &[LAUNCHER_FRAME],
         ]
@@ -377,6 +382,13 @@ mod tests {
         partial.insert(program.len(), TERMINAL);
         partial.push(LAST);
         let error = qemu::replay(&steps, &[], &partial).unwrap_err();
+        assert!(error.contains("client frame 1 pid"), "{error}");
+        // A first frame logged after the drop can still be a launch
+        // from the incomplete line, before the next Return.
+        let mut delayed = lines.clone();
+        delayed.insert(program.len() + 1, TERMINAL);
+        delayed.push(LAST);
+        let error = qemu::replay(&steps, &[], &delayed).unwrap_err();
         assert!(error.contains("client frame 1 pid"), "{error}");
         needs(steps, &lines);
     }

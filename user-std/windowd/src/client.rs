@@ -568,6 +568,19 @@ impl Client {
     pub fn mapped(&self) -> bool {
         self.live.as_ref().is_some_and(|s| s.mapped)
     }
+    /// A client can be closing while its last reply waits to go out, or the
+    /// port can still owe us the end of its session or surface channel.
+    pub fn live_grants(&self, binding: Binding) -> Option<crate::observe::Grants> {
+        let s = self.live.as_ref()?;
+        let connected = |h| matches!(sumi_rt::wait_one(h, SIG_PEER_CLOSED, 0), Err(Error::TimedOut));
+        (self.binding == binding
+            && self.id == binding.launch
+            && s.mapped
+            && !s.closing
+            && connected(self.basic.as_ref()?.0)
+            && connected(s.end.0))
+            .then_some(self.observer.grants)
+    }
     /// In words for the log, after `e` ended this client.
     pub fn leaving(&self, e: Error) -> &'static str {
         let closing = self.live.as_ref().is_some_and(|s| s.closing);

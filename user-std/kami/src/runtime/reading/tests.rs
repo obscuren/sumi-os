@@ -1134,6 +1134,26 @@ fn a_light_comes_after_its_marks_and_needs_no_answer() {
     );
 }
 #[test]
+fn a_click_waiting_behind_a_search_expires_even_if_the_search_can_still_answer() {
+    for delay in [S - 1, S, S + 1] {
+        let mut desk = Desk::default();
+        desk.support(4);
+        desk.find(9, question());
+        desk.light(4, 2, true);
+        desk.light(4, 0, false);
+        assert_eq!(desk.asked(), [Message::Seek(2, 9, 0, question())]);
+        desk.now += delay;
+        desk.end_first();
+        let mut expected = Vec::new();
+        if delay < S {
+            expected.push(Message::Light(4, 2, true));
+        }
+        expected.push(Message::Light(4, 0, false));
+        assert_eq!(desk.asked(), expected, "delay {delay}");
+        assert_eq!(desk.told(), ["find Err(Gone)"]);
+    }
+}
+#[test]
 fn a_light_that_cannot_go_out_is_forgotten() {
     let mut desk = Desk::default();
     desk.support(4);

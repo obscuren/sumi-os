@@ -24,6 +24,9 @@ const WAIT_NS: u64 = 3_000_000_000;
 /// The same for a search. The app has 3 seconds to find it, and the desktop one more to fetch it.
 #[cfg(any(test, target_os = "sumi"))]
 const FIND_NS: u64 = 5_000_000_000;
+/// A choice that waits behind a slow read should not move focus seconds later.
+#[cfg(any(test, target_os = "sumi"))]
+const BRING_NS: u64 = 1_000_000_000;
 /// How often a request that is over its time still waits for what lies in the channel, once in each
 /// round of the loop. A channel holds 64 messages. The loop takes one a round, and those of the
 /// window go first.
@@ -288,7 +291,9 @@ impl Reader {
     /// this window and generation nothing goes out.
     /// A direct send can cause the broker to end the app, as for [`point`](Self::point).
     ///
-    /// Highlight one mark, or clear the highlight with 0. With `bring`, scroll to the mark.
+    /// Highlight one mark, or clear the highlight with 0. With `bring`, a nonzero
+    /// mark requests scrolling and activation of its window, which can switch desktops.
+    /// The reader drops such a request if it waits a second in the local queue.
     /// This follows the preceding [`point`](Self::point) and expects no reply. For each window
     /// the queue keeps the last highlight and the last request to scroll. It drops the oldest
     /// of these messages if more than eight would wait.
@@ -559,9 +564,21 @@ impl Line {
                     .push_back(request.wish.refused(ReadError::NoAnswer));
             }
         }
-        // What comes after a search has its whole time once that is over.
+        // Reads after a search have their whole time once that is over.
+        // A click starts its own clock even while the search is busy.
         let mut from = now;
         for request in &mut self.requests {
+            if matches!(
+                request.wish,
+                Wish::Light {
+                    bring: true,
+                    number: 1..,
+                    ..
+                }
+            ) {
+                request.until.get_or_insert(now.saturating_add(BRING_NS));
+                continue;
+            }
             let search = matches!(request.wish, Wish::Rows { .. });
             let wait = if search { FIND_NS } else { WAIT_NS };
             let until = *request.until.get_or_insert(from.saturating_add(wait));

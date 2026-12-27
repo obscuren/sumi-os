@@ -5,7 +5,7 @@ audience: internals
 subsystem: desktop
 topic: reading-a-window
 status: current
-verified_at: "0a5b93010bc2aa835dfffa3fc7f71bc6cd76221a"
+verified_at: "5832fb7e2f4d63340f3cf5bb6d46dc69b7b3b959"
 order: 10
 sources:
   - user-std/appd/src/recipes/bundle.rs
@@ -32,6 +32,13 @@ sources:
   - user-std/kami/src/runtime/describing.rs
   - user-std/kami/src/runtime/reading.rs
   - user-std/windowd/src/observe.rs
+  - user-std/windowd/src/program/hub/scope.rs
+  - user-std/windowd/src/client.rs
+  - user-std/windowd/src/start.rs
+  - user-std/windowd/src/spaces/manage.rs
+  - user-std/windowd/src/tests/room/start/bring.rs
+  - user-std/windowd/src/kept.rs
+  - crates/sumi-proto/src/window/admission.rs
   - user-std/kokoro/src/state.rs
   - user-std/kokoro/src/steps.rs
   - crates/sumi-proto/src/window/listing.rs
@@ -62,8 +69,9 @@ itself](../kami/describing-windows.md) shows what a description is and how an ap
 - say what a search in a table has in common with a read, and what is its own;
 - find the code and the tests that hold this.
 
-**What runs today.** Kokoro is in the image of the desktop since 25 December 2026. All of this has run in
-tests on the host. In a guest (`kokoro-check`, on x86 and aarch64) Kokoro has asked for the list and read
+**What runs today.** Kokoro has been in the desktop image since 25 December 2026.
+Host tests exercise the broker's rules. The admission channel itself requires Sumi.
+In a guest (`kokoro-check`, on x86 and aarch64) Kokoro has asked for the list and read
 the terminal's window, again after it came back to the front. In step 7 of `kokoro-check` (x86 and aarch64, 26 December 2026) it also
 asked Print Shop, a Kami app, for what is selected. The check does not look at that answer.
 `appd` can also pass on [a search in a table](#a-search-in-a-table). Every Kami app answers
@@ -285,9 +293,38 @@ Following a reference needs only the identity already obtained.
    looks up the row. The broker accepts **2** or an empty list from
    this owner. An invented number, duplicate or late reply cannot add
    a target. Highlighting **2** leaves the order and selection alone.
-4. A lock or the end of the reader clears the permission. The broker
+4. To follow **2**, the reader sends `Light(40, 2, true)`. Only if
+   the broker forwards that request successfully can it ask `windowd`
+   to bring window 40 forward. The broker uses the sheet's private
+   connection, even when Kokoro is in window form. The private
+   `BRING` message carries the 52-byte sheet binding including its
+   header, then the target generation, window number and absolute
+   deadline in monotonic nanoseconds as three little-endian 64-bit
+   integers. It carries no handles.
+   The order key and the number **2** stay out of this request.
+5. A lock or the end of the reader clears the permission. The broker
    asks the surviving target to remove the marks even if its answer
    never arrived. After a lock Kokoro needs another read.
+
+**Which window gets the keys.** Under D7i and D7y, `windowd` checks
+the broker's stamp on the sheet connection and matches both live
+windows in that session. A closed sheet, a disabled seat or a
+lock stops the request. The desktop also refuses while keys wait
+for the switcher or bar. It uses the sheet's existing rights
+in `Desk::manage_now` for `ACTIVATE`. It can restore a minimized window
+or switch to its desktop.
+
+The sheet yields focus when Print Shop comes forward. A delayed request
+can arrive after the person has started typing in Kokoro. The desktop
+therefore applies the usual rule for a program that brings a window
+forward (D7e). Print Shop receives no keys until it appears in front
+and typing has paused for half a second. If it already had the keys,
+it keeps them, including any held down.
+
+Inside Print Shop, Kami checks the row again before scrolling. The
+desktop cannot tell whether the row still exists. Its decision is
+about the window alone. Neither operation presses the row or supplies
+proof for a command.
 
 **How much can wait.** The broker waits at most one second for a
 pointing answer and allows one such question at a time. These questions
@@ -296,8 +333,16 @@ searches. A late reply can settle a debt without changing an answer.
 Clearing a list needs no reply. A slow app gets at most one highlight
 at a time per marked window. It echoes the message to the broker after
 processing it, even if the row has gone. This only frees space for the
-next highlight. A pending click can still scroll to the row after the
-pointer has moved away.
+next highlight. A pending click survives moving the pointer away.
+If the reader chooses a mark in Edit while the click on **2** waits,
+the broker drops the pending click on **2**. A delayed receipt from
+Print Shop then leaves Edit in front.
+
+The broker allows one second from the time it receives the click.
+Waiting for a receipt uses up part of that second. The call to
+`windowd` has the remaining time or 500 ms, whichever is shorter.
+Timing out cannot withdraw an already queued message. That is why
+`Desk::bring_by` checks the same deadline just before activation.
 
 If the target cannot take a clear, the broker retries after 100 ms.
 Only one clear waits for each surviving window. It holds no reader

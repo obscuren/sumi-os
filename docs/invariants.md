@@ -2391,9 +2391,12 @@ sheet's place is checked by `take_sheet_carries_no_identity` (`sumi-proto`)
 and `only_its_place_gives_the_sheet`, `there_is_one_sheet` and
 `the_sheet_has_its_own_place` (`windowd`). The broker's messages for it are
 built only for Sumi. Boots on x86 and ARM have run `TAKE_SHEET` and `BIND`
-from the test controller. `appd` takes the place for Kokoro (D7j), and in its table only that
-app has the right (`only_kokoro_gets_the_sheet`). This, and `SCOPE` for the sheet, have
-run in no boot yet.
+from the test controller. The login boots in `starter-check` also opened
+Kokoro with Super+Space on both architectures (D7j). Only Kokoro has
+that place in the broker's table (`only_kokoro_gets_the_sheet`).
+For a successful start, `ChildJob` in `appd/src/guest.rs` requires
+`Lease::sheet`, `bind` and `scope` to succeed. The boots demonstrate
+acquisition. They do not inspect the `SCOPE` message or test its refusal.
 
 **D7j. An F6 login has a separate job, ticket and session broker.**
 In the authenticated desktop profile dispd owns the credential form and
@@ -2540,6 +2543,9 @@ The assistant never receives the file or a handle to the home. See
   when a new Kokoro is ready and the launcher is closed. Only one of the two has the list at a time: `appd` reads
   nothing from Kokoro's channel before the launcher has gone. What the bar shows as favourites goes with the one
   that said it. `cargo xtask starter-check` boots all three: a Kokoro that works, none, and one that hangs.
+  The fallback launcher never inherits the sheet's place or its ability
+  to follow a numbered reference (D7y). If it loses the start of a
+  line, Return cannot launch a partial match (D7e).
 - **Only a key or a click opens an app in Kokoro** (`kokoro::apps`). An answer of a model, the text of a window
   and the name of an app never do. A key or a click says a row, a row has the number that `appd` gave the app in
   its last list, and `appd` takes a number from that list only. If the list changes between the look and Enter so that
@@ -2912,6 +2918,19 @@ return only a subset of the requested numbers, each at most once.
 The owner's answer cannot supply words or authorize a command. D7h
 governs which elements Kami can mark.
 
+For a nonzero number accepted in the current list, `Light` with
+`bring` can also bring that window forward. Only after forwarding the
+request successfully may the broker use the reader's live sheet
+connection (D7i). It names the exact target window and generation.
+`windowd` checks both bindings, the session broker, the seat and the
+open sheet's existing authority before applying `ACTIVATE`. A hover, a
+clear or a receipt alone cannot change windows. The operation gives
+no proof of input and runs no command in the target. A delayed request
+cannot count as a fresh press. When the sheet yields focus, D7e's
+pause protects the rest of a line already begun in Kokoro. See
+`only_the_sheets_place_brings_a_window_forward` in
+[`windowd`'s tests](../user-std/windowd/src/tests/room/start/bring.rs).
+
 A lock, preparation for session end or loss of either endpoint invalidates
 the corresponding reads. New requests must also stop if a lock may be
 waiting. On loss of the reader or protection of the session, send an empty
@@ -2925,7 +2944,11 @@ See `user-std/appd/src/reads/pointing.rs` and the tests in
 `user-std/appd/src/reads/tests/pointing.rs`. The one-second timeout and
 the shared limit of eight outstanding questions per target app protect
 the same channel as D7u. One highlight per marked window can be in flight.
-Its echo to the broker only releases space for the next one.
+Its echo to the broker only releases space for the next one. A newer
+accepted choice cancels the same reader's older queued choice, even
+across windows. From receipt at the broker a choice lasts at most one
+second. The broker bounds the call by the remaining time and sends the
+same absolute deadline to `windowd`, which checks it before changing focus.
 
 **D7u. Only a sealed app with `reads_windows` gets the list of the windows, a description of one, or an answer to a search in one, and only while its window is in front.**
 `appd` answers `Windows`, `Read` and `Seek` of a running copy that it started from the boot image and whose line

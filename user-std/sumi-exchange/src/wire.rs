@@ -80,7 +80,8 @@ pub enum Message {
     /// Reply with the serial and only the numbers that were placed. Omit reasons for missing marks.
     Pointed(u64, Vec<u16>),
     /// Highlight one mark. The fields give the window, mark number (0 clears the highlight)
-    /// and whether to scroll it into view. Sent like `Point`, with no reply.
+    /// and whether to bring it into view. The target echoes this to the broker for flow
+    /// control. The reader gets no reply.
     Light(u64, u16, bool),
     /// This endpoint answers `Find`. Without it the broker never sends one.
     Finds,

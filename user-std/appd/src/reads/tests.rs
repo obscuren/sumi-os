@@ -775,6 +775,7 @@ struct Machine {
     rows: Result<Vec<Row>, Status>,
     front: Peer,
     locked: bool,
+    now: u64,
     asked: RefCell<Vec<&'static str>>,
 }
 impl Machine {
@@ -791,6 +792,7 @@ impl Machine {
             rows: Ok([40, 41, 43, 44, 77].map(|n| listed(n, "x")).into()),
             front: KOKORO,
             locked: false,
+            now: 100 * S,
             asked: RefCell::default(),
         }
     }
@@ -825,7 +827,7 @@ impl Outside for Machine {
     }
     fn now(&self) -> u64 {
         self.asks("now");
-        100 * S
+        self.now
     }
 }
 fn kokoro() -> Option<&'static SystemApp> {
@@ -1204,9 +1206,9 @@ fn the_driver_asks_what_the_reads_want_to_know() {
         "}",
     ];
     assert_eq!(outside, its.concat());
-    let tell = "fntell(&mutself,told:Option<Told>){letclients=&self.clients;\
+    let tell = "fntell(&mutself,told:Option<Told>)->Option<Bring>{letclients=&self.clients;\
                 self.reads.send(told,|to,m|{letits=clients.values().find(|c|c.peer==to);\
-                its.is_some_and(|c|c.send(m).is_ok())})}fnmessage(";
+                its.is_some_and(|c|c.send(m).is_ok())})}fnbring(";
     assert!(text.contains(tell));
     let guest = code(include_str!("../guest.rs"));
     // The first window and the extra ones.
@@ -1248,7 +1250,7 @@ fn a_reader_without_the_right_is_denied() {
             "ifreads::concerns(&m){letout=Outside{clients:&self.clients,child,children,desk:&desk};",
             "letreads=&mutself.reads;",
             "lettold=reads.message(peer,child.system(),protected,&m,&out);",
-            "self.tell(told);returnNone;}",
+            "ifletSome(request)=self.tell(told){self.bring(request,broker,children,&desk);}returnNone;}",
             // Here a message that nobody knows ends the app.
             "self.message(peer,child,children,m).err().map(|_|i)",
         ],

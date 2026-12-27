@@ -251,6 +251,17 @@ impl ChildJob {
         let roots = self.roots.iter().map(|(lease, _)| lease);
         self._lease.iter().chain(roots).map(Lease::identity)
     }
+    /// A tracked extra window may already be gone before the next reap.
+    pub fn live_surface(&self, pair: (u64, u64)) -> bool {
+        let live = |lease: &Lease| lease.identity() == pair && lease.connected();
+        self._lease.as_ref().is_some_and(live)
+            || self.roots.iter().any(|(lease, reply)| {
+                live(lease)
+                    && reply.as_ref().is_none_or(|h| {
+                        matches!(wait_one(raw(h), SIG_PEER_CLOSED, 0), Err(Error::TimedOut))
+                    })
+            })
+    }
     /// The windows beside this app's, if its first one is in front.
     pub fn windows(
         &self,

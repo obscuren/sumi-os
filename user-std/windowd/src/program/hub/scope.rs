@@ -7,11 +7,32 @@ use sumi_proto::window::{
     listing,
     starting::{self, Shown},
 };
-use windowd::observe::{Asker, Grants};
+use windowd::observe::{Admission, Asker, Grants};
 pub(crate) struct Dispatch<'a> {
     pub layout: &'a AttachedDesktop,
     pub hub: &'a mut Hub,
     pub desk: &'a mut Desk,
+}
+impl Hub {
+    fn admission(&self, launch: u64) -> Option<Admission> {
+        let slot = self
+            .slots
+            .iter()
+            .find(|s| s.binding.launch == launch && s.binding.generation == self.generation)?;
+        Some(Admission {
+            owner: slot.owner,
+            broker: self.brokers.get(&slot.owner).copied(),
+            binding: slot.binding,
+            scoped: slot.scope.is_some(),
+            component: slot.component.is_some(),
+            direct: slot.direct,
+            sheet: slot.sheet,
+            client: slot
+                .client
+                .as_ref()
+                .and_then(|c| c.live_grants(slot.binding)),
+        })
+    }
 }
 impl Dispatch<'_> {
     fn set_appearance(&mut self, conn: u64, b: &[u8], info: &MsgInfo) -> Result<(), Status> {
@@ -219,6 +240,24 @@ impl Handler for Dispatch<'_> {
             }
             let status = self.scope(conn, h, b, info).err().unwrap_or(OK);
             return (h.txid != 0).then(|| Reply::status(&h, status));
+        }
+        if let Ok(h) = Header::decode(b)
+            && h.ordinal == BRING
+        {
+            for &end in handles {
+                let _ = handle_close(end);
+            }
+            let find = |launch| self.hub.admission(launch);
+            let n = handles.len().max(info.handles as usize);
+            let result = self.desk.bring_by(
+                self.layout,
+                (conn, &info.stamp),
+                n,
+                b,
+                find,
+                sumi_rt::clock_get,
+            );
+            return (h.txid != 0).then(|| Reply::status(&h, result.err().unwrap_or(OK)));
         }
         if let Ok(h) = Header::decode(b)
             && h.ordinal == LOCKED
