@@ -60,6 +60,9 @@ The first version, for asking a model:
   the isolated executor. `Looking::time_is_up` lets it refuse queued commands after the deadline.
 - `Tools::SAVE`, `SaveRequest`, `offer` and `Offer` let the user preview a CSV file made from kept rows.
   The application asks before writing the bytes. `SAID_NO` tells the model when the user declined.
+- `Skills::system` checks a catalogue of reviewed recipes. `Tools::SKILL` offers
+  `skill(name)`. The caller handles `Request::Skill` and limits reads per question.
+  A recipe grants no permissions.
 - `Tools::WEB_FETCH` and `Tools::WEB_SEARCH` offer WebFetch and WebSearch. After approval, `Web::ask`
   uses `/svc/web` or a scripted `Fake`. `Pages` keeps the last page for reading in parts.
   `web_result` quotes outside text and `web_error` describes a failure. `Outcome::Declined` ends

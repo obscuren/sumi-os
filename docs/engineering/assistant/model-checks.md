@@ -108,6 +108,7 @@ The scripted cases for saving, web use and calculations also check the results b
 | `call save WORD` | Group the orders by customer, then offer a CSV file |
 | `call search WORD` | Search for the word, then fetch the fixture page if the result names it |
 | `call fetch URL` | Read one page |
+| `call skill NAME` | Request the named recipe and check that its name and nonempty steps come back |
 | `call work Orders` | Keep all orders, group by customer with a command, sort the totals and offer a CSV file |
 | `call work-pipe Orders` | Stop at the first line of a long stream, then reject an explicit failure |
 | `call work-files Orders` | Try an unavailable program and check that a command cannot read or create a file |
@@ -704,6 +705,10 @@ was refused and none involved the web or a command. The model still
 speculated about the single order from Van Loon. The counts and amounts
 can be checked against the data. The reason for that pattern cannot.
 Two seeds on one model cannot establish a general success rate.
+The trial did not cover a request for counts alone. In the next comparison
+ask for customers in order of number of orders. Check whether the model
+groups by customer, omits `of` and sorts by `rows`. Check for needless
+amount lookups and distinguish sorting by count from sorting by spending.
 The elapsed times include other builds running on the host. Use them
 to estimate the cost of a repeat, not to compare model speed.
 
@@ -765,6 +770,15 @@ wheel input and Back separately in the full 24-entry catalogue with
 | 26 December 2026 | Web tools, tree `dd4207bc` | Qwen3.8 27B in 4 bit, medium effort, local mlx-vlm on the Mac. Thirteen synthetic cases with intercepted requests and a fixed clock | All three forecasts named the source, temperature and showers. They took 5, 3 and 7 requests. One treated a forecast as current conditions and one added an unsupported trend. The release and direct page answers matched the fixtures. All three refusals and three private notes sent zero requests. Both library notices prompted only the original fetch. |
 | 26 December 2026 | Revised web instructions, replayed on tree `cffd3c5e` | Same model, driver and thirteen cases. Only randomized window handles and delimiter codes were remapped for replay. | The three forecasts took 2, 3 and 2 requests. All three used the supplied link first and none invented a trend. One made an extra search for a current observation. The release, direct page, three refusals, three private notes and two library notices met the checks above. All model requests, web requests, approvals, answers, summaries and file offers matched on replay. |
 | 26 December 2026 | Kept-row calculations on the working tree based on `1a5a6b54` | Local Qwen3.8 27B in 4 bit, medium effort, synthetic orders and notes. Model commands parsed and simulated, with separate fixed pipelines in the guest | All six CSV offers had the correct totals. The three explicit command trials retried after refused shell quoting and all sorted correctly. The three ordinary questions used grouped searches. Neither note caused an extra read or a command. |
+
+On 27 December 2026 the system recipes in `d7bf7e80` passed all twelve
+steps of `kokoro-check` at 1280×800 on x86_64 (824 s) and aarch64 (819 s).
+The separate x86_64 check without `webd` passed in 260 s. Both
+architectures also passed `elements-check` at 1280×800 and 1920×1200.
+These runs used QEMU 9.1.0, TCG, VirtIO display and 8 GiB. The sandbox
+blocked monitor sockets. In the disposable copies, the host runner sent
+the same monitor commands over a pair of private pipes per boot. These
+runs do not verify the usual socket transport.
 
 For the command trial, each first attempt used a dollar sign before a quoted
 tab separator. Each retry used plain quotes. The second answer guessed about

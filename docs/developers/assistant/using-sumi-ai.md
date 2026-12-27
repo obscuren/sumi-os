@@ -350,7 +350,9 @@ taken for the person's, because our own lines have a `Code` that is in no text, 
   along, and `sumi_ai::random`. Everything is the windows or the piped text, the person's words, and all
   earlier turns with the answers. If you call `Context::question_at`, also give `Code::draw` the
   sentence returned by `sumi_ai::now` for that same reading. Even a time zone abbreviation can
-  contain the code. The old code stays if it is in none of them, and the model's server need
+  contain the code. When offering [system recipes](#offer-a-system-recipe),
+  include each summary, body and the argument written as `name:<recipe>`.
+  The old code stays if it is in none of them, and the model's server need
   not read the earlier turns again. Otherwise there is a new one.
 - **Write all anew with the code that it gives**: the rules, every earlier question and the new one. So keep
   the words of each question, and not what went.
@@ -608,7 +610,11 @@ stay out of the first request.
    catalogue. Omit the tool and the catalogue on failure, an empty
    list or a model without tool support. Never give this constructor
    personal or app-supplied instructions.
-2. With the tool enabled, append two newlines and `skills.catalogue()`
+2. [Draw a code](#draw-a-code) using all the recipe inputs. For example,
+   include `name:tidy-a-folder` because `Looking` checks the whole argument
+   and ignores punctuation. Include the body in this local check so that
+   the code cannot hide part of the text when a result goes to the model.
+   With the tool enabled, append two newlines and `skills.catalogue()`
    to `Tools::rules`. Recheck tool availability at Enter. Use the same
    tools and catalogue in the preview and on every request for that
    question. A new conversation keeps the system catalogue.
