@@ -71,7 +71,7 @@ Start with the page for your role.
 - engineering · [Check asking with the fake model and a real one](../../engineering/assistant/model-checks.md) (current)
 - engineering · [Check twenty answers about a Print Shop window](../../engineering/assistant/twenty-questions.md) (current)
 - reference · [ask](../../reference/assistant/ask-command.md) (current)
-- reference · [~/.config/sumi/assistant.toml](../../reference/assistant/assistant-file.md) (current)
+- reference · [\~/.config/sumi/assistant.toml](../../reference/assistant/assistant-file.md) (current)
 - reference · [/etc/models.toml](../../reference/assistant/models-file.md) (current)
 - reference · [The /svc/llm protocol](../../reference/assistant/model-service-protocol.md) (current)
 - reference · [The /svc/web protocol](../../reference/assistant/web-service-protocol.md) (current)
