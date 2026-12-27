@@ -15,6 +15,7 @@ const SHOP: Peer = peer(2);
 const EDIT: Peer = peer(3);
 const WINDOW: u64 = 40;
 
+mod keyed;
 mod pointing;
 
 const fn peer(pid: u64) -> Peer {
@@ -77,10 +78,17 @@ impl Desk {
         query: Option<&Query>,
     ) -> Told {
         let (now, slow, front, count) = (self.now, self.slow, &self.front, &self.asked_front);
-        let told = self.reads.begin(reader, serial, window, query, now, |who| {
-            count.set(count.get() + 1);
-            (front.get() == Some(who)).then_some(now + slow)
-        });
+        let request = query
+            .cloned()
+            .map_or(Request::Description { points: false }, Request::Search);
+        let told = self
+            .reads
+            .begin(reader, serial, window, request, now, |who| {
+                count.set(count.get() + 1);
+                (front.get() == Some(who))
+                    .then_some(now + slow)
+                    .ok_or(ReadError::NotNow)
+            });
         sent(told)
     }
     /// Kokoro asks for the window of the shop.
@@ -116,9 +124,11 @@ impl Desk {
         let (now, slow, front, count) = (self.now, self.slow, &self.front, &self.asked_front);
         let told = self
             .reads
-            .answered(from, (serial, bytes, search), now, |who| {
+            .answered(from, (serial, bytes, search), now, |read, _| {
                 count.set(count.get() + 1);
-                (front.get() == Some(who)).then_some(now + slow)
+                (front.get() == Some(read.reader))
+                    .then_some(now + slow)
+                    .ok_or(ReadError::NotNow)
             });
         told.map(sent)
     }
@@ -155,9 +165,16 @@ impl Desk {
     }
     fn fetch(&mut self, reader: Peer, its: (u64, u64, u16), search: bool) -> Told {
         let (now, slow, front, count) = (self.now, self.slow, &self.front, &self.asked_front);
-        let told = self.reads.part(reader, its, search, now, |who| {
+        let request = if search {
+            Request::Search(query(false))
+        } else {
+            Request::Description { points: false }
+        };
+        let told = self.reads.part(reader, its, request, now, |read, _| {
             count.set(count.get() + 1);
-            (front.get() == Some(who)).then_some(now + slow)
+            (front.get() == Some(read.reader))
+                .then_some(now + slow)
+                .ok_or(ReadError::NotNow)
         });
         sent(told)
     }
@@ -324,13 +341,20 @@ fn a_description_is_kept_for_two_seconds() {
     desk.now += S / 2;
     desk.slow = S / 5;
     desk.all(asked, &parts);
-    let until = desk.now + desk.slow + 2 * S;
+    // The first foreground check counts against the two seconds too.
+    let until = desk.now + 2 * S;
     assert_eq!(desk.reads.deadline(), until);
-    desk.now = until - 1;
+    desk.now = until - desk.slow - 1;
     assert!(matches!(desk.part(7, 1).1, Message::ReadPart(7, _)));
     assert_eq!(desk.reads.deadline(), until);
-    desk.now = until;
+    desk.now = until - desk.slow;
     assert_eq!(desk.part(7, 2), no(7, ReadError::NoAnswer));
+    assert!(desk.empty());
+    let asked = desk.asks(8);
+    desk.all(asked, &parts);
+    let until = desk.now + 2 * S;
+    desk.now = until;
+    assert_eq!(desk.part(8, 1), no(8, ReadError::NoAnswer));
     assert!(desk.empty());
 }
 
@@ -418,12 +442,12 @@ fn the_apps_own_refusal_reaches_the_reader() {
     for (n, (why, reaches)) in said.into_iter().enumerate() {
         let serial = 10 + n as u64;
         let asked = desk.asks(serial);
-        assert_eq!(desk.reads.failed(EDIT, asked, why), None);
-        assert_eq!(desk.reads.failed(SHOP, asked + 1, why), None);
-        let told = desk.reads.failed(SHOP, asked, why);
+        assert_eq!(desk.reads.failed(EDIT, asked, why, desk.now), None);
+        assert_eq!(desk.reads.failed(SHOP, asked + 1, why, desk.now), None);
+        let told = desk.reads.failed(SHOP, asked, why, desk.now);
         assert_eq!(told, Some(no(serial, reaches)));
         assert!(desk.empty());
-        assert_eq!(desk.reads.failed(SHOP, asked, why), None);
+        assert_eq!(desk.reads.failed(SHOP, asked, why, desk.now), None);
     }
 }
 
@@ -591,7 +615,10 @@ fn an_answer_that_comes_twice_changes_nothing() {
     for bytes in &parts {
         assert_eq!(desk.answers(SHOP, asked, bytes), None);
     }
-    assert_eq!(desk.reads.failed(SHOP, asked, ReadError::Gone), None);
+    assert_eq!(
+        desk.reads.failed(SHOP, asked, ReadError::Gone, desk.now),
+        None
+    );
     let told = desk.part(7, 1);
     assert_eq!(told, (KOKORO, Message::ReadPart(7, parts[1].clone())));
 }
@@ -631,7 +658,9 @@ fn a_reader_in_a_loop_begins_48_reads_in_ten_seconds() {
         match desk.begin(1 + n) {
             (SHOP, Message::Describe(asked, ..)) => {
                 begun.push(desk.now);
-                desk.reads.failed(SHOP, asked, ReadError::NotNow).unwrap();
+                desk.reads
+                    .failed(SHOP, asked, ReadError::NotNow, desk.now)
+                    .unwrap();
             }
             told => assert_eq!(told, no(1 + n, ReadError::Busy)),
         }
@@ -774,6 +803,10 @@ struct Machine {
     apps: Vec<Running>,
     rows: Result<Vec<Row>, Status>,
     front: Peer,
+    /// A close can precede processing the event that removes a tracked job or window.
+    close_on_active: Cell<Option<Peer>>,
+    active_until: Cell<u64>,
+    closed: Cell<Option<Peer>>,
     locked: bool,
     now: u64,
     asked: RefCell<Vec<&'static str>>,
@@ -791,6 +824,9 @@ impl Machine {
             ],
             rows: Ok([40, 41, 43, 44, 77].map(|n| listed(n, "x")).into()),
             front: KOKORO,
+            close_on_active: Cell::new(None),
+            active_until: Cell::new(0),
+            closed: Cell::new(None),
             locked: false,
             now: 100 * S,
             asked: RefCell::default(),
@@ -817,9 +853,26 @@ impl Outside for Machine {
         self.asks("windows");
         self.rows.clone()
     }
-    fn active(&self, reader: Peer) -> bool {
+    fn active(&self, reader: Peer, until: u64) -> bool {
         self.asks("active");
+        self.active_until.set(until);
+        if let Some(peer) = self.close_on_active.take() {
+            self.closed.set(Some(peer));
+        }
         self.front == reader
+    }
+    fn live(&self, reader: Peer, owner: Peer, surface: Surface) -> bool {
+        self.asks("live");
+        !self
+            .closed
+            .get()
+            .is_some_and(|peer| [reader, owner].contains(&peer))
+            && reader.session == surface.session
+            && owner.session == surface.session
+            && self.apps.iter().any(|(who, _, _)| *who == reader)
+            && self.apps.iter().any(|(who, _, windows)| {
+                *who == owner && windows.contains(&(surface.generation, surface.window))
+            })
     }
     fn calm(&self) -> bool {
         self.asks("calm");
@@ -1070,7 +1123,10 @@ fn a_hung_app_gets_eight_questions_and_no_more() {
         assert_eq!((desk.reads.asked, desk.asked_front.get()), (8, in_front));
         assert!(desk.reads.starts.len() <= 8);
         assert_eq!(desk.begin_at(KOKORO, 300, Some(edit())).0, EDIT);
-        assert_eq!(desk.reads.failed(EDIT, asked, ReadError::NotNow), None);
+        assert_eq!(
+            desk.reads.failed(EDIT, asked, ReadError::NotNow, desk.now),
+            None
+        );
         assert_eq!(desk.begin(301), no(301, ReadError::NoAnswer));
         // It wakes. Its first answer is for the first question, so it is asked again, once.
         assert_eq!(desk.answers(SHOP, asked - 7, &parts[0]), None);
@@ -1110,7 +1166,9 @@ fn an_app_whose_answers_got_lost_can_be_read_again() {
             let asked = desk.asks(100 * round + 8);
             assert_eq!(desk.reads.owe.len(), 8);
             if refuses {
-                desk.reads.failed(SHOP, asked, ReadError::NotNow).unwrap();
+                desk.reads
+                    .failed(SHOP, asked, ReadError::NotNow, desk.now)
+                    .unwrap();
             } else {
                 desk.all(asked, &parts);
             }
@@ -1132,9 +1190,11 @@ fn only_what_is_about_reading_goes_to_the_reads() {
         (Pointed(1, vec![]), true),
         (Light(40, 0, false), true),
         (Seek(1, 40, 0, query(false)), true),
+        (SeekWithKeys(1, surface(40), 0, query(false)), true),
         (Found(1, vec![1]), true),
         (Finds, false),
         (Find(1, 40, 0, query(false)), false),
+        (FindWithKeys(1, surface(40), 0, query(false)), false),
         (SeekPart(1, vec![1]), false),
         (Describes, false),
         (MoveSupport, false),
@@ -1195,12 +1255,19 @@ fn the_driver_asks_what_the_reads_want_to_know() {
         // No question to `windowd` is without an end.
         "fnwindows(&self)->Result<Vec<Row>,Status>{self.child.windows(deadline_after(FRONT_NS))}",
         // The reader, and not who sent this message: that can be the app that answers.
-        "fnactive(&self,reader:Peer)->bool{\
+        "fnactive(&self,reader:Peer,until:u64)->bool{\
          letactive=Evidence{purpose:Purpose::Active,epoch:0,serial:0};\
          letits=self.clients.iter().find(|(_,c)|c.peer==reader);\
          letchild=its.and_then(|(i,_)|self.children.get(i));\
-         letuntil=deadline_after(FRONT_NS);\
+         letuntil=until.min(deadline_after(FRONT_NS));\
          child.is_some_and(|child|child.exchange(active,until).is_ok())}",
+        // A tracked window can close during that exchange.
+        "fnlive(&self,reader:Peer,owner:Peer,surface:Surface)->bool{\
+         reader!=owner&&reader.session==surface.session&&owner.session==surface.session\
+         &&live_child(self.clients,self.children,reader)\
+         .is_some_and(|job|job.place().is_ok_and(|lease|lease.connected()))\
+         &&live_child(self.clients,self.children,owner)\
+         .is_some_and(|job|job.live_surface((surface.generation,surface.window)))}",
         "fncalm(&self)->bool{(self.desk.calm)()}",
         "fnnow(&self)->u64{clock_get()}",
         "}",
@@ -1228,6 +1295,28 @@ fn the_driver_asks_what_the_reads_want_to_know() {
     let admission = code(include_str!("../admission.rs"));
     let identity = "fnidentity(&self)->(u64,u64){(self.binding.generation,self.binding.launch)}";
     assert!(admission.contains(identity));
+}
+
+#[test]
+fn the_driver_checks_the_actual_job_and_exchange_for_each_peer() {
+    let text = clients();
+    let live = function(&text, "fnlive_child<'a>(", "fnpeer(");
+    assert_eq!(
+        live,
+        "clients:&BTreeMap<Instance,Client>,children:&'aBTreeMap<Instance,ChildJob>,\
+         who:Peer)->Option<&'aChildJob>{\
+         let(i,client)=clients.iter().find(|(_,c)|c.peer==who)?;\
+         letchild=children.get(i)?;\
+         (child.instance==*i&&peer(child)==who&&child.running_now()\
+         &&matches!(wait_one(raw(&client.exchange),SIG_PEER_CLOSED,0),Err(Error::TimedOut)))\
+         .then_some(child)}"
+    );
+    let guest = code(include_str!("../guest.rs"));
+    let running = function(&guest, "pubfnrunning_now(", "pubfnalive(");
+    assert_eq!(
+        running,
+        "&self)->bool{matches!(wait_one(Handle(self.child.process()),SIG_EXITED,0),Err(Error::TimedOut))}"
+    );
 }
 
 #[test]
@@ -1415,7 +1504,9 @@ fn a_search_counts_as_a_look() {
     let mut desk = Desk::new();
     for n in 0..24 {
         let asked = desk.asks(1 + n);
-        desk.reads.failed(SHOP, asked, ReadError::NotNow).unwrap();
+        desk.reads
+            .failed(SHOP, asked, ReadError::NotNow, desk.now)
+            .unwrap();
         let asked = desk.seeks(1 + n, &q);
         desk.finds(SHOP, asked, &few()).unwrap();
     }
@@ -1457,7 +1548,10 @@ fn a_search_goes_on_part_by_part() {
         assert_eq!(told, (KOKORO, Message::SeekPart(7, bytes.clone())), "{n}");
         // An app that answers twice, or more than it was asked for.
         assert_eq!(desk.finds(SHOP, asked, bytes), None);
-        assert_eq!(desk.reads.failed(SHOP, asked, ReadError::Gone), None);
+        assert_eq!(
+            desk.reads.failed(SHOP, asked, ReadError::Gone, desk.now),
+            None
+        );
         if n + 1 < parts.len() {
             assert!(!desk.empty());
             told = desk.found_part(7, n as u16 + 1)
@@ -1479,7 +1573,7 @@ fn a_search_goes_on_part_by_part() {
     }
     // And its reasons for no answer are those of a look.
     let asked = desk.seeks(9, &q);
-    let told = desk.reads.failed(SHOP, asked, ReadError::NotNow);
+    let told = desk.reads.failed(SHOP, asked, ReadError::NotNow, desk.now);
     assert_eq!(told, Some(no(9, ReadError::NotNow)));
 }
 
@@ -1570,10 +1664,16 @@ fn a_search_has_three_seconds() {
     // The reader has two to fetch them.
     let asked = desk.seeks(10, &q);
     desk.all_found(asked, &q, &parts);
-    let until = desk.now + desk.slow + 2 * S;
+    let until = desk.now + 2 * S;
     assert_eq!(desk.reads.deadline(), until);
-    desk.now = until;
+    desk.now = until - desk.slow;
     assert_eq!(desk.found_part(10, 1), no(10, ReadError::NoAnswer));
+    assert!(desk.empty());
+    let asked = desk.seeks(11, &q);
+    desk.all_found(asked, &q, &parts);
+    let until = desk.now + 2 * S;
+    desk.now = until;
+    assert_eq!(desk.found_part(11, 1), no(11, ReadError::NoAnswer));
     assert!(desk.empty());
 }
 

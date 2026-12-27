@@ -12,7 +12,8 @@
 use super::describing::{Asked, Kept, Target};
 use std::{collections::VecDeque, result::Result as StdResult};
 use sumi_exchange::{
-    find::{self, Engine, Query, Refused},
+    find::{self, Engine, PageKeys, Query, Refused},
+    semantics::Surface,
     wire::{Message, ReadError},
 };
 use sumi_ui::semantics::Searched;
@@ -25,7 +26,9 @@ const SEARCH_NS: u64 = 2_500_000_000;
 
 struct Walk {
     serial: u64,
-    window: u64,
+    surface: Surface,
+    /// Only FindWithKeys needs the original question for packing and checking later parts.
+    keyed: Option<Query>,
     rows: Searched,
     engine: Engine,
     until: u64,
@@ -41,7 +44,7 @@ enum Step {
 #[derive(Default)]
 pub(super) struct Finding {
     walk: Option<Walk>,
-    kept: Option<Kept>,
+    kept: Option<Kept<Option<Query>>>,
     /// Each with the window that it is about.
     say: VecDeque<(u64, Message)>,
 }
@@ -63,78 +66,107 @@ impl Finding {
     /// Call this if a window has left the desktop. Nothing of it is told any further, also if it comes back
     /// at once.
     pub fn hidden(&mut self, window: u64) {
-        self.kept.take_if(|kept| kept.window == window);
+        self.kept.take_if(|kept| kept.surface.window == window);
         for (its, m) in &mut self.say {
             if let (true, Message::Found(serial, _)) = (*its == window, &*m) {
                 *m = Message::ReadFailed(*serial, ReadError::NotNow)
             }
         }
-        if self.walk.as_ref().is_some_and(|w| w.window == window) {
+        if self
+            .walk
+            .as_ref()
+            .is_some_and(|w| w.surface.window == window)
+        {
             self.stop(ReadError::NotNow)
         }
     }
     fn stop(&mut self, why: ReadError) {
         if let Some(walk) = self.walk.take() {
             let failed = Message::ReadFailed(walk.serial, why);
-            self.say.push_back((walk.window, failed))
+            self.say.push_back((walk.surface.window, failed))
         }
     }
-    /// The desktop asks. The question counts only with part 0. `ending` is as in
+    /// FindWithKeys repeats the expected surface and question for each part.
+    /// With plain Find only the query of part zero counts. `ending` is as in
     /// [`Describing::answer`](super::describing::Describing::answer).
     pub fn ask<'a>(
         &mut self,
         asked: Asked,
         query: Query,
+        keyed: Option<Surface>,
         windows: impl IntoIterator<Item = Target<'a>>,
         ending: bool,
         now: u64,
     ) {
         self.expire(now);
-        let serial = asked.serial;
-        let answer = if asked.part > 0 {
-            let on_desk = Target::find(windows, asked.window, ending);
-            let part = on_desk.and_then(|_| Kept::next(&mut self.kept, asked));
-            part.map(|part| Message::Found(serial, part))
-        } else {
+        if asked.part == 0 {
             // First, so that there are never two.
             self.stop(ReadError::NoAnswer);
             self.kept = None;
-            match self.begin(asked, query, windows, ending, now) {
-                Ok(Ok(())) => return,
-                Ok(Err(refused)) => return self.give(serial, asked.window, Err(refused), now),
-                Err(why) => Err(why),
+        }
+        let target = Target::find(windows, asked.window, keyed, ending);
+        let result = target.and_then(|(target, size)| {
+            if asked.part == 0 {
+                return self.begin(asked.serial, query, keyed.is_some(), target, size, now);
             }
-        };
-        let answer = answer.unwrap_or_else(|why| {
-            self.kept = None;
-            Message::ReadFailed(serial, why)
+            // Even a plain reply to FindWithKeys still belongs to that request.
+            let question = keyed.map(|_| query);
+            if self
+                .kept
+                .as_ref()
+                .is_none_or(|kept| kept.question != question)
+            {
+                return Err(ReadError::NoAnswer);
+            }
+            let part = Kept::next(&mut self.kept, asked, target.surface)?;
+            self.say
+                .push_back((asked.window, Message::Found(asked.serial, part)));
+            Ok(())
         });
-        self.say.push_back((asked.window, answer))
+        if let Err(why) = result {
+            self.kept = None;
+            self.say
+                .push_back((asked.window, Message::ReadFailed(asked.serial, why)))
+        }
     }
-    fn begin<'a>(
+    fn begin(
         &mut self,
-        asked: Asked,
+        serial: u64,
         query: Query,
-        windows: impl IntoIterator<Item = Target<'a>>,
-        ending: bool,
+        with_keys: bool,
+        target: Target<'_>,
+        size: (u32, u32, u8),
         now: u64,
-    ) -> StdResult<StdResult<(), Refused>, ReadError> {
-        let (target, size) = Target::find(windows, asked.window, ending)?;
+    ) -> StdResult<(), ReadError> {
+        let surface = target.surface;
         let scene = target.up_to_date(size)?;
+        let keyed = with_keys.then(|| query.clone());
         let begin = || {
             let rows = scene.tree.searched(&scene.names, query.table)?;
             let engine = Engine::new(query, &rows, &|column| rows.place(&scene.names, column))?;
             Ok((rows, engine))
         };
-        Ok(begin().map(|(rows, engine)| {
-            self.walk = Some(Walk {
-                serial: asked.serial,
-                window: asked.window,
-                rows,
-                engine,
-                until: now.saturating_add(SEARCH_NS),
-            })
-        }))
+        match begin() {
+            Ok((rows, engine)) => {
+                self.walk = Some(Walk {
+                    serial,
+                    surface,
+                    keyed,
+                    rows,
+                    engine,
+                    until: now.saturating_add(SEARCH_NS),
+                })
+            }
+            Err(refused) => self.give(
+                serial,
+                surface,
+                keyed,
+                Err(refused),
+                PageKeys::default(),
+                now,
+            ),
+        }
+        Ok(())
     }
     /// The next slice of the search, if there is one. Call this only if nothing else is to be done.
     pub fn turn<'a>(
@@ -152,21 +184,44 @@ impl Finding {
             return self.stop(why);
         }
         if let (Some(walk), Ok(step)) = (self.walk.take(), step) {
-            let answer = step.map(|_| walk.engine.end());
-            self.give(walk.serial, walk.window, answer, clock())
+            let (answer, keys) = match step {
+                Err(refused) => (Err(refused), PageKeys::default()),
+                Ok(_) if walk.keyed.is_some() => {
+                    // go_on checked Tree::still for this slice. Resolve only the page,
+                    // using the very rows that supplied its cells, even after a sort.
+                    let (found, keys) = walk.engine.end_with_keys(|at| walk.rows.row_key(at));
+                    (Ok(found), keys)
+                }
+                Ok(_) => (Ok(walk.engine.end()), PageKeys::default()),
+            };
+            self.give(walk.serial, walk.surface, walk.keyed, answer, keys, clock())
         }
     }
     /// Sends the first part, and keeps the others until they are fetched.
-    fn give(&mut self, serial: u64, window: u64, answer: find::Answer, now: u64) {
+    fn give(
+        &mut self,
+        serial: u64,
+        surface: Surface,
+        keyed: Option<Query>,
+        answer: find::Answer,
+        keys: PageKeys,
+        now: u64,
+    ) {
+        let window = surface.window;
         let asked = Asked {
             serial,
             window,
             part: 0,
         };
-        let part = match find::parts(&answer) {
+        let parts = if let Some(query) = &keyed {
+            find::parts_with_keys(&answer, &keys, query)
+        } else {
+            find::parts(&answer)
+        };
+        let part = match parts {
             Ok(parts) => {
-                self.kept = Some(Kept::new(asked, parts, now));
-                Kept::next(&mut self.kept, asked)
+                self.kept = Some(Kept::new(serial, surface, keyed, parts, now));
+                Kept::next(&mut self.kept, asked, surface)
             }
             Err(_) => Err(ReadError::NotDescribed),
         };
@@ -184,7 +239,8 @@ impl Walk {
         ending: bool,
         clock: &dyn Fn() -> u64,
     ) -> StdResult<StdResult<Step, Refused>, ReadError> {
-        let (target, size) = Target::find(windows, self.window, ending)?;
+        let (target, size) =
+            Target::find(windows, self.surface.window, Some(self.surface), ending)?;
         let begin = clock();
         let mut scene = &mut *target.scene;
         // The person or the app has changed the window since the last slice.

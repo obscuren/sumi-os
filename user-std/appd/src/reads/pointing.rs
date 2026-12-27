@@ -69,7 +69,7 @@ impl Target {
             surface: read.surface,
         }
     }
-    fn live(self, apps: &[App]) -> bool {
+    pub(super) fn live(self, apps: &[App]) -> bool {
         self.owner != self.reader
             && self.owner.session == self.reader.session
             && apps.iter().any(|a| a.peer == self.reader)
@@ -114,7 +114,7 @@ impl Marks {
 
 struct Share {
     target: Target,
-    offered: bool,
+    offered: Offer,
     /// Some as soon as a list may be in the app, even before its answer.
     marks: Option<Marks>,
 }
@@ -138,7 +138,7 @@ struct Clear {
 #[derive(Default)]
 pub(super) struct Pointing {
     /// Prepared by hand_out and consumed by the immediately following send.
-    pub(super) delivery: Option<(u64, Target, bool)>,
+    pub(super) delivery: Option<(u64, Target, Offer)>,
     shares: Vec<Share>,
     pending: Option<Pending>,
     clears: Vec<Clear>,
@@ -181,6 +181,43 @@ impl Pointing {
     fn share(&mut self, target: Target) -> Option<&mut Share> {
         self.shares.iter_mut().find(|s| s.target == target)
     }
+    /// Renew the key offer on every read of this window. A failed read
+    /// must not leave the old offer usable or remove existing marks.
+    pub(super) fn rereading(&mut self, reader: Peer, window: u64) {
+        for share in &mut self.shares {
+            if share.target.reader == reader
+                && share.target.surface.window == window
+                && share.offered == Offer::Keyed
+            {
+                share.offered = Offer::Pointing;
+            }
+        }
+    }
+    /// Only the instance that received this offer may use it. The surface on
+    /// the request cannot substitute a new owner or a replacement window.
+    pub(super) fn keyed(
+        &mut self,
+        reader: Peer,
+        surface: Surface,
+        apps: &[App],
+    ) -> Result<Peer, ReadError> {
+        let Some(share) = self
+            .shares
+            .iter()
+            .find(|s| s.target.reader == reader && s.target.surface == surface)
+        else {
+            return Err(ReadError::Denied);
+        };
+        let target = share.target;
+        if !target.live(apps) {
+            self.shares.retain(|s| s.target != target);
+            return Err(ReadError::Gone);
+        }
+        if share.offered != Offer::Keyed {
+            return Err(ReadError::NotDescribed);
+        }
+        Ok(target.owner)
+    }
 }
 
 impl Reads {
@@ -193,14 +230,14 @@ impl Reads {
         })
     }
 
-    pub(super) fn delivered(&mut self, target: Target, offered: bool) {
+    pub(super) fn delivered(&mut self, target: Target, offered: Offer) {
         self.points.clears.retain(|c| {
             c.surface.window != target.surface.window
                 || (c.owner == target.owner && c.surface == target.surface)
         });
         if let Some(share) = self.points.share(target) {
             share.offered = offered;
-            if !offered {
+            if offered == Offer::Plain {
                 self.clear(target);
             }
             return;
@@ -276,7 +313,7 @@ impl Reads {
         {
             return Err(ReadError::Denied);
         }
-        if !share.offered {
+        if share.offered == Offer::Plain {
             return Err(ReadError::NotDescribed);
         }
         Ok(share.target)
@@ -385,7 +422,7 @@ impl Reads {
             ReadError::Gone
         } else if !out.calm() {
             ReadError::NotNow
-        } else if let Some(s) = self.points.share(t).filter(|s| s.offered) {
+        } else if let Some(s) = self.points.share(t).filter(|s| s.offered != Offer::Plain) {
             match m {
                 Pointed(_, numbers)
                     if numbers

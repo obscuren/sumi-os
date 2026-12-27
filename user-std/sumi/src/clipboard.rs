@@ -62,6 +62,7 @@ pub fn about_windows(m: &sumi_exchange::wire::Message) -> bool {
         m,
         Describe(..)
             | Find(..)
+            | FindWithKeys(..)
             | WindowRows(..)
             | ReadPart(..)
             | SeekPart(..)
@@ -113,7 +114,7 @@ mod state {
         use Message::*;
         match m {
             Described(..) | Found(..) | ReadFailed(..) | Windows(..) | Read(..) | Seek(..)
-            | Point(..) | Pointed(..) | Light(..) => Ok(()),
+            | SeekWithKeys(..) | Point(..) | Pointed(..) | Light(..) => Ok(()),
             _ => Err(Error::Invalid),
         }
     }
@@ -703,6 +704,13 @@ mod tests {
             ..Default::default()
         }
     }
+    fn surface() -> sumi_exchange::semantics::Surface {
+        sumi_exchange::semantics::Surface {
+            session: 11,
+            generation: 19,
+            window: 7,
+        }
+    }
     #[test]
     fn the_reading_of_windows_does_not_touch_the_clipboard() {
         use sumi_exchange::wire::{ReadError, WindowRow};
@@ -718,6 +726,7 @@ mod tests {
             WindowRows(9, vec![row]),
             ReadPart(9, vec![1]),
             Find(9, 7, 0, query()),
+            FindWithKeys(9, surface(), 0, query()),
             SeekPart(9, vec![1]),
             ReadFailed(9, ReadError::Gone),
             Point(9, 7, vec![]),
@@ -736,6 +745,7 @@ mod tests {
             Finds,
             Found(9, vec![1]),
             Seek(9, 7, 0, query()),
+            SeekWithKeys(9, surface(), 0, query()),
         ] {
             assert!(!about_windows(&m));
             assert_eq!(s.receive(m, Some(1), |_| panic!()), Err(Error::Invalid));
@@ -751,6 +761,7 @@ mod tests {
         };
         for m in [
             Describe(9, 7, 0),
+            FindWithKeys(9, surface(), 0, query()),
             Point(9, 7, vec![]),
             Pointed(9, vec![1]),
             Light(7, 1, true),
@@ -769,6 +780,7 @@ mod tests {
             Read(9, 7, 0),
             Found(9, vec![1]),
             Seek(9, 7, 0, query()),
+            SeekWithKeys(9, surface(), 0, query()),
             // The reader sends Point and Light. The app replies with Pointed.
             Point(9, 7, vec![]),
             Pointed(9, vec![]),
@@ -795,6 +807,7 @@ mod tests {
             // What only the broker sends.
             Describe(9, 7, 0),
             Find(9, 7, 0, query()),
+            FindWithKeys(9, surface(), 0, query()),
             SeekPart(9, vec![1]),
             WindowRows(9, vec![]),
             ReadPart(9, vec![1]),

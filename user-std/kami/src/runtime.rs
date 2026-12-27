@@ -1099,7 +1099,7 @@ mod guest {
             activation::{Connection, Incoming},
         },
     };
-    use sumi_exchange::wire::Message;
+    use sumi_exchange::{find::Query, semantics::Surface, wire::Message};
     use sumi_proto::window::{Gesture, OrderedInput};
     use sumi_rt::{
         Handle, SIG_PEER_CLOSED, SIG_READABLE, WAIT_FOREVER, clock_get, deadline_after, wait_async,
@@ -1212,8 +1212,11 @@ mod guest {
     impl Broker {
         fn remove_root(&mut self, key: u64) {
             if let Some(mut r) = self.roots.remove(&key) {
-                self.receipts
-                    .forget(r.surface.target(self.session).surface.window);
+                // A close can arrive without OFF_DESK, even with a search reply queued.
+                let window = r.surface.target(self.session).surface.window;
+                self.receipts.forget(window);
+                self.describing.hidden(window);
+                self.finding.hidden(window);
                 r.surface.destroy(self.session_ending);
                 if !self.session_ending {
                     let _ = self.connection.release_root(r.lease);
@@ -1340,6 +1343,20 @@ mod guest {
             for root in self.roots.values_mut() {
                 root.surface.unmark()
             }
+        }
+        fn find(
+            &mut self,
+            asked: Asked,
+            query: Query,
+            keyed: Option<Surface>,
+            main: Target<'_>,
+            ending: bool,
+        ) {
+            let session = self.session;
+            let more = self.roots.values_mut().map(|r| r.surface.target(session));
+            let windows = std::iter::once(main).chain(more);
+            self.finding
+                .ask(asked, query, keyed, windows, ending, clock_get())
         }
         /// The next slice of a search in one of the windows. Call this only if no window has input.
         fn search(&mut self, main: Target<'_>, ending: bool) {
@@ -1603,10 +1620,15 @@ mod guest {
                                 window,
                                 part,
                             };
-                            let session = self.session;
-                            let more = self.roots.values_mut().map(|r| r.surface.target(session));
-                            let windows = std::iter::once(main).chain(more);
-                            self.finding.ask(asked, query, windows, ending, clock_get())
+                            self.find(asked, query, None, main, ending)
+                        }
+                        Some(Message::FindWithKeys(serial, surface, part, query)) => {
+                            let asked = Asked {
+                                serial,
+                                window: surface.window,
+                                part,
+                            };
+                            self.find(asked, query, Some(surface), main, ending)
                         }
                         // The next turn of the loop makes the picture, also if the app does nothing.
                         Some(Message::Point(serial, window, marks)) => {

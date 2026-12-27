@@ -2951,7 +2951,7 @@ second. The broker bounds the call by the remaining time and sends the
 same absolute deadline to `windowd`, which checks it before changing focus.
 
 **D7u. Only a sealed app with `reads_windows` gets the list of the windows, a description of one, or an answer to a search in one, and only while its window is in front.**
-`appd` answers `Windows`, `Read` and `Seek` of a running copy that it started from the boot image and whose line
+`appd` answers `Windows`, `Read`, `Seek` and `SeekWithKeys` of a running copy that it started from the boot image and whose line
 in `appd::system::APPS` has `reads_windows` (D7j). That is Kokoro alone. Every other program gets
 `Denied`, whatever is on the screen, and lives on. `appd` asks `ChildJob::system` for that before it
 does anything else for the request, and never a name, an id or a path.
@@ -2995,6 +2995,16 @@ last window query. This lookup asks no running app for an answer.
   column that is not in the question. Else it is `Bad`. A refusal of the question itself is an answer and
   goes on. What the app had no time to look at, and what is unknown, is said in the answer. That an answer is
   true `appd` cannot know.
+- **Asking for row keys is also a read.** `SeekWithKeys` uses the same
+  foreground, lock, time and rate checks. It also needs the `points`
+  right and successful delivery of the complete description offering
+  this support to that reader (D7y). Match the live reader, owner,
+  session, generation and window throughout. Recheck both jobs and
+  exchange channels and the exact window lease after waiting for
+  foreground confirmation and before the final lock check. The broker checks and
+  rewrites the [page and its keys](reference/kami/description-limits.md#row-keys-in-a-search-answer).
+  Keys belong only to an immediate page of ungrouped live rows.
+  They give no right to point, approve a command or edit data.
 - **An app that owes eight answers is not asked again.** Its windows give `NoAnswer` at once, until it
   answers one of the questions or has gone. Looks and searches count together. A hung app takes nothing from its channel, which holds 64
   messages. If questions filled it, the first copy or paste after the app wakes would end the app, with

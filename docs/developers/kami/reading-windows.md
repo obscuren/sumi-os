@@ -5,13 +5,14 @@ audience: developers
 subsystem: kami
 topic: reading-windows
 status: current
-verified_at: "9930cf8c0f64f6e5cc858bee74c83ac99fa3883a"
+verified_at: "541812c1994b59bf0fa8d0ec468b14a2954625e6"
 order: 22
 sources:
   - user-std/appd/src/recipes/bundle.rs
   - user-std/kokoro/src/app_skills.rs
   - user-std/kami/src/runtime/reading.rs
   - user-std/kami/src/runtime/reading/tests.rs
+  - user-std/kami/src/runtime/reading/tests/keyed.rs
   - user-std/kami/src/runtime.rs
   - user-std/sumi-exchange/src/wire.rs
   - user-std/sumi-exchange/src/semantics.rs
@@ -49,7 +50,11 @@ Adding a recipe changes neither your description nor your access
 to other windows.
 
 **Keep using `windows`, `read` and `find` for these tasks.** The
-`Reader::point` and `Reader::light` methods are internal to Kokoro.
+`Reader::find_with_keys`, `Reader::point` and `Reader::light` methods
+are internal to Kokoro. Ordinary `find` returns the same cells and
+totals whether the window supports [row keys](../../reference/kami/description-limits.md#row-keys-in-a-search-answer)
+or not. If you implement a table, give each row a stable, distinct
+[`Rows::key`](table.md) that follows it through a sort.
 The broker allows pointing only after that instance receives the
 whole description of a window that supports it. A search or the list
 of windows alone gives no such access. If either the app or the broker
@@ -60,7 +65,7 @@ for a deliberate choice of an accepted number. It can switch desktops,
 bring the window forward and scroll to the item. The app receives no
 command and keeps its selection.
 
-**Do not send either message directly.** An older broker may end the
+**Do not send these messages directly.** An older broker may end the
 sending app and lose unsaved work. See the
 [framework limits](../../reference/kami/description-limits.md#numbered-marks).
 
@@ -226,7 +231,9 @@ give the library a list of windows, a snapshot or search results. The
 The tests of `Reader` itself have a desktop from a script
 (`user-std/kami/src/runtime/reading/tests.rs`), and those of the desktop's side an app from a script
 (`user-std/appd/src/reads/tests.rs`). In a guest `kokoro-check` has Kokoro read the terminal's window. It
-also asks Print Shop, a Kami app, and does not look at that answer.
+also asks Print Shop, a Kami app. The initial read leaves that reply
+unchecked. The separate [search in step 8](../../engineering/assistant/model-checks.md#kokoro-check)
+checks for order 4711, its total and the count of matching rows.
 
 ## Related pages
 

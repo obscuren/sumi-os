@@ -4,6 +4,8 @@ use super::*;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use sumi_exchange::semantics::{Node, PART, Role, Spot, TOTAL};
 
+mod keyed;
+
 const S: u64 = 1_000_000_000;
 const SESSION: u64 = 3;
 type Log = Rc<RefCell<Vec<String>>>;
@@ -1131,6 +1133,20 @@ fn a_light_comes_after_its_marks_and_needs_no_answer() {
     assert_eq!(
         desk.asked(),
         [Message::Light(4, 1, false), Message::Light(9, 0, false)]
+    );
+}
+#[test]
+fn clearing_a_highlight_cannot_cancel_a_click_behind_a_search() {
+    let desk = Desk::default();
+    desk.support(4);
+    desk.find(9, question());
+    desk.light(4, 2, true);
+    desk.light(4, 0, true);
+    assert_eq!(desk.asked(), [Message::Seek(2, 9, 0, question())]);
+    desk.end_first();
+    assert_eq!(
+        desk.asked(),
+        [Message::Light(4, 2, true), Message::Light(4, 0, false)]
     );
 }
 #[test]

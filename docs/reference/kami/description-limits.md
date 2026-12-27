@@ -5,7 +5,7 @@ audience: reference
 subsystem: kami
 topic: description-limits
 status: current
-verified_at: "9930cf8c0f64f6e5cc858bee74c83ac99fa3883a"
+verified_at: "541812c1994b59bf0fa8d0ec468b14a2954625e6"
 order: 10
 sources:
   - crates/sumi-style/src/lib.rs
@@ -31,9 +31,11 @@ sources:
   - user-std/kami/src/runtime/pointing/tests.rs
   - user-std/kami/src/runtime/reading.rs
   - user-std/kami/src/runtime/reading/tests.rs
+  - user-std/kami/src/runtime/reading/tests/keyed.rs
   - user-std/kami/src/runtime/describing.rs
   - user-std/kami/src/runtime/describing/tests.rs
   - user-std/kami/src/runtime/finding.rs
+  - user-std/kami/src/runtime/finding/tests.rs
   - user-std/sumi-exchange/src/find.rs
   - user-std/sumi-exchange/src/find/engine.rs
   - user-std/sumi-exchange/src/find/parts.rs
@@ -42,6 +44,7 @@ sources:
   - user-std/appd/src/reads.rs
   - user-std/appd/src/reads/pointing.rs
   - user-std/appd/src/reads/tests/pointing.rs
+  - user-std/appd/src/reads/tests/keyed.rs
   - user-std/appd/src/admission.rs
   - user-std/windowd/src/program/hub/scope.rs
   - user-std/windowd/src/start.rs
@@ -255,7 +258,7 @@ does, `appd` makes `NoAnswer` of it.
 
 ## A search in a table
 
-`appd` asks with `Find`, and the app answers with `Found` or `ReadFailed`. The reasons are those above, and
+`appd` asks with `Find` or `FindWithKeys`, and the app answers with `Found` or `ReadFailed`. The reasons are those above, and
 `NotDescribed` is also that no row of this table can be told. A new search ends the one before with `NoAnswer`.
 
 | What | Limit | Beyond it |
@@ -276,10 +279,46 @@ seconds. For the first part `appd` waits 3 seconds, and 1 more for the others.
 
 ### Row keys in a search answer
 
-`Find` and `Seek` still use `SFA1`. The internal `sumi-exchange::find`
-module can also encode and check `SFA2` for a
+`Reader::find`, `Seek` and `Find` always use `SFA1`. The internal
+`Reader::find_with_keys` can also receive `SFA2` for a
 [page of live rows](../../internals/kami/describing-windows.md#which-order-did-a-search-find).
-No desktop message requests this format yet.
+
+**Negotiation.** A keyed offer ends a complete `SMT2` description with
+record 133, length 1, payload byte 1, immediately followed by
+[record 132](#numbered-marks) in the same part. A repeated, malformed
+or misplaced offer invalidates the description. `Snapshot::parts_with_offer`
+returns the parts and the offer that fit. `Offer::Keyed` falls back to
+`Pointing` and then `Plain` before dropping any content. A broker that
+does not recognise 133 omits it when re-encoding.
+
+**Requests.** The reader sends `SeekWithKeys` (`SX01` tag 79) to
+`appd`. The broker sends `FindWithKeys` (tag 78) to the owner.
+After the tag come the request serial, session, generation and window
+(four nonzero little-endian `u64` fields), the zero-based part
+(`u16`, little-endian) and the ordinary encoded `Query`.
+Each side repeats its own serial, surface and question for each
+successive part. The replies use `Found` and `SeekPart` as before.
+
+**Eligibility.** The broker requires a successful complete delivery
+with the keyed offer to the same live reader for this owner and
+surface. Both `reads_windows` and `points` are required. The foreground
+and lock checks of [D7u](../../invariants.md) apply throughout.
+Missing rights or a missing grant give `Denied`, a stale target can
+give `Gone`, and a live grant without keyed support gives `NotDescribed`.
+The search grants no authority.
+
+**Reader.** Kami remembers the identities and offers from up to
+eight complete descriptions. An
+internal search after a pointing-only or plain read uses `Seek` and
+returns empty keys. A new read of the same window retires the earlier
+keyed offer at the broker. Without a complete read of this generation
+on the current desktop, or after a reread in the queue fails, Kami
+returns `NotDescribed` locally for a valid `find_with_keys` request.
+A reread refused with `Busy` before it enters the queue changes nothing.
+A failed keyed request never starts a second search automatically.
+If the search returns `NotDescribed`, Kami waits for a new description
+before trying `find_with_keys` again. The reader can still highlight
+and follow marks the window already accepted.
 
 Each part starts with the four ASCII bytes `SFA1` or `SFA2`, a zero-based
 part number (`u16`) and the total part count (`u16`). All integers are
@@ -387,7 +426,10 @@ except the fixed root, which cannot be marked.
 window, node or mark number. A reply with an unrequested or repeated
 number also gives `Bad`. Up to eight requests awaiting replies, including
 the one in progress, share the reader queue. A ninth gives `Busy`.
-`Reader::light` ignores window zero and keeps up to eight pending
+`Reader::light` ignores window zero. Number zero clears the highlight
+even with `bring` set. It does not replace a pending scroll for
+that window. The queue limit below still applies.
+The reader keeps up to eight pending
 highlights separately. For each window it retains the latest highlight
 and the latest scroll request, dropping the oldest highlight on overflow.
 A nonzero request with `bring` has a separate local limit of one second
@@ -395,7 +437,7 @@ from the reader's first turn after the call, including any wait behind
 a search. On expiry the reader drops it without sending it.
 
 A temporary read failure (`Busy`, `NotNow` or `NoAnswer`) leaves a
-previous offer for that window and generation in place. The reader
+previous pointing offer for that window and generation in place. The reader
 also remembers up to eight windows with accepted marks for clearing.
 If a later list omits one or eight more reads displace its offer, the
 reader can still send an empty list. The same applies when a new layout

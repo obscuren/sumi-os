@@ -1,11 +1,11 @@
 //! Include the last handoff to the channel. Preparing a reply does not deliver it.
 use super::*;
 use sumi_exchange::{
-    semantics::Spot,
+    semantics::{Offer, Spot},
     wire::{Mark, Message::*},
 };
 
-fn send(reads: &mut Reads, told: Option<Told>, ok: bool) -> Vec<Told> {
+pub(super) fn send(reads: &mut Reads, told: Option<Told>, ok: bool) -> Vec<Told> {
     deliver(reads, told, ok).0
 }
 fn deliver(reads: &mut Reads, told: Option<Told>, ok: bool) -> (Vec<Told>, Option<Bring>) {
@@ -30,7 +30,7 @@ fn point() -> Message {
         }],
     )
 }
-fn describe(reads: &mut Reads, machine: &Machine, rows: u64, offer: bool) -> Told {
+pub(super) fn describe(reads: &mut Reads, machine: &Machine, rows: u64, offer: Offer) -> Told {
     reads.describes(SHOP);
     let request = asks(reads, Read(3, 40, 0), machine);
     let (SHOP, Describe(serial, 40, 0)) = request else {
@@ -45,11 +45,8 @@ fn describe(reads: &mut Reads, machine: &Machine, rows: u64, offer: bool) -> Tol
         1,
         rows,
     );
-    let parts = if offer {
-        s.parts_with_pointing().unwrap().0
-    } else {
-        s.parts().unwrap()
-    };
+    let (parts, sent) = s.parts_with_offer(offer).unwrap();
+    assert_eq!(sent, offer);
     for bytes in parts {
         let told = reads
             .message(SHOP, None, false, &Described(serial, bytes), machine)
@@ -66,7 +63,7 @@ fn describe(reads: &mut Reads, machine: &Machine, rows: u64, offer: bool) -> Tol
 }
 fn ready(machine: &Machine) -> Reads {
     let mut reads = Reads::default();
-    let last = describe(&mut reads, machine, 1, true);
+    let last = describe(&mut reads, machine, 1, Offer::Pointing);
     assert!(!reads.was_read(KOKORO, 40, 43));
     let sent = send(&mut reads, Some(last), true);
     let [(KOKORO, ReadPart(3, bytes))] = sent.as_slice() else {
@@ -126,7 +123,7 @@ fn pointing_needs_the_last_successfully_delivered_part() {
     for ok in [false, true] {
         let m = Machine::new();
         let mut r = Reads::default();
-        let first = describe(&mut r, &m, 300, true);
+        let first = describe(&mut r, &m, 300, Offer::Pointing);
         send(&mut r, Some(first), true);
         assert!(r.read.is_some());
         for at in 1..32 {
@@ -148,7 +145,7 @@ fn an_app_that_does_not_describe_gets_no_marks() {
     let m = Machine::new();
     let mut r = Reads::default();
     assert_eq!(asks(&mut r, point(), &m), no(7, ReadError::NotDescribed));
-    let last = describe(&mut r, &m, 1, false);
+    let last = describe(&mut r, &m, 1, Offer::Plain);
     send(&mut r, Some(last), true);
     assert_eq!(asks(&mut r, point(), &m), no(7, ReadError::NotDescribed));
     assert_eq!(
@@ -568,10 +565,8 @@ fn the_driver_uses_the_live_readers_lease_and_the_exact_delivered_target() {
     in_order(
         bring,
         &[
-            "let(i,client)=self.clients.iter().find(|(_,c)|c.peer==who)?;",
-            "letchild=children.get(i)?;",
-            "child.instance==*i&&peer(child)==who&&child.running_now()",
-            "matches!(wait_one(raw(&client.exchange),SIG_PEER_CLOSED,0),Err(Error::TimedOut))",
+            // The shared helper is checked in the_driver_checks_the_actual_job_and_exchange_for_each_peer.
+            "letlive=|who|live_child(&self.clients,children,who);",
             "lettarget=request.surface;",
             "if!desk.protected&&letSome(reader)=live(request.reader)&&letSome(owner)=live(request.owner)",
             "&&letOk(place)=reader.place()&&place.connected()",
@@ -626,7 +621,7 @@ fn a_clear_waits_for_room_and_cannot_erase_a_new_list() {
         let t = r.expire(next);
         assert_eq!(send(&mut r, t, true), clear);
         assert_eq!(r.deadline(), u64::MAX);
-        let last = describe(&mut r, &m, 1, true);
+        let last = describe(&mut r, &m, 1, Offer::Pointing);
         send(&mut r, Some(last), true);
         placed(&mut r, &m);
         let t = r.expire(next + S);
@@ -669,7 +664,7 @@ fn a_later_successful_point_replaces_a_stalled_clear() {
     send(&mut r, lock, false);
     let at = r.deadline();
     assert!(at < u64::MAX);
-    let last = describe(&mut r, &m, 1, true);
+    let last = describe(&mut r, &m, 1, Offer::Pointing);
     send(&mut r, Some(last), true);
     placed(&mut r, &m);
     let t = r.expire(at);

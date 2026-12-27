@@ -94,6 +94,11 @@ pub enum Message {
     /// As `Find`, from a reader to the broker, with [`WindowRow::window`].
     Seek(u64, u64, u16, Query),
     SeekPart(u64, Vec<u8>),
+    /// Like `Find` after a keyed offer. Each part names the exact surface that was read.
+    /// `Found` may carry either a plain answer or one with row keys.
+    FindWithKeys(u64, Surface, u16, Query),
+    /// As `FindWithKeys`, from a reader to the broker. The reply still uses `SeekPart`.
+    SeekWithKeys(u64, Surface, u16, Query),
 }
 /// It says how much there is, and never a text, a title or the bytes of an answer. What has no line of its own
 /// here goes by its number.
@@ -117,6 +122,12 @@ impl fmt::Debug for Message {
             Read(n, window, part) => return write!(f, "Read({n}, {window}, {part})"),
             Find(n, window, part, q) => return write!(f, "Find({n}, {window}, {part}, {q:?})"),
             Seek(n, window, part, q) => return write!(f, "Seek({n}, {window}, {part}, {q:?})"),
+            FindWithKeys(n, surface, part, _) => {
+                return write!(f, "FindWithKeys({n}, {}, {part})", surface.window);
+            }
+            SeekWithKeys(n, surface, part, _) => {
+                return write!(f, "SeekWithKeys({n}, {}, {part})", surface.window);
+            }
             ReadFailed(n, why) => return write!(f, "ReadFailed({n}, {why:?})"),
             Point(n, window, marks) => {
                 return write!(f, "Point({n}, {window}, {} marks)", marks.len());
@@ -323,14 +334,16 @@ fn write_mark(b: &mut Vec<u8>, mark: &Mark) -> Result<()> {
     }
     Ok(())
 }
-fn request(b: &mut &[u8]) -> Result<Request> {
-    let surface = Surface {
+fn read_surface(b: &mut &[u8]) -> Result<Surface> {
+    Ok(Surface {
         session: number(b)?,
         generation: number(b)?,
         window: number(b)?,
-    };
+    })
+}
+fn request(b: &mut &[u8]) -> Result<Request> {
     let q = Request {
-        surface,
+        surface: read_surface(b)?,
         revision: number(b)?,
         node: number(b)?,
         action: get::<1>(b)?[0],
@@ -417,12 +430,15 @@ impl Message {
             Pointed(..) => 54,
             Light(..) => 55,
             // Assistant round 3 reserves 56–58 for Ask Kokoro.
-            // Round 4 reserves 59–69 for actions. Search uses 70–74 and leaves 75 free.
+            // Round 4 reserves 59–69 for actions.
             Finds => 70,
             Find(..) => 71,
             Found(..) => 72,
             Seek(..) => 73,
             SeekPart(..) => 74,
+            // Leave 75–77 free.
+            FindWithKeys(..) => 78,
+            SeekWithKeys(..) => 79,
         });
         match self {
             Start(n) | Fetch(n) | FetchRich(n) | Offered(n) | Accepted(n) | Selected(n)
@@ -479,6 +495,16 @@ impl Message {
                 }
                 b.extend(n.to_le_bytes());
                 b.extend(window.to_le_bytes());
+                b.extend(part.to_le_bytes());
+                q.write(&mut b)?
+            }
+            FindWithKeys(n, s, part, q) | SeekWithKeys(n, s, part, q) => {
+                if *n == 0 || !s.valid() {
+                    return Err(Error::Invalid);
+                }
+                for id in [*n, s.session, s.generation, s.window] {
+                    b.extend(id.to_le_bytes());
+                }
                 b.extend(part.to_le_bytes());
                 q.write(&mut b)?
             }
@@ -696,6 +722,17 @@ impl Message {
                     Find(id, window, part, q)
                 } else {
                     Seek(id, window, part, q)
+                }
+            }
+            78 | 79 => {
+                let id = number(&mut b)?;
+                let surface = read_surface(&mut b)?;
+                let part = u16::from_le_bytes(get(&mut b)?);
+                let q = Query::read(&mut b)?;
+                if tag == 78 {
+                    FindWithKeys(id, surface, part, q)
+                } else {
+                    SeekWithKeys(id, surface, part, q)
                 }
             }
             _ => return Err(Error::Invalid),
@@ -1101,12 +1138,85 @@ mod tests {
         ] {
             assert!(wrong.encode().is_err(), "{wrong:?}");
         }
-        // Ask Kokoro and actions stay reserved. Search still ends at 74.
+        // Ask Kokoro and actions stay reserved. Keyed searches leave 75–77 free.
         for tag in (56..=69).chain(75..=77) {
             assert_eq!(
                 Message::decode(&[b'S', b'X', b'0', b'1', tag]),
                 Err(Error::Invalid)
             );
+        }
+    }
+    #[test]
+    fn a_keyed_search_names_the_exact_surface_and_keeps_the_query_private() {
+        use crate::find::{Filter, PAGE, Test, Value};
+        let surface = Surface {
+            session: 8,
+            generation: u64::MAX,
+            window: 10,
+        };
+        let q = Query {
+            table: 11,
+            first: PAGE,
+            filters: (1..=4)
+                .map(|column| Filter {
+                    column,
+                    test: Test::Contains,
+                    value: Value::Text("Heron   ".repeat(32)),
+                })
+                .collect(),
+            ..Query::default()
+        };
+        let plain = Find(7, 10, u16::MAX, q.clone()).encode().unwrap();
+        type Search = fn(u64, Surface, u16, Query) -> Message;
+        let requests: [(u8, Search, &str); 2] = [
+            (78, FindWithKeys, "FindWithKeys(7, 10, 65535)"),
+            (79, SeekWithKeys, "SeekWithKeys(7, 10, 65535)"),
+        ];
+        for (tag, request, debug) in requests {
+            let msg = request(7, surface, u16::MAX, q.clone());
+            assert_eq!(format!("{msg:?}"), debug);
+            assert_eq!(format!("{msg:#?}"), debug);
+            let bytes = msg.encode().unwrap();
+            let mut expected = b"SX01".to_vec();
+            expected.push(tag);
+            for id in [7, 8, u64::MAX, 10] {
+                expected.extend(id.to_le_bytes());
+            }
+            // Same part number and validated query as Find, after the exact surface.
+            expected.extend(&plain[21..]);
+            assert_eq!(bytes, expected);
+            assert_eq!(Message::decode(&bytes), Ok(msg));
+            for cut in 0..bytes.len() {
+                assert!(Message::decode(&bytes[..cut]).is_err());
+            }
+            expected.push(0);
+            assert_eq!(Message::decode(&expected), Err(Error::Invalid));
+            // Serial, session, generation, window and table each have to be nonzero.
+            for at in [5, 13, 21, 29, 39] {
+                let mut bad = bytes.clone();
+                bad[at..at + 8].fill(0);
+                assert_eq!(Message::decode(&bad), Err(Error::Invalid));
+            }
+            assert_eq!(
+                request(0, surface, 0, q.clone()).encode(),
+                Err(Error::Invalid)
+            );
+            for clear in [
+                |s: &mut Surface| s.session = 0,
+                |s: &mut Surface| s.generation = 0,
+                |s: &mut Surface| s.window = 0,
+            ] {
+                let mut s = surface;
+                clear(&mut s);
+                assert_eq!(request(7, s, 0, q.clone()).encode(), Err(Error::Invalid));
+            }
+            let mut bad = q.clone();
+            bad.first += 1;
+            assert_eq!(request(7, surface, 0, bad).encode(), Err(Error::TooLarge));
+            let mut bad = bytes;
+            let first = bad.len() - 7;
+            bad[first..first + 2].copy_from_slice(&(PAGE + 1).to_le_bytes());
+            assert_eq!(Message::decode(&bad), Err(Error::TooLarge));
         }
     }
     #[test]

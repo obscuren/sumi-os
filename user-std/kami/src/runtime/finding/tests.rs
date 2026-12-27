@@ -4,21 +4,30 @@ use super::{super::describing::Shown, super::*, *};
 use crate::table::{Amount, Picked, RowData, Sort, Version};
 use std::cell::Cell;
 use sumi_exchange::{
-    find::{Assembler, By, Filter, Found, Test, Value},
-    semantics::{Role, Snapshot, Surface, Worth},
+    find::{Assembler, By, Filter, Found, KeyedAssembler, Test, Value},
+    semantics::{Role, Snapshot, Spot, Worth},
+    wire::Mark,
 };
 
 const MS: u64 = 1_000_000;
 const NUMBER: u64 = 1;
 const TOTAL: u64 = 2;
 const COST: u64 = 3;
+const SURFACE: Surface = Surface {
+    session: 1,
+    generation: 104,
+    window: 4,
+};
 const SHOWN: Shown = Shown {
     size: Some((400, 300, 1)),
     on_desk: true,
 };
 /// Each row that is read takes so long.
+#[derive(Clone)]
 struct Orders {
     version: Version,
+    keys: Vec<u64>,
+    key_reads: Cell<usize>,
     totals: Vec<i64>,
     clock: Rc<Cell<u64>>,
     row: u64,
@@ -34,13 +43,14 @@ impl crate::table::Rows for Orders {
         self.version
     }
     fn key(&self, at: usize) -> u64 {
-        at as u64 + 1
+        self.key_reads.set(self.key_reads.get() + 1);
+        self.keys[at]
     }
     fn row(&self, at: usize) -> RowData {
         let took = if at < self.slow { self.row } else { 10 * MS };
         self.clock.set(self.clock.get() + took);
         RowData::default()
-            .cell(NUMBER, format!("{}{}", self.first, at + 1))
+            .cell(NUMBER, format!("{}{}", self.first, self.totals[at]))
             .cell(TOTAL, format!("€ {}", self.totals[at]))
             .cell(COST, "secret")
     }
@@ -60,6 +70,7 @@ struct Shop {
     /// No column is told.
     none: State<bool>,
     scene: Scene,
+    surface: Surface,
     shown: Shown,
 }
 impl Shop {
@@ -68,6 +79,8 @@ impl Shop {
         let clock = Rc::new(Cell::new(1_000 * MS));
         let orders = State::new(Rc::new(Orders {
             version: Version::new(),
+            keys: (1..=rows as u64).collect(),
+            key_reads: Cell::new(0),
             totals: (1..=rows).collect(),
             clock: clock.clone(),
             row,
@@ -123,16 +136,12 @@ impl Shop {
             note,
             none,
             scene,
+            surface: SURFACE,
             shown: SHOWN,
         }
     }
     fn described(&mut self) -> Snapshot {
-        let window = Surface {
-            session: 1,
-            generation: 104,
-            window: 4,
-        };
-        self.scene.describe(window).unwrap()
+        self.scene.describe(self.surface).unwrap()
     }
     /// The number of a node with this name.
     fn number(&mut self, role: Role, label: &str) -> u64 {
@@ -150,18 +159,30 @@ impl Shop {
         }
     }
     fn ask(&mut self, serial: u64, part: u16, q: &Query) {
+        self.request(serial, part, q, None)
+    }
+    fn request(&mut self, serial: u64, part: u16, q: &Query, keyed: Option<Surface>) {
         let asked = Asked {
             serial,
-            window: 4,
+            window: keyed.unwrap_or(SURFACE).window,
             part,
         };
-        let windows = [Target::new(&mut self.scene, 1, (104, 4), self.shown)];
+        let windows = [Target {
+            scene: &mut self.scene,
+            surface: self.surface,
+            shown: self.shown,
+        }];
         let now = self.clock.get();
-        self.finding.ask(asked, q.clone(), windows, false, now)
+        self.finding
+            .ask(asked, q.clone(), keyed, windows, false, now)
     }
     fn turn(&mut self) {
         let clock = self.clock.clone();
-        let windows = [Target::new(&mut self.scene, 1, (104, 4), self.shown)];
+        let windows = [Target {
+            scene: &mut self.scene,
+            surface: self.surface,
+            shown: self.shown,
+        }];
         self.finding.turn(windows, false, || clock.get())
     }
     /// What it says now, as it goes over the channel.
@@ -202,27 +223,273 @@ impl Shop {
         found.answers(q).unwrap();
         found
     }
+    /// Finish an opt-in search, checking both the wire format and the original question.
+    fn keyed_answer(
+        &mut self,
+        q: &Query,
+        format: &[u8; 4],
+    ) -> (sumi_exchange::find::Answer, PageKeys) {
+        while self.finding.walk.is_some() {
+            self.turn()
+        }
+        let mut set = KeyedAssembler::new(q).unwrap();
+        for n in 0.. {
+            if n > 0 {
+                self.request(7, n, q, Some(SURFACE))
+            }
+            let Some(Message::Found(7, part)) = self.says() else {
+                panic!("no answer")
+            };
+            assert!(part.starts_with(format));
+            if let Some(reply) = set.push(&part).unwrap() {
+                assert_eq!((self.says(), self.finding.deadline()), (None, u64::MAX));
+                return reply;
+            }
+        }
+        unreachable!()
+    }
     fn refused(&mut self, q: &Query) -> Refused {
         self.ask(7, 0, q);
         self.answer(7, q).0.err().unwrap()
     }
     /// The app has other rows from now on.
     fn change(&mut self, change: impl FnOnce(&mut Orders)) {
-        let old = self.orders.get();
-        let mut new = Orders {
-            version: old.version,
-            totals: old.totals.clone(),
-            clock: old.clock.clone(),
-            row: old.row,
-            slow: old.slow,
-            first: old.first.clone(),
-        };
+        let mut new = (*self.orders.get()).clone();
         change(&mut new);
         self.orders.update(|orders| *orders = Rc::new(new))
     }
 }
 fn failed(serial: u64, why: ReadError) -> Option<Message> {
     Some(Message::ReadFailed(serial, why))
+}
+
+#[test]
+fn only_the_page_gets_keys_from_the_rows_before_the_sort() {
+    let mut shop = Shop::new(5_000, MS / 50);
+    // Two offscreen orders with identical public cells.
+    shop.change(|o| {
+        o.totals[4898] = 4900;
+        o.keys[4898] = 90_001;
+        o.keys[4899] = 90_002;
+    });
+    shop.scene.update(400, 300, 1).unwrap();
+    let q = Query {
+        skip: 100,
+        keep: true,
+        ..shop.largest()
+    };
+    let original = shop.orders.get();
+    shop.request(7, 0, &q, Some(SURFACE));
+    shop.turn();
+    assert!(shop.finding.walk.is_some());
+    original.key_reads.set(0);
+    shop.change(|o| {
+        o.keys.reverse();
+        o.totals.reverse();
+    });
+    let (answer, keys) = shop.keyed_answer(&q, b"SFA2");
+    let found = answer.unwrap();
+    assert!(found.kept && found.rows.len() == 5_000);
+    let page = found.page(&q);
+    assert_eq!(page[0], page[1]);
+    assert_eq!(page[0][1].text, "€ 4900");
+    assert!(found.rows.iter().all(|row| row.len() == 2));
+    assert_eq!(keys.as_slice(), [Some(90_001), Some(90_002)]);
+    assert_eq!(original.key_reads.get(), 2);
+
+    // A real mark can bring the first order into view after the sort.
+    let marks = [Mark {
+        number: 1,
+        spot: Spot {
+            node: q.table,
+            key: keys.as_slice()[0],
+        },
+    }];
+    let in_view = |s: Snapshot| {
+        s.nodes
+            .iter()
+            .any(|n| n.key == Some(90_001) && n.bounds.is_some())
+    };
+    assert!(!in_view(shop.described()));
+    assert_eq!(shop.scene.point(&marks), [1]);
+    shop.scene.light(1, true);
+    assert!(in_view(shop.described()));
+    assert!(shop.picked.get().keys.is_empty());
+    shop.change(|o| {
+        let at = o.keys.iter().position(|&k| k == 90_001).unwrap();
+        o.totals.remove(at);
+        o.keys.remove(at);
+        o.version = Version::new();
+    });
+    shop.scene.update(400, 300, 1).unwrap();
+    assert!(shop.scene.point(&marks).is_empty());
+}
+
+#[test]
+fn groups_refusals_and_partial_answers_stay_plain() {
+    let mut shop = Shop::new(100, 0);
+    let q = shop.largest();
+    let grouped = Query {
+        group: Some((shop.number(Role::Header, "Order"), None)),
+        sort: None,
+        ..q.clone()
+    };
+    shop.request(7, 0, &grouped, Some(SURFACE));
+    let (answer, keys) = shop.keyed_answer(&grouped, b"SFA1");
+    assert!(answer.unwrap().complete && keys.as_slice().is_empty());
+    let absent = Query {
+        table: 9999,
+        ..q.clone()
+    };
+    shop.request(7, 0, &absent, Some(SURFACE));
+    let (answer, keys) = shop.keyed_answer(&absent, b"SFA1");
+    assert_eq!(answer.err(), Some(Refused::NoTable));
+    assert!(keys.as_slice().is_empty());
+
+    let mut shop = Shop::new(5_000, 2 * MS);
+    let q = shop.largest();
+    shop.request(7, 0, &q, Some(SURFACE));
+    let (answer, keys) = shop.keyed_answer(&q, b"SFA1");
+    assert!(!answer.unwrap().complete && keys.as_slice().is_empty());
+    shop.request(7, 0, &q, Some(SURFACE));
+    shop.turn();
+    shop.place.set((true, true));
+    let (answer, keys) = shop.keyed_answer(&q, b"SFA1");
+    assert_eq!(answer.err(), Some(Refused::Private));
+    assert!(keys.as_slice().is_empty());
+}
+
+#[test]
+fn a_replacement_cannot_begin_continue_or_collect_a_keyed_search() {
+    let mut shop = Shop::new(5_000, MS / 50);
+    let q = Query {
+        keep: true,
+        ..shop.largest()
+    };
+    for replacement in [
+        Surface {
+            generation: 105,
+            ..SURFACE
+        },
+        Surface {
+            session: 2,
+            ..SURFACE
+        },
+        Surface {
+            window: 5,
+            ..SURFACE
+        },
+    ] {
+        shop.surface = replacement;
+        shop.request(7, 0, &q, Some(SURFACE));
+        assert_eq!(shop.says(), failed(7, ReadError::Gone));
+        shop.surface = SURFACE;
+        shop.request(8, 0, &q, Some(SURFACE));
+        shop.turn();
+        assert!(shop.finding.walk.is_some());
+        shop.surface = replacement;
+        shop.turn();
+        assert_eq!(shop.says(), failed(8, ReadError::Gone));
+
+        shop.surface = SURFACE;
+        shop.request(9, 0, &q, Some(SURFACE));
+        while shop.finding.walk.is_some() {
+            shop.turn()
+        }
+        assert!(matches!(shop.says(), Some(Message::Found(9, _))));
+        assert!(shop.finding.kept.is_some());
+        shop.surface = replacement;
+        // Even a follow-up that names the new generation cannot collect the old parts.
+        let next = if replacement.window == SURFACE.window {
+            replacement
+        } else {
+            SURFACE
+        };
+        shop.request(9, 1, &q, Some(next));
+        assert_eq!(shop.says(), failed(9, ReadError::Gone));
+        assert_eq!(shop.finding.deadline(), u64::MAX);
+    }
+}
+
+#[test]
+fn cached_parts_match_the_question_kind_serial_and_next_part() {
+    let mut shop = Shop::new(5_000, 0);
+    let q = Query {
+        keep: true,
+        ..shop.largest()
+    };
+    let other = Query {
+        skip: 1,
+        ..q.clone()
+    };
+    let keyed = Some(SURFACE);
+    for (first, next, serial, n, query) in [
+        (keyed, None, 7, 1, &q),
+        (None, keyed, 7, 1, &q),
+        (keyed, keyed, 7, 1, &other),
+        (keyed, keyed, 8, 1, &q),
+        (keyed, keyed, 7, 2, &q),
+    ] {
+        shop.request(7, 0, &q, first);
+        shop.turn();
+        let Some(Message::Found(7, part)) = shop.says() else {
+            panic!("no first part")
+        };
+        assert!(part.starts_with(if first.is_some() { b"SFA2" } else { b"SFA1" }));
+        assert!(shop.finding.kept.is_some());
+        shop.request(serial, n, query, next);
+        assert_eq!(shop.says(), failed(serial, ReadError::NoAnswer));
+        assert_eq!(shop.finding.deadline(), u64::MAX);
+    }
+    // On the old Find wire only the query of part zero counts.
+    shop.ask(7, 0, &q);
+    shop.turn();
+    assert!(matches!(shop.says(), Some(Message::Found(7, _))));
+    shop.ask(7, 1, &other);
+    assert!(matches!(shop.says(), Some(Message::Found(7, part)) if part.starts_with(b"SFA1")));
+}
+
+#[test]
+fn a_keyed_search_can_be_cancelled_hidden_or_expire() {
+    let mut shop = Shop::new(5_000, MS / 50);
+    let q = Query {
+        keep: true,
+        ..shop.largest()
+    };
+    shop.request(7, 0, &q, Some(SURFACE));
+    shop.turn();
+    shop.ask(8, 0, &q);
+    assert_eq!(shop.says(), failed(7, ReadError::NoAnswer));
+    shop.request(9, 0, &q, Some(SURFACE));
+    assert_eq!(shop.says(), failed(8, ReadError::NoAnswer));
+    // Closing an auxiliary window discards even a part already queued to send.
+    for part in [0, 1] {
+        if part == 1 {
+            shop.request(9, 0, &q, Some(SURFACE));
+        }
+        while shop.finding.walk.is_some() {
+            shop.turn()
+        }
+        if part == 1 {
+            assert!(matches!(shop.says(), Some(Message::Found(9, _))));
+            shop.request(9, 1, &q, Some(SURFACE));
+        }
+        assert!(matches!(
+            shop.finding.say.front(),
+            Some((4, Message::Found(9, _)))
+        ));
+        shop.finding.hidden(4);
+        assert_eq!(shop.says(), failed(9, ReadError::NotNow));
+        assert_eq!(shop.finding.deadline(), u64::MAX);
+    }
+    shop.request(10, 0, &q, Some(SURFACE));
+    while shop.finding.walk.is_some() {
+        shop.turn()
+    }
+    assert!(matches!(shop.says(), Some(Message::Found(10, _))));
+    shop.clock.set(shop.clock.get() + 2_000 * MS);
+    shop.request(10, 1, &q, Some(SURFACE));
+    assert_eq!(shop.says(), failed(10, ReadError::NoAnswer));
 }
 
 #[test]
@@ -349,7 +616,10 @@ fn a_changed_table_does_not_mix() {
     }
     // The person sorts them, or a row is selected. That is no change, and no row is met twice or never.
     begin(&mut shop, &q);
-    shop.change(|orders| orders.totals.reverse());
+    shop.change(|orders| {
+        orders.totals.reverse();
+        orders.keys.reverse();
+    });
     shop.picked.set(Picked {
         keys: [3].into(),
         ..Picked::default()
@@ -603,6 +873,9 @@ fn a_search_goes_on_only_when_nothing_waits() {
         "let Some(key) = self.events.wait(until)? else {",
         "self.search(main, app.prepared()); return Ok(None); };",
         "Some(Message::Find(serial, window, part, query)) => {",
+        "self.find(asked, query, None, main, ending)",
+        "Some(Message::FindWithKeys(serial, surface, part, query)) => {",
+        "self.find(asked, query, Some(surface), main, ending)",
     ];
     assert!(steps.map(place).is_sorted());
     // Else it would never be woken for the next slice, and a hidden window would go on.

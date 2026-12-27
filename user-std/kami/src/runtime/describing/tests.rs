@@ -1,6 +1,6 @@
 //! `appd` asks here as it will: part 0, then the others one after the other.
 use super::*;
-use sumi_exchange::semantics::{Assembler, PART, Snapshot, TOTAL};
+use sumi_exchange::semantics::{Assembler, Offer, PART, Snapshot, TOTAL};
 use sumi_proto::window::{NORMAL, OBSCURED, VISIBLE};
 
 const S: u64 = 1_000_000_000;
@@ -88,10 +88,28 @@ fn a_request_gets_the_window_it_names() {
         let windows = [target(&mut main, 4), target(&mut extra, 9)];
         let answer = app.answer(asked(7, window, 0), windows, false, S);
         let mut set = Assembler::new(surface(window));
-        let (snapshot, pointing) = set.push_with_pointing(&part(answer)).unwrap().unwrap();
+        let bytes = part(answer);
+        let (snapshot, pointing) = set.push_with_pointing(&bytes).unwrap().unwrap();
         assert!(pointing);
+        let (_, offer) = Assembler::new(surface(window))
+            .push_with_offer(&bytes)
+            .unwrap()
+            .unwrap();
+        assert_eq!(offer, Offer::Keyed);
         assert_eq!(snapshot.surface, surface(window));
         assert_eq!(labels(&snapshot), [text]);
+    }
+}
+#[test]
+fn a_replacement_does_not_finish_the_old_description() {
+    let mut app = Describing::default();
+    let mut scene = long(&State::new("before".to_owned()));
+    for (session, generation) in [(1, 105), (2, 104)] {
+        part(app.answer(asked(7, 4, 0), [target(&mut scene, 4)], false, S));
+        let replacement = Target::new(&mut scene, session, (generation, 4), SHOWN);
+        let answer = app.answer(asked(7, 4, 1), [replacement], false, S);
+        assert_eq!(answer, Message::ReadFailed(7, ReadError::Gone));
+        assert_eq!(app.deadline(), u64::MAX);
     }
 }
 #[test]
@@ -432,10 +450,11 @@ fn a_window_that_is_too_large_is_cut_and_stays_within_the_limits() {
     let (snapshot, parts) = read(&mut app, &mut scene, 1, || ());
     assert!(snapshot.cut_short && parts <= 32);
     assert_eq!(app.deadline(), u64::MAX);
-    part(app.answer(asked(2, 4, 0), [target(&mut scene, 4)], false, S));
+    let first = part(app.answer(asked(2, 4, 0), [target(&mut scene, 4)], false, S));
     let kept = &app.0.as_ref().unwrap().parts;
-    assert!(kept.iter().all(|part| part.len() <= PART));
-    assert!(kept.iter().map(Vec::len).sum::<usize>() <= TOTAL);
+    assert!(kept[0].is_empty());
+    assert!(first.len() <= PART && kept.iter().all(|part| part.len() <= PART));
+    assert!(first.len() + kept.iter().map(Vec::len).sum::<usize>() <= TOTAL);
 }
 #[test]
 fn a_window_that_cannot_be_laid_out_is_not_described() {

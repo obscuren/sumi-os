@@ -12,7 +12,7 @@ use super::*;
 use std::{cell::RefCell, collections::VecDeque, result::Result as StdResult};
 use sumi_exchange::{
     find::{self, Found, Query, Refused},
-    semantics::{Assembler, Snapshot},
+    semantics::{Assembler, Offer, Snapshot},
     wire::{MARKS, Mark},
 };
 #[cfg(any(test, target_os = "sumi"))]
@@ -105,6 +105,15 @@ pub(super) struct Desktop<'a> {
 #[derive(Clone, Default)]
 pub struct Reader(Rc<RefCell<Line>>);
 
+#[cfg_attr(not(any(test, target_os = "sumi")), allow(dead_code))]
+struct Description {
+    identity: Identity,
+    offer: Offer,
+    /// A temporary refusal can leave an earlier mark usable while a
+    /// fresh search has to wait for another complete read.
+    searchable: bool,
+}
+
 #[derive(Default)]
 #[cfg_attr(not(any(test, target_os = "sumi")), allow(dead_code))]
 struct Line {
@@ -113,8 +122,9 @@ struct Line {
     ready: VecDeque<Told>,
     serial: u64,
     session: Option<u64>,
-    /// Only complete descriptions delivered by this desktop can offer pointing.
-    pointing: VecDeque<Identity>,
+    /// What this desktop delivered in each complete description. Even a
+    /// plain description identifies a window we can search without keys.
+    offers: VecDeque<Description>,
     /// The windows marked for one answer can fall outside the next eight
     /// listed windows. Retain their identities for clearing alone.
     marked: VecDeque<Identity>,
@@ -145,12 +155,13 @@ enum Wish {
         done: Done<Snapshot>,
     },
     Rows {
-        window: u64,
+        identity: Identity,
+        with_keys: bool,
         /// Goes along with each part.
         query: Query,
         part: u16,
-        set: Option<find::Assembler>,
-        done: Done<find::Answer>,
+        set: Option<Search>,
+        done: Done<(find::Answer, find::PageKeys)>,
     },
     Marks {
         identity: Identity,
@@ -162,6 +173,33 @@ enum Wish {
         number: u16,
         bring: bool,
     },
+}
+/// The first part fixes the protocol for the whole reply.
+#[cfg_attr(not(any(test, target_os = "sumi")), allow(dead_code))]
+enum Search {
+    Plain(find::Assembler),
+    Keyed(Box<find::KeyedAssembler>),
+}
+#[cfg(any(test, target_os = "sumi"))]
+impl Search {
+    fn push(
+        &mut self,
+        bytes: &[u8],
+        query: &Query,
+    ) -> sumi_exchange::Result<Option<(find::Answer, find::PageKeys)>> {
+        let set = match self {
+            Self::Plain(set) => set,
+            Self::Keyed(set) => return set.push(bytes),
+        };
+        let Some(answer) = set.push(bytes)? else {
+            return Ok(None);
+        };
+        match &answer {
+            Ok(found) => found.answers(query)?,
+            Err(refused) => refused.answers(query)?,
+        }
+        Ok(Some((answer, find::PageKeys::default())))
+    }
 }
 impl Wish {
     fn refused(self, why: ReadError) -> Told {
@@ -245,15 +283,49 @@ impl Reader {
         query: Query,
         done: impl FnOnce(StdResult<StdResult<Found, Refused>, ReadError>) + 'static,
     ) {
+        self.search(
+            window,
+            query,
+            false,
+            Box::new(move |result| done(result.map(|(answer, _)| answer))),
+        )
+    }
+    /// Internal to Kokoro. Ask about the same window and generation as a
+    /// completed [read](Self::read) on this desktop. Without that read the
+    /// request fails locally with [`ReadError::NotDescribed`]. If either
+    /// endpoint offered only plain searches, use [`find`](Self::find)'s
+    /// protocol and return an empty list of keys.
+    ///
+    /// The keys go with this page alone. Keep them out of model text and
+    /// saved rows. A key gives no permission to act on a row. Check it
+    /// against the live window with [`point`](Self::point) before showing a mark.
+    pub fn find_with_keys(
+        &self,
+        window: &WindowRow,
+        query: Query,
+        done: impl FnOnce(StdResult<(find::Answer, find::PageKeys), ReadError>) + 'static,
+    ) {
+        self.search(window, query, true, Box::new(done))
+    }
+    fn search(
+        &self,
+        window: &WindowRow,
+        query: Query,
+        with_keys: bool,
+        done: Done<(find::Answer, find::PageKeys)>,
+    ) {
         if query.check().is_err() {
-            return self.tell(Box::new(move || done(Ok(Err(Refused::NoColumn(0))))));
+            return self.tell(Box::new(move || {
+                done(Ok((Err(Refused::NoColumn(0)), find::PageKeys::default())))
+            }));
         }
         self.ask(Wish::Rows {
-            window: window.window,
+            identity: (window.generation, window.window),
+            with_keys,
             query,
             part: 0,
             set: None,
-            done: Box::new(done),
+            done,
         })
     }
     /// Internal to Kokoro. Unless a complete [read](Self::read) of this window and
@@ -302,6 +374,8 @@ impl Reader {
             return;
         }
         let identity = (window.generation, window.window);
+        // Zero always clears the highlight. It cannot replace a queued click.
+        let bring = bring && number != 0;
         // Leaving a mark just after pressing it should still scroll to it.
         let superseded = |r: &Request| {
             matches!(r.wish, Wish::Light { identity: same, bring: scrolls, .. }
@@ -399,9 +473,10 @@ impl Reader {
                         row.window != window || (row.describes && row.generation == generation)
                     })
                 });
-                line.pointing.retain(|&identity| {
-                    rows.iter()
-                        .any(|row| row.describes && (row.generation, row.window) == identity)
+                line.offers.retain(|description| {
+                    rows.iter().any(|row| {
+                        row.describes && (row.generation, row.window) == description.identity
+                    })
                 });
                 Box::new(move || done(Ok(rows)))
             }
@@ -413,7 +488,7 @@ impl Reader {
                     done,
                 },
                 ReadPart(_, bytes),
-            ) => match set.push_with_pointing(&bytes) {
+            ) => match set.push_with_offer(&bytes) {
                 Ok(None) => {
                     request.asked = false;
                     request.wish = Wish::Window {
@@ -426,36 +501,41 @@ impl Reader {
                 }
                 Ok(Some((snapshot, offered))) => {
                     // This read replaces an earlier offer, even for the same window number.
-                    line.pointing.retain(|&(_, window)| window != identity.1);
-                    line.marked
-                        .retain(|&old| old.1 != identity.1 || (offered && old == identity));
-                    if offered {
-                        if line.pointing.len() == WAITING {
-                            line.pointing.pop_front();
-                        }
-                        line.pointing.push_back(identity);
+                    line.offers.retain(|old| old.identity.1 != identity.1);
+                    line.marked.retain(|&old| {
+                        old.1 != identity.1 || (offered != Offer::Plain && old == identity)
+                    });
+                    if line.offers.len() == WAITING {
+                        line.offers.pop_front();
                     }
+                    line.offers.push_back(Description {
+                        identity,
+                        offer: offered,
+                        searchable: true,
+                    });
                     Box::new(move || done(Ok(snapshot)))
                 }
                 Err(_) => {
-                    line.pointing.retain(|&old| old != identity);
+                    line.offers.retain(|old| old.identity.1 != identity.1);
                     Box::new(move || done(Err(ReadError::Bad)))
                 }
             },
             (
                 Wish::Rows {
-                    window,
+                    identity,
+                    with_keys,
                     query,
                     part,
                     set: Some(mut set),
                     done,
                 },
                 SeekPart(_, bytes),
-            ) => match set.push(&bytes) {
+            ) => match set.push(&bytes, &query) {
                 Ok(None) => {
                     request.asked = false;
                     request.wish = Wish::Rows {
-                        window,
+                        identity,
+                        with_keys,
                         query,
                         part: part + 1,
                         set: Some(set),
@@ -463,13 +543,7 @@ impl Reader {
                     };
                     return line.requests.push_front(request);
                 }
-                Ok(Some(answer)) => {
-                    let fits = match &answer {
-                        Ok(found) => found.answers(&query),
-                        Err(refused) => refused.answers(&query),
-                    };
-                    Box::new(move || done(fits.map_err(|_| ReadError::Bad).and(Ok(answer))))
-                }
+                Ok(Some(result)) => Box::new(move || done(Ok(result))),
                 Err(_) => Box::new(move || done(Err(ReadError::Bad))),
             },
             (
@@ -528,9 +602,17 @@ impl Line {
         // A temporary refusal (for example after losing focus) must still allow clearing marks.
         use ReadError::*;
         match (&wish, why) {
-            (Wish::Window { .. }, NotNow | Busy | NoAnswer) => {}
+            (Wish::Window { identity, .. }, NotNow | Busy | NoAnswer) => {
+                if let Some(old) = self
+                    .offers
+                    .iter_mut()
+                    .find(|old| old.identity.1 == identity.1)
+                {
+                    old.searchable = false;
+                }
+            }
             (Wish::Window { identity, .. }, _) => {
-                self.pointing.retain(|old| old != identity);
+                self.offers.retain(|old| old.identity.1 != identity.1);
                 // A failed layout can leave the old marks on a live window.
                 // A clear still goes through the broker's identity checks.
                 if why == Gone {
@@ -538,12 +620,29 @@ impl Line {
                 }
             }
             (Wish::Marks { identity, .. }, Gone | Denied | NotDescribed) => {
-                self.pointing.retain(|old| old != identity);
+                self.offers.retain(|old| old.identity != *identity);
                 self.marked.retain(|old| old != identity);
             }
-            (Wish::Rows { window, .. }, Gone) => {
-                self.pointing.retain(|old| old.1 != *window);
-                self.marked.retain(|old| old.1 != *window);
+            (Wish::Rows { identity, .. }, Gone) => {
+                self.offers.retain(|old| old.identity.1 != identity.1);
+                self.marked.retain(|old| old.1 != identity.1);
+            }
+            (
+                Wish::Rows {
+                    identity,
+                    with_keys: true,
+                    ..
+                },
+                NotDescribed | Denied,
+            ) => {
+                // A window can support marks without supporting search.
+                if why == Denied {
+                    self.offers.retain(|old| old.identity != *identity);
+                } else if let Some(old) =
+                    self.offers.iter_mut().find(|old| old.identity == *identity)
+                {
+                    old.searchable = false;
+                }
             }
             _ => {}
         }
@@ -554,7 +653,7 @@ impl Line {
         let session = desktop.map(|d| d.session);
         if self.session != session {
             self.session = session;
-            self.pointing.clear();
+            self.offers.clear();
             self.marked.clear();
             // Never finish the old desktop's partial answer on a replacement connection.
             if self.requests.front().is_some_and(|r| !r.is_new())
@@ -587,14 +686,29 @@ impl Line {
             }
         }
         while let Some(request) = self.requests.front_mut() {
+            let description =
+                |target: &Identity| self.offers.iter().find(|old| old.identity == *target);
+            let support = match &request.wish {
+                Wish::Rows {
+                    identity,
+                    with_keys: true,
+                    ..
+                } => description(identity)
+                    .filter(|old| old.searchable)
+                    .map(|old| old.offer),
+                Wish::Marks {
+                    identity, marks, ..
+                } if marks.is_empty() && self.marked.contains(identity) => Some(Offer::Pointing),
+                Wish::Marks { identity, .. } | Wish::Light { identity, .. } => {
+                    description(identity)
+                        .map(|old| old.offer)
+                        .filter(|o| *o != Offer::Plain)
+                }
+                _ => Some(Offer::Plain),
+            };
             // An unknown message can cause the broker to end this app.
             // Refuse locally, leaving subsequent reads in the queue.
-            if desktop.is_some()
-                && let Wish::Marks { identity, .. } | Wish::Light { identity, .. } = &request.wish
-                && !self.pointing.contains(identity)
-                && !matches!(&request.wish, Wish::Marks { marks, .. }
-                    if marks.is_empty() && self.marked.contains(identity))
-            {
+            if desktop.is_some() && support.is_none() {
                 if let Some(request) = self.requests.pop_front()
                     && request.wish.has_answer()
                 {
@@ -611,7 +725,7 @@ impl Line {
                     request.asked && request.looks <= LOOKS && (desktop.unread)()
                 }
                 Some(_) if request.asked => true,
-                Some(desktop) => request.send(desktop),
+                Some(desktop) => request.send(desktop, support == Some(Offer::Keyed)),
             };
             // A highlight never waits for a reply or schedules a callback, even on failure.
             if !request.wish.has_answer() {
@@ -643,7 +757,7 @@ impl Request {
         );
         !self.asked && !begun
     }
-    fn send(&mut self, desktop: Desktop<'_>) -> bool {
+    fn send(&mut self, desktop: Desktop<'_>, keyed: bool) -> bool {
         let message = match &mut self.wish {
             Wish::List(_) => Message::Windows(self.serial),
             Wish::Window {
@@ -662,14 +776,32 @@ impl Request {
                 Message::Read(self.serial, *window, *part)
             }
             Wish::Rows {
-                window,
+                identity: (generation, window),
                 query,
                 part,
                 set,
                 ..
             } => {
-                set.get_or_insert_default();
-                Message::Seek(self.serial, *window, *part, query.clone())
+                if set.is_none() {
+                    *set = Some(if keyed {
+                        let Ok(reader) = find::KeyedAssembler::new(query) else {
+                            return false;
+                        };
+                        Search::Keyed(Box::new(reader))
+                    } else {
+                        Search::Plain(find::Assembler::new())
+                    });
+                }
+                if matches!(set, Some(Search::Keyed(_))) {
+                    let surface = Surface {
+                        session: desktop.session,
+                        generation: *generation,
+                        window: *window,
+                    };
+                    Message::SeekWithKeys(self.serial, surface, *part, query.clone())
+                } else {
+                    Message::Seek(self.serial, *window, *part, query.clone())
+                }
             }
             Wish::Marks {
                 identity: (_, window),

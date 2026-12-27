@@ -468,8 +468,10 @@ fn the_loop_draws_marks_and_forgets_them_with_the_desktop() {
     for line in [
         "self.receipts.deadline(),",
         "self.receipts.retry(clock_get(), |m| desktop.send_reading(m).is_ok());",
-        "self.receipts.forget(window);",
-        "self.receipts.forget(r.surface.target(self.session).surface.window);",
+        "Some(Message::Point(serial, window, marks)) => { self.receipts.forget(window);",
+        "let window = r.surface.target(self.session).surface.window; \
+         self.receipts.forget(window); self.describing.hidden(window); self.finding.hidden(window); \
+         r.surface.destroy(self.session_ending);",
         "self.receipts = pointing::Receipts::default();",
     ] {
         assert!(main.contains(line), "missing {line}");

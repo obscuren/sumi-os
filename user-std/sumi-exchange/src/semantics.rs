@@ -14,7 +14,7 @@ mod parts;
 mod tests;
 mod text;
 use parts::Packing;
-pub use parts::{Assembler, PART, PARTS, TOTAL};
+pub use parts::{Assembler, Offer, PART, PARTS, TOTAL};
 pub use text::{NameOf, Text, named_text, text};
 /// How many nodes a snapshot has at most.
 pub const NODES: usize = 4096;
@@ -116,7 +116,7 @@ pub struct Surface {
     pub window: u64,
 }
 impl Surface {
-    fn valid(self) -> bool {
+    pub(crate) fn valid(self) -> bool {
         self.session != 0 && self.generation != 0 && self.window != 0
     }
 }

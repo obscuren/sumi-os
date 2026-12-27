@@ -7,6 +7,7 @@ use appd::exchange::{PRESS_NS, Pending};
 use appd::reads::{self, Bring, FRONT_NS, Reads, Told};
 use sumi_exchange::{
     Error as Unreadable, Peer,
+    semantics::Surface,
     transfer::{Format, Gesture, Operation, Payload, Session, Slot},
     wire::{Message as Clip, ReadError, channel},
 };
@@ -50,6 +51,23 @@ pub(super) struct Desk<'a> {
     /// Nothing from `logind` waits that could be a lock.
     pub calm: &'a dyn Fn() -> bool,
 }
+/// A pending exit or exchange close can leave both maps populated.
+fn live_child<'a>(
+    clients: &BTreeMap<Instance, Client>,
+    children: &'a BTreeMap<Instance, ChildJob>,
+    who: Peer,
+) -> Option<&'a ChildJob> {
+    let (i, client) = clients.iter().find(|(_, c)| c.peer == who)?;
+    let child = children.get(i)?;
+    (child.instance == *i
+        && peer(child) == who
+        && child.running_now()
+        && matches!(
+            wait_one(raw(&client.exchange), SIG_PEER_CLOSED, 0),
+            Err(Error::TimedOut)
+        ))
+    .then_some(child)
+}
 fn peer(child: &ChildJob) -> Peer {
     Peer {
         session: child.instance.session,
@@ -78,7 +96,7 @@ impl reads::Outside for Outside<'_> {
     fn windows(&self) -> Result<Vec<Row>, Status> {
         self.child.windows(deadline_after(FRONT_NS))
     }
-    fn active(&self, reader: Peer) -> bool {
+    fn active(&self, reader: Peer, until: u64) -> bool {
         let active = Evidence {
             purpose: Purpose::Active,
             epoch: 0,
@@ -86,8 +104,17 @@ impl reads::Outside for Outside<'_> {
         };
         let its = self.clients.iter().find(|(_, c)| c.peer == reader);
         let child = its.and_then(|(i, _)| self.children.get(i));
-        let until = deadline_after(FRONT_NS);
+        let until = until.min(deadline_after(FRONT_NS));
         child.is_some_and(|child| child.exchange(active, until).is_ok())
+    }
+    fn live(&self, reader: Peer, owner: Peer, surface: Surface) -> bool {
+        reader != owner
+            && reader.session == surface.session
+            && owner.session == surface.session
+            && live_child(self.clients, self.children, reader)
+                .is_some_and(|job| job.place().is_ok_and(|lease| lease.connected()))
+            && live_child(self.clients, self.children, owner)
+                .is_some_and(|job| job.live_surface((surface.generation, surface.window)))
     }
     fn calm(&self) -> bool {
         (self.desk.calm)()
@@ -419,18 +446,7 @@ impl Clients {
         children: &BTreeMap<Instance, ChildJob>,
         desk: &Desk<'_>,
     ) {
-        let live = |who| {
-            let (i, client) = self.clients.iter().find(|(_, c)| c.peer == who)?;
-            let child = children.get(i)?;
-            (child.instance == *i
-                && peer(child) == who
-                && child.running_now()
-                && matches!(
-                    wait_one(raw(&client.exchange), SIG_PEER_CLOSED, 0),
-                    Err(Error::TimedOut)
-                ))
-            .then_some(child)
-        };
+        let live = |who| live_child(&self.clients, children, who);
         let target = request.surface;
         if !desk.protected
             && let Some(reader) = live(request.reader)

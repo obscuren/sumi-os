@@ -18,7 +18,21 @@ const LATER: u8 = 128;
 const WORTH: u8 = 130;
 /// The sender understands Point and Light. There are no marks in the description.
 const POINTING: u8 = 132;
-const POINTING_VERSION: u8 = 1;
+/// The sender also understands FindWithKeys. This record must immediately precede POINTING.
+const KEYED: u8 = 133;
+const OFFER_VERSION: u8 = 1;
+
+/// What the sender of this description supports. An offer confers no authority.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Offer {
+    /// Just the description.
+    #[default]
+    Plain,
+    /// The sender can place numbered marks.
+    Pointing,
+    /// The sender can also return row keys for a search page.
+    Keyed,
+}
 
 /// What a snapshot is made of, in the order of the kinds.
 #[derive(Clone, Copy)]
@@ -162,7 +176,7 @@ impl Record<'_> {
 }
 /// How records go into parts: each into the last one if it has room, and never in two pieces.
 /// Whether a snapshot fits and how it is written follow from this alone.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Packing {
     parts: usize,
     last: usize,
@@ -171,7 +185,10 @@ pub(super) struct Packing {
 impl Packing {
     /// Add a record with a body of this size. Returns whether it begins a part.
     pub(super) fn add(&mut self, body: usize) -> Result<bool> {
-        let size = RECORD + body;
+        self.add_bytes(RECORD + body)
+    }
+    /// A record or a group of records that must be in the same part.
+    fn add_bytes(&mut self, size: usize) -> Result<bool> {
         let begins = self.parts == 0 || self.last + size > PART;
         if begins {
             self.parts += 1;
@@ -184,6 +201,20 @@ impl Packing {
             return Err(Error::TooLarge);
         }
         Ok(begins)
+    }
+    /// Try each suffix on a fresh copy. A failed trial must leave room for a shorter offer.
+    fn offer(&self, wanted: Offer) -> (Offer, bool) {
+        if wanted == Offer::Keyed
+            && let Ok(begins) = self.clone().add_bytes(2 * (RECORD + 1))
+        {
+            return (Offer::Keyed, begins);
+        }
+        if wanted != Offer::Plain
+            && let Ok(begins) = self.clone().add(1)
+        {
+            return (Offer::Pointing, begins);
+        }
+        (Offer::Plain, false)
     }
 }
 impl Node {
@@ -213,16 +244,23 @@ impl Snapshot {
         self.split()
     }
     pub(super) fn split(&self) -> Result<Vec<Vec<u8>>> {
-        self.pack(false).map(|(parts, _)| parts)
+        self.pack(Offer::Plain).map(|(parts, _)| parts)
     }
     /// Like [`parts`](Self::parts), with an optional last record offering support for pointing.
     /// Returns whether the offer fit. If it did not, the complete plain description still goes out.
     /// The offer confers no authority. The broker decides who may point.
     pub fn parts_with_pointing(&self) -> Result<(Vec<Vec<u8>>, bool)> {
-        self.check()?;
-        self.pack(true)
+        self.parts_with_offer(Offer::Pointing)
+            .map(|(parts, offered)| (parts, offered == Offer::Pointing))
     }
-    fn pack(&self, offer: bool) -> Result<(Vec<Vec<u8>>, bool)> {
+    /// Like [`parts`](Self::parts), with the requested offer if it fits after all content.
+    /// A keyed offer falls back to pointing alone, then to a plain description.
+    /// The returned offer is the one actually sent.
+    pub fn parts_with_offer(&self, offer: Offer) -> Result<(Vec<Vec<u8>>, Offer)> {
+        self.check()?;
+        self.pack(offer)
+    }
+    fn pack(&self, offer: Offer) -> Result<(Vec<Vec<u8>>, Offer)> {
         let mut packing = Packing::default();
         let mut parts: Vec<(Vec<u8>, u16)> = Vec::new();
         for r in self.records() {
@@ -239,20 +277,22 @@ impl Snapshot {
             b[start + 1..start + RECORD].copy_from_slice(&size.to_le_bytes());
             *records += 1;
         }
-        // All ordinary records have their place already. A failed trial here cannot displace one.
-        let offered = if offer && let Ok(begins) = packing.add(1) {
+        let (offered, begins) = packing.offer(offer);
+        if offered != Offer::Plain {
             if begins {
                 parts.push((vec![0; HEADER], 0));
             }
             let (bytes, count) = parts.last_mut().ok_or(Error::Invalid)?;
-            bytes.push(POINTING);
-            bytes.extend(1u32.to_le_bytes());
-            bytes.push(POINTING_VERSION);
-            *count += 1;
-            true
-        } else {
-            false
-        };
+            // Older readers skip KEYED and still require POINTING to come last.
+            let mut append = |kind| {
+                bytes.extend([kind, 1, 0, 0, 0, OFFER_VERSION]);
+                *count += 1;
+            };
+            if offered == Offer::Keyed {
+                append(KEYED);
+            }
+            append(POINTING);
+        }
         let of = parts.len() as u16;
         let done = |(at, (mut b, records)): (usize, (Vec<u8>, u16))| {
             let header = Header {
@@ -522,11 +562,18 @@ impl Assembler {
     }
     /// Take the next part. Returns the snapshot with the last one, checked, and is then empty.
     pub fn push(&mut self, part: &[u8]) -> Result<Option<Snapshot>> {
-        Ok(self.push_with_pointing(part)?.map(|(snapshot, _)| snapshot))
+        Ok(self.push_with_offer(part)?.map(|(snapshot, _)| snapshot))
     }
     /// Like [`push`](Self::push), also reporting whether this description offers pointing.
     /// Only the last part of a complete, checked set can supply that information.
     pub fn push_with_pointing(&mut self, part: &[u8]) -> Result<Option<(Snapshot, bool)>> {
+        Ok(self
+            .push_with_offer(part)?
+            .map(|(s, offer)| (s, offer != Offer::Plain)))
+    }
+    /// Report the offer only with the complete, checked snapshot. Forwarding through
+    /// [`Snapshot::parts`] or [`Snapshot::parts_with_pointing`] drops support for keyed searches.
+    pub fn push_with_offer(&mut self, part: &[u8]) -> Result<Option<(Snapshot, Offer)>> {
         // Taken out, so that every return below but the one for a good part drops the set.
         let begun = self.begun.take();
         if part.len() > PART {
@@ -556,21 +603,35 @@ impl Assembler {
         if set.bytes > TOTAL {
             return Err(Error::TooLarge);
         }
-        let mut pointing = false;
+        let mut offer = Offer::Plain;
         for at in 0..header.records {
             let kind = b.u8()?;
             let size = b.u32()? as usize;
             let body = b.take(size)?;
-            if kind == POINTING {
-                if body != [POINTING_VERSION]
-                    || at + 1 != header.records
-                    || header.at + 1 != header.of
-                {
-                    return Err(Error::Invalid);
+            match kind {
+                POINTING => {
+                    if body != [OFFER_VERSION]
+                        || header.records - at != 1
+                        || header.at + 1 != header.of
+                    {
+                        return Err(Error::Invalid);
+                    }
+                    if offer == Offer::Plain {
+                        offer = Offer::Pointing;
+                    }
                 }
-                pointing = true;
-            } else {
-                set.record(kind, body)?
+                // KEYED requires POINTING next, even if another record would be skippable.
+                _ if offer == Offer::Keyed => return Err(Error::Invalid),
+                KEYED => {
+                    if body != [OFFER_VERSION]
+                        || header.records - at != 2
+                        || header.at + 1 != header.of
+                    {
+                        return Err(Error::Invalid);
+                    }
+                    offer = Offer::Keyed;
+                }
+                _ => set.record(kind, body)?,
             }
         }
         b.end()?;
@@ -584,7 +645,7 @@ impl Assembler {
             return Err(Error::Invalid);
         }
         set.snapshot.check()?;
-        Ok(Some((set.snapshot, pointing)))
+        Ok(Some((set.snapshot, offer)))
     }
 }
 impl Begun {

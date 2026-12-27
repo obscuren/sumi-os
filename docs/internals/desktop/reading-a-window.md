@@ -5,7 +5,7 @@ audience: internals
 subsystem: desktop
 topic: reading-a-window
 status: current
-verified_at: "9930cf8c0f64f6e5cc858bee74c83ac99fa3883a"
+verified_at: "541812c1994b59bf0fa8d0ec468b14a2954625e6"
 order: 10
 sources:
   - user-std/appd/src/recipes/bundle.rs
@@ -15,6 +15,7 @@ sources:
   - user-std/appd/src/reads.rs
   - user-std/appd/src/reads/pointing.rs
   - user-std/appd/src/reads/tests/pointing.rs
+  - user-std/appd/src/reads/tests/keyed.rs
   - user-std/appd/src/reads/tests.rs
   - user-std/appd/src/system.rs
   - user-std/appd/src/guest.rs
@@ -28,9 +29,12 @@ sources:
   - user-std/sumi-exchange/src/semantics/parts.rs
   - user-std/sumi-exchange/src/find.rs
   - user-std/sumi-exchange/src/find/parts.rs
+  - user-std/sumi-exchange/src/find/tests/keyed.rs
   - user-std/sumi-exchange/src/find/tests/walks.rs
   - user-std/kami/src/runtime/describing.rs
   - user-std/kami/src/runtime/reading.rs
+  - user-std/kami/src/runtime/reading/tests/keyed.rs
+  - user-std/kami/src/runtime/finding.rs
   - user-std/windowd/src/observe.rs
   - user-std/windowd/src/program/hub/scope.rs
   - user-std/windowd/src/client.rs
@@ -261,7 +265,8 @@ answer to one settles all before it. The next read that works makes everything g
 `appd` puts the parts together with `Assembler` and gets a `Snapshot`, or an error. It could now send on
 the bytes that it has just checked. Instead it encodes a fresh set of parts
 from the checked snapshot. Only an eligible reader can receive the
-[optional pointing record](../../reference/kami/description-limits.md#numbered-marks).
+[pointing offer](../../reference/kami/description-limits.md#numbered-marks)
+and, if present, the offer to supply row keys with a search.
 
 The difference is small and matters. The format allows records of kinds that a reader does not
 know: from 128 on they are skipped, so that a later version can add something. `appd` skips them without
@@ -371,8 +376,8 @@ begins a search while it reads, the read ends, and the other way round.
 | | A read | A search |
 | --- | --- | --- |
 | The app says at its start that it answers | `Describes` | `Finds` |
-| Reader to `appd` | `Read` | `Seek`, with the question |
-| `appd` to the app | `Describe` | `Find`, with the question |
+| Reader to `appd` | `Read` | `Seek` or `SeekWithKeys`, with the question |
+| `appd` to the app | `Describe` | `Find` or `FindWithKeys`, with the question |
 | The app to `appd` | `Described` | `Found` |
 | `appd` to the reader | `ReadPart` | `SeekPart` |
 | No answer, from either | `ReadFailed` | `ReadFailed` |
@@ -383,6 +388,13 @@ begins a search while it reads, the read ends, and the other way round.
 goes on answering the person in between. But when the first part comes, all is found. What is left is
 only sending, for which a second is enough, as for a description.
 
+For both kinds of answer, the reader's two seconds start when the last
+part arrives from the app. Checking who is in front takes some of that
+time. If the check reaches the deadline, the broker returns `NoAnswer`
+and drops the rest. A refusal from the app at or after its deadline
+also counts as `NoAnswer`. A late description grants no right to point or ask
+for row keys.
+
 **What `appd` checks.** The parts are put together, read and written anew, as with a description. The answer
 must make sense in itself (`Found::check`): no more rows than match, no sum that the smallest and the largest
 value make impossible. And it must fit the question (`Found::answers`, `Refused::answers`): exactly the rows that
@@ -391,6 +403,32 @@ all rows were looked at, and no row has an amount beyond the largest or the smal
 the question, and only of groups there can be too many.
 Otherwise the reader gets `Bad`. An app must also answer in the kind in which it was asked: a description is
 no answer to a search.
+
+**Which row was it?** Suppose two orders both say “West Print”.
+To distinguish them, an eligible reader can ask for
+[keys in page order](../kami/describing-windows.md#which-order-did-a-search-find).
+First the reader must receive the complete description. Only after a
+successful send of its last part does the broker record the offer
+for this reader, owner, session, generation and window. Starting
+another read of this window retires the earlier offer of keys, even
+if that read stops partway through. A broker that
+knows only pointing drops the extra record when it rewrites the
+description. The reader can still search with `Seek`.
+
+With the offer, `SeekWithKeys` can ask about that exact surface.
+The broker checks the foreground before sending the request, asking for
+more parts or handing each part to the reader. A second window can close
+while the broker waits for `windowd`. Its lease may still appear in the
+list until the broker handles that event. After the wait, the broker
+checks that both jobs and exchange channels remain live and that the
+owner still holds the connected window with this exact generation.
+Then it checks for a pending lock. The broker also checks the live
+connections when delivering a description with the offer.
+Moving focus can leave a mark usable while preventing a new search.
+The broker checks the complete reply against the original question,
+then writes fresh parts. A search grants no right to point. See the
+[broker tests](../../../user-std/appd/src/reads/tests/keyed.rs) for
+failed delivery and changes during a search.
 
 `appd` cannot check whether the answer is true. It does not see the table. An app can claim that any order is
 the largest, as it can write anything in its window.

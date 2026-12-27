@@ -92,6 +92,7 @@ fn assemble(parts: &[Vec<u8>]) -> Result<Option<Snapshot>> {
 fn refused(s: &Snapshot) {
     let why = s.check().expect_err("it was accepted");
     assert_eq!(s.parts(), Err(why));
+    assert_eq!(s.parts_with_offer(Offer::Keyed), Err(why));
     match s.split() {
         Ok(parts) => assert!(assemble(&parts).is_err(), "{s:?}"),
         // Not even a sender without the check gets this into 32 parts.
@@ -344,6 +345,18 @@ fn the_largest_records_fit_32_parts() {
         if small == 180 {
             assert_eq!(parts.len(), PARTS);
             assert!(bytes < TOTAL - 100_000);
+            // Even with bytes left over, the pair cannot start a 33rd part.
+            let mut s = s;
+            let mut last = row(201, false, 1_024);
+            last.value = Some(String::new());
+            s.nodes.push(last);
+            let room = PART - s.parts().unwrap().last().unwrap().len();
+            s.nodes.last_mut().unwrap().value = Some("x".repeat(room - 6));
+            let (parts, offered) = s.parts_with_offer(Offer::Keyed).unwrap();
+            assert_eq!(offered, Offer::Pointing);
+            assert_eq!(parts.len(), PARTS);
+            assert_eq!(parts.last().unwrap().len(), PART);
+            assert_eq!(assemble(&parts), Ok(Some(s)));
         }
     }
 }
@@ -556,14 +569,125 @@ fn a_pointing_offer_never_displaces_content_at_the_byte_limit() {
         .push_str(&"x".repeat(spare));
     let plain = s.parts().unwrap();
     assert_eq!(plain.iter().map(Vec::len).sum::<usize>(), TOTAL);
-    assert_eq!(s.parts_with_pointing(), Ok((plain, false)));
+    assert_eq!(s.parts_with_pointing(), Ok((plain.clone(), false)));
+    assert_eq!(s.parts_with_offer(Offer::Keyed), Ok((plain, Offer::Plain)));
     for _ in 0..6 {
         s.nodes.last_mut().unwrap().label.pop();
     }
     let (parts, offered) = s.parts_with_pointing().unwrap();
     assert!(offered);
     assert_eq!(parts.iter().map(Vec::len).sum::<usize>(), TOTAL);
+    assert_eq!(assemble(&parts), Ok(Some(s.clone())));
+    assert_eq!(
+        s.parts_with_offer(Offer::Keyed),
+        Ok((parts, Offer::Pointing))
+    );
+    // One byte short of the pair, then exactly enough room.
+    for _ in 0..5 {
+        s.nodes.last_mut().unwrap().label.pop();
+    }
+    let pointing = s.parts_with_pointing().unwrap().0;
+    assert_eq!(
+        s.parts_with_offer(Offer::Keyed),
+        Ok((pointing, Offer::Pointing))
+    );
+    s.nodes.last_mut().unwrap().label.pop();
+    let (parts, offered) = s.parts_with_offer(Offer::Keyed).unwrap();
+    assert_eq!(offered, Offer::Keyed);
+    assert_eq!(parts.iter().map(Vec::len).sum::<usize>(), TOTAL);
     assert_eq!(assemble(&parts), Ok(Some(s)));
+}
+
+#[test]
+fn both_offers_move_to_the_last_part_together() {
+    let mut s = window((2..=48).map(|id| Node {
+        label: "a".repeat(1_000),
+        ..Node::new(id, Some(1), Role::Text)
+    }));
+    // Enough room for one record. The sender must never split the pair.
+    let room = PART - s.parts().unwrap()[0].len();
+    s.nodes.last_mut().unwrap().description = "x".repeat(room - 6);
+    let (old, offered) = s.parts_with_pointing().unwrap();
+    assert!(offered);
+    assert_eq!(old.len(), 1);
+    assert_eq!(old[0].len(), PART);
+    let (parts, offered) = s.parts_with_offer(Offer::Keyed).unwrap();
+    assert_eq!(offered, Offer::Keyed);
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts[0].len(), PART - 6);
+    assert_eq!(
+        &parts[1][42..],
+        &[2, 0, 133, 1, 0, 0, 0, 1, 132, 1, 0, 0, 0, 1]
+    );
+    let mut a = Assembler::new(SURFACE);
+    assert_eq!(a.push_with_offer(&parts[0]), Ok(None));
+    assert_eq!(
+        a.push_with_offer(&parts[1]),
+        Ok(Some((s.clone(), Offer::Keyed)))
+    );
+    // A pointing-only broker understands the last record. Writing anew drops the extra one.
+    assert_eq!(a.push_with_pointing(&parts[0]), Ok(None));
+    let (received, pointing) = a.push_with_pointing(&parts[1]).unwrap().unwrap();
+    assert!(pointing);
+    assert_eq!(received.parts_with_pointing(), Ok((old.clone(), true)));
+    assert_eq!(
+        a.push_with_offer(&old[0]),
+        Ok(Some((s.clone(), Offer::Pointing)))
+    );
+    let plain = assemble(&parts).unwrap().unwrap().parts().unwrap();
+    assert_eq!(
+        s.parts_with_offer(Offer::default()),
+        Ok((plain.clone(), Offer::Plain))
+    );
+    assert_eq!(a.push_with_offer(&plain[0]), Ok(Some((s, Offer::Plain))));
+}
+
+#[test]
+fn a_keyed_offer_requires_pointing_next_in_the_same_final_part() {
+    let key = || (133, vec![1]);
+    let point = || (132, vec![1]);
+    let mut a = Assembler::new(SURFACE);
+    let plain = raw(&[vec![head()]]);
+    let good = raw(&[vec![head(), (200, vec![]), key(), point()]]);
+    assert_eq!(
+        a.push_with_offer(&good[0]),
+        Ok(Some((Snapshot::new(SURFACE, 1), Offer::Keyed)))
+    );
+    for records in [
+        vec![(133, vec![]), point()],
+        vec![(133, vec![2]), point()],
+        vec![(133, vec![1, 0]), point()],
+        vec![key()],
+        vec![key(), key(), point()],
+        vec![key(), (200, vec![])],
+        vec![key(), (200, vec![]), point()],
+        vec![key(), (132, vec![2])],
+        vec![point(), key()],
+        vec![key(), point(), (200, vec![])],
+    ] {
+        let parts = raw(&[vec![head()], records]);
+        assert_eq!(a.push_with_offer(&parts[0]), Ok(None));
+        assert_eq!(a.push_with_offer(&parts[1]), Err(Error::Invalid));
+        assert_eq!(
+            a.push_with_offer(&plain[0]),
+            Ok(Some((Snapshot::new(SURFACE, 1), Offer::Plain)))
+        );
+    }
+    for parts in [
+        raw(&[vec![head(), key()], vec![point()]]),
+        raw(&[vec![head(), key(), point()], vec![(200, vec![])]]),
+        raw(&[vec![key(), point()]]),
+    ] {
+        assert_eq!(a.push_with_offer(&parts[0]), Err(Error::Invalid));
+    }
+    let parts = raw(&[vec![head()], vec![key(), point()]]);
+    for at in [4, 12, 20, 28] {
+        let mut last = parts[1].clone();
+        last[at] += 1;
+        assert_eq!(a.push_with_offer(&parts[0]), Ok(None));
+        assert_eq!(a.push_with_offer(&last), Err(Error::Stale));
+        assert_eq!(a.push_with_offer(&parts[1]), Err(Error::Invalid));
+    }
 }
 
 #[test]

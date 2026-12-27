@@ -5,7 +5,7 @@ audience: internals
 subsystem: kami
 topic: describing-windows
 status: current
-verified_at: "9930cf8c0f64f6e5cc858bee74c83ac99fa3883a"
+verified_at: "541812c1994b59bf0fa8d0ec468b14a2954625e6"
 order: 20
 sources:
   - crates/sumi-style/src/lib.rs
@@ -27,6 +27,7 @@ sources:
   - user-std/kami/src/runtime/draw.rs
   - user-std/kami/src/runtime/reading.rs
   - user-std/kami/src/runtime/reading/tests.rs
+  - user-std/kami/src/runtime/reading/tests/keyed.rs
   - user-std/kami/src/runtime/strip.rs
   - user-std/kami/src/runtime/strip/tests.rs
   - user-std/kami/tests/views.rs
@@ -527,7 +528,7 @@ If there is no room in the channel for an answer, it is dropped, and the app goe
 
 ### How a table is searched
 
-A description of a table has the rows in view. For all others `appd` can ask with `Find`, if the app has said
+A description of a table has the rows in view. For all others `appd` can ask with `Find` or `FindWithKeys`, if the app has said
 `Finds` at its start. The app answers with `Found`, part by part like a description, and only when it would
 describe the window at that moment. `Finding` in `user-std/kami/src/runtime/finding.rs` does this.
 
@@ -621,9 +622,22 @@ keys. It cannot tell that the sender swapped two valid keys. Code
 that groups, transforms or searches a saved set of rows must supply
 empty `PageKeys`.
 
-At present only `sumi-exchange` can encode and check this format.
-Kami and the broker still use `SFA1`. No search key reaches Kokoro
-through this path yet.
+**From the table to the reader.** Kami offers keyed searches together
+with pointing in a complete description when both records fit.
+`Reader::find_with_keys` checks the description of that generation
+on this desktop. After a plain or pointing-only read it uses the
+ordinary search and returns empty keys. After a keyed offer it sends
+`SeekWithKeys` through the [broker](../desktop/reading-a-window.md#a-search-in-a-table).
+
+On `FindWithKeys`, the owner checks the session, generation and window
+before each slice. Once `Tree::still` has checked the table, `Finding`
+uses `Searched::row_key` on the very rows the engine walked. It visits
+only the positions of this page to recover the keys. A replacement
+window cannot collect the remaining parts of an old answer. See the
+[search tests](../../../user-std/kami/src/runtime/finding/tests.rs)
+and [reader tests](../../../user-std/kami/src/runtime/reading/tests/keyed.rs).
+The desktop assistant still calls ordinary `Reader::find`, so its
+searches carry no keys yet.
 
 ### How a reference appears in the answer
 

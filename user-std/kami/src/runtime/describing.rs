@@ -9,7 +9,7 @@
 use super::*;
 use std::result::Result as StdResult;
 use sumi_exchange::{
-    semantics::Surface,
+    semantics::{Offer, Surface},
     wire::{Message, ReadError},
 };
 use sumi_proto::window::{Configure, OFF_DESK};
@@ -73,12 +73,16 @@ impl<'a> Target<'a> {
     pub fn find(
         windows: impl IntoIterator<Item = Self>,
         window: u64,
+        expected: Option<Surface>,
         ending: bool,
     ) -> StdResult<(Self, (u32, u32, u8)), ReadError> {
         if ending {
             return Err(ReadError::Gone);
         }
         let target = Self::named(windows, window)?;
+        if expected.is_some_and(|surface| target.surface != surface) {
+            return Err(ReadError::Gone);
+        }
         let size = target.shown.size.filter(|_| target.shown.on_desk);
         let size = size.ok_or(ReadError::NotNow)?;
         Ok((target, size))
@@ -103,32 +107,47 @@ pub(super) struct Asked {
     pub window: u64,
     pub part: u16,
 }
-/// The parts of an answer that the desktop has not fetched yet.
-pub(super) struct Kept {
+/// Parts still to fetch, bound to the exact window that supplied them.
+pub(super) struct Kept<Q = ()> {
     serial: u64,
-    pub window: u64,
+    pub surface: Surface,
+    pub question: Q,
+    next: u16,
     parts: Vec<Vec<u8>>,
     pub until: u64,
 }
-impl Kept {
-    pub fn new(asked: Asked, parts: Vec<Vec<u8>>, now: u64) -> Self {
+impl<Q> Kept<Q> {
+    pub fn new(serial: u64, surface: Surface, question: Q, parts: Vec<Vec<u8>>, now: u64) -> Self {
         Self {
-            serial: asked.serial,
-            window: asked.window,
+            serial,
+            surface,
+            question,
+            next: 0,
             parts,
             until: now.saturating_add(KEEP_NS),
         }
     }
     /// The part that is asked for. After the last one nothing is kept.
-    pub fn next(kept: &mut Option<Self>, asked: Asked) -> StdResult<Vec<u8>, ReadError> {
-        let its = kept
-            .as_ref()
-            .filter(|kept| (kept.serial, kept.window) == (asked.serial, asked.window));
-        let parts = &its.ok_or(ReadError::NoAnswer)?.parts;
+    pub fn next(
+        kept: &mut Option<Self>,
+        asked: Asked,
+        surface: Surface,
+    ) -> StdResult<Vec<u8>, ReadError> {
+        let saved = kept.as_mut().ok_or(ReadError::NoAnswer)?;
+        if (saved.serial, saved.surface.window, saved.next)
+            != (asked.serial, asked.window, asked.part)
+        {
+            return Err(ReadError::NoAnswer);
+        }
+        if saved.surface != surface {
+            return Err(ReadError::Gone);
+        }
         let part = usize::from(asked.part);
-        let bytes = parts.get(part).ok_or(ReadError::NoAnswer)?.clone();
-        if part + 1 == parts.len() {
+        let bytes = std::mem::take(saved.parts.get_mut(part).ok_or(ReadError::NoAnswer)?);
+        if part + 1 == saved.parts.len() {
             *kept = None
+        } else {
+            saved.next += 1
         }
         Ok(bytes)
     }
@@ -147,7 +166,7 @@ impl Describing {
     /// Call this if a window has left the desktop. What was made of it before is not told any further, also
     /// if it comes back at once.
     pub fn hidden(&mut self, window: u64) {
-        self.0.take_if(|kept| kept.window == window);
+        self.0.take_if(|kept| kept.surface.window == window);
     }
     /// `ending` is that the app is ready to end. Its windows stay as they are then, and nobody looks at
     /// them any more.
@@ -174,20 +193,21 @@ impl Describing {
         ending: bool,
         now: u64,
     ) -> StdResult<Vec<u8>, ReadError> {
-        let (target, size) = Target::find(windows, asked.window, ending)?;
+        let (target, size) = Target::find(windows, asked.window, None, ending)?;
+        let surface = target.surface;
         if asked.part == 0 {
             // First, so that there are never two.
             self.0 = None;
-            let surface = target.surface;
             let snapshot = target.up_to_date(size)?.describe(surface);
-            // Older desktops skip this offer. If it would crowd out content, send a plain answer.
+            // Older desktops skip unknown offers. Keep all content even if only
+            // pointing fits or neither offer does.
             let parts = snapshot
                 .map_err(|_| ReadError::NotDescribed)?
-                .parts_with_pointing();
+                .parts_with_offer(Offer::Keyed);
             let (parts, _) = parts.map_err(|_| ReadError::NotDescribed)?;
-            self.0 = Some(Kept::new(asked, parts, now))
+            self.0 = Some(Kept::new(asked.serial, surface, (), parts, now))
         }
-        Kept::next(&mut self.0, asked)
+        Kept::next(&mut self.0, asked, surface)
     }
 }
 #[cfg(test)]

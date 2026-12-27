@@ -6,7 +6,8 @@
 //! [`Found::check`] run on both sides, before writing and after reading.
 //!
 //! The ordinary [`parts`] and [`Assembler`] use `SFA1` only. The internal [`parts_with_keys`] and
-//! [`KeyedAssembler`] can also carry [`PageKeys`] for a live table. No request enables that format yet.
+//! [`KeyedAssembler`] can also carry [`PageKeys`] for a live table when the complete description
+//! offered keyed searches. Only `SeekWithKeys` and `FindWithKeys` allow that format.
 //!
 //! **Nothing here is a guess.** What a cell is worth only the app can say. A value that it does not name is
 //! unknown: it is counted as that, never as 0, and no text is read as a number. Of a walk that ended early

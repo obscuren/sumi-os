@@ -16,7 +16,7 @@ use sumi_abi::Error;
 use sumi_exchange::{
     Peer,
     find::{self, Query},
-    semantics::{Assembler, Surface},
+    semantics::{Assembler, Offer, Surface},
     wire::{Message, ReadError, WindowRow},
 };
 use sumi_proto::{ACCESS_DENIED, Status, UNAVAILABLE, from_error, window::listing::Row};
@@ -74,16 +74,40 @@ pub trait Outside {
     fn apps(&self) -> Vec<App>;
     /// The windows beside the one that asks.
     fn windows(&self) -> Result<Vec<Row>, Status>;
-    /// Whether the first window of this program is in front.
-    fn active(&self, reader: Peer) -> bool;
+    /// Whether the first window is in front. Stop waiting at the earlier
+    /// of the read deadline and the usual foreground timeout.
+    fn active(&self, reader: Peer, until: u64) -> bool;
+    /// Both jobs and exchanges and the owner's exact window are still connected.
+    /// The tracked windows in `apps` can outlive a close until the next reap.
+    fn live(&self, reader: Peer, owner: Peer, surface: Surface) -> bool;
     /// Nothing waits that could tell of a lock.
     fn calm(&self) -> bool;
     fn now(&self) -> u64;
 }
 /// The time, if the reader is in front and nothing is locked. A lock that came while `windowd` was
 /// asked counts, so that is looked at last.
-fn front(reader: Peer, out: &impl Outside) -> Option<u64> {
-    (out.active(reader) && out.calm()).then(|| out.now())
+fn front(
+    reader: Peer,
+    target: Option<(Peer, Surface)>,
+    until: u64,
+    out: &impl Outside,
+) -> Result<u64, ReadError> {
+    if !out.active(reader, until) {
+        return Err(if out.now() >= until {
+            ReadError::NoAnswer
+        } else {
+            ReadError::NotNow
+        });
+    }
+    // Either exchange or the lease may have closed while windowd was answering.
+    let live = target.is_none_or(|(owner, surface)| out.live(reader, owner, surface));
+    if !out.calm() {
+        return Err(ReadError::NotNow);
+    }
+    if !live {
+        return Err(ReadError::Gone);
+    }
+    Ok(out.now())
 }
 /// Whether the message is for [`Reads::message`].
 pub fn concerns(m: &Message) -> bool {
@@ -93,6 +117,7 @@ pub fn concerns(m: &Message) -> bool {
         Windows(_)
             | Read(..)
             | Seek(..)
+            | SeekWithKeys(..)
             | Described(..)
             | Found(..)
             | ReadFailed(..)
@@ -193,12 +218,39 @@ struct Read {
     serial: u64,
     owner: Peer,
     surface: Surface,
-    /// The reader has the right. After assembly the target must have offered it too.
-    pointing: bool,
-    /// It is a search.
-    search: bool,
+    request: Request,
+    /// What survived checking and repacking the description for this reader.
+    offer: Offer,
     step: Step,
     until: u64,
+}
+/// A keyed search names the same surface and repeats the original query
+/// even while fetching an already checked reply. Ordinary Seek still counts
+/// its query only on the first part.
+#[derive(PartialEq, Eq)]
+enum Request {
+    Description { points: bool },
+    Search(Query),
+    Keyed(Surface, Query),
+}
+impl Request {
+    fn search(&self) -> bool {
+        !matches!(self, Self::Description { .. })
+    }
+    fn question(&self, asked: u64, window: u64, part: u16) -> Message {
+        match self {
+            Self::Description { .. } => Message::Describe(asked, window, part),
+            Self::Search(q) => Message::Find(asked, window, part, q.clone()),
+            Self::Keyed(surface, q) => Message::FindWithKeys(asked, *surface, part, q.clone()),
+        }
+    }
+    fn continues(&self, original: &Self) -> bool {
+        match (self, original) {
+            (Self::Search(_), Self::Search(_)) => true,
+            (Self::Description { points: true }, Self::Description { .. }) => true,
+            _ => self == original,
+        }
+    }
 }
 enum Step {
     /// The app was asked for this part, under this number.
@@ -212,38 +264,28 @@ enum Step {
 /// The parts of the app so far.
 enum Set {
     Description(Box<Assembler>),
-    /// What was asked goes along with each question to the app, and the answer has to fit it.
-    Answer(Query, find::Assembler),
+    Answer(find::Assembler),
+    Keyed(Box<find::KeyedAssembler>),
 }
 impl Set {
-    /// The question to the app for this part.
-    fn question(&self, asked: u64, window: u64, part: u16) -> Message {
-        match self {
-            Self::Description(_) => Message::Describe(asked, window, part),
-            Self::Answer(q, _) => Message::Find(asked, window, part, q.clone()),
-        }
-    }
     /// Takes the next part. With the last one all is checked, and written anew.
     fn push(
         &mut self,
         bytes: &[u8],
-        pointing: &mut bool,
+        request: &Request,
+        offer: &mut Offer,
     ) -> sumi_exchange::Result<Option<Vec<Vec<u8>>>> {
-        match self {
-            Self::Description(set) => {
-                let Some((snapshot, offered)) = set.push_with_pointing(bytes)? else {
+        match (self, request) {
+            (Self::Description(set), Request::Description { points }) => {
+                let Some((snapshot, offered)) = set.push_with_offer(bytes)? else {
                     return Ok(None);
                 };
-                if *pointing && offered {
-                    let (parts, fits) = snapshot.parts_with_pointing()?;
-                    *pointing = fits;
-                    Ok(Some(parts))
-                } else {
-                    *pointing = false;
-                    snapshot.parts().map(Some)
-                }
+                let (parts, sent) =
+                    snapshot.parts_with_offer(if *points { offered } else { Offer::Plain })?;
+                *offer = sent;
+                Ok(Some(parts))
             }
-            Self::Answer(q, set) => {
+            (Self::Answer(set), Request::Search(q)) => {
                 let Some(answer) = set.push(bytes)? else {
                     return Ok(None);
                 };
@@ -254,6 +296,13 @@ impl Set {
                 }
                 find::parts(&answer).map(Some)
             }
+            (Self::Keyed(set), Request::Keyed(_, q)) => {
+                let Some((answer, keys)) = set.push(bytes)? else {
+                    return Ok(None);
+                };
+                find::parts_with_keys(&answer, &keys, q).map(Some)
+            }
+            _ => Err(sumi_exchange::Error::Invalid),
         }
     }
 }
@@ -291,7 +340,24 @@ impl Reads {
         m: &Message,
         out: &impl Outside,
     ) -> Option<Told> {
-        let front = |reader| front(reader, out);
+        // Check the original pair before asking for another keyed part or
+        // handing data to the reader. Then check their connections after the wait.
+        let check = |read: &self::Read, points: &mut pointing::Pointing| {
+            if protected {
+                return Err(ReadError::NotNow);
+            }
+            let keyed = matches!(read.request, Request::Keyed(..));
+            if keyed {
+                if points.keyed(read.reader, read.surface, &out.apps())? != read.owner {
+                    return Err(ReadError::Gone);
+                }
+            } else if read.offer != Offer::Plain && !pointing::Target::of(read).live(&out.apps()) {
+                return Err(ReadError::Gone);
+            }
+            let target =
+                (keyed || read.offer != Offer::Plain).then_some((read.owner, read.surface));
+            front(read.reader, target, read.until, out)
+        };
         // What apps say counts from every app, and also while the screen is locked, as nothing is read
         // then.
         match m {
@@ -302,25 +368,35 @@ impl Reads {
                 return self.pointing(from, app, protected, m, out);
             }
             Message::Described(serial, bytes) => {
-                return self.answered(from, (*serial, bytes, false), out.now(), front);
+                return self.answered(from, (*serial, bytes, false), out.now(), check);
             }
             Message::Found(serial, bytes) => {
-                return self.answered(from, (*serial, bytes, true), out.now(), front);
+                return self.answered(from, (*serial, bytes, true), out.now(), check);
             }
-            Message::ReadFailed(serial, why) => return self.failed(from, *serial, *why),
+            Message::ReadFailed(serial, why) => return self.failed(from, *serial, *why, out.now()),
             _ => {}
         }
-        use Message::{Read, Seek, Windows};
-        let (Windows(serial) | Read(serial, ..) | Seek(serial, ..)) = *m else {
+        use Message::{Read, Seek, SeekWithKeys, Windows};
+        let (Windows(serial) | Read(serial, ..) | Seek(serial, ..) | SeekWithKeys(serial, ..)) = *m
+        else {
             return None;
         };
         // The right comes before all that is done for a reader.
         if let Err(why) = allowed(app, protected) {
             return Some((from, Message::ReadFailed(serial, why)));
         }
-        let (window, part, query) = match m {
-            Read(_, window, part) => (*window, *part, None),
-            Seek(_, window, part, query) => (*window, *part, Some(query)),
+        let points = app.is_some_and(|app| app.rights.points);
+        let (window, part, request) = match m {
+            Read(_, window, part) => (*window, *part, Request::Description { points }),
+            Seek(_, window, part, query) => (*window, *part, Request::Search(query.clone())),
+            SeekWithKeys(..) if !points => {
+                return Some((from, Message::ReadFailed(serial, ReadError::Denied)));
+            }
+            SeekWithKeys(_, surface, part, query) => (
+                surface.window,
+                *part,
+                Request::Keyed(*surface, query.clone()),
+            ),
             _ => {
                 let rows = out.windows();
                 let rows = if out.calm() { rows } else { Err(UNAVAILABLE) };
@@ -337,29 +413,36 @@ impl Reads {
             }
         };
         if part > 0 {
-            // The question of a search counts only with the first part.
             let its = (serial, window, part);
-            return Some(self.part(from, its, query.is_some(), out.now(), front));
+            return Some(self.part(from, its, request, out.now(), check));
         }
-        let answers = if query.is_some() {
+        let answers = if request.search() {
             &self.find
         } else {
+            self.points.rereading(from, window);
             &self.describe
         };
         let apps = out.apps();
+        let target = if let Request::Keyed(surface, _) = &request {
+            match self.points.keyed(from, *surface, &apps) {
+                Ok(owner) => Some((owner, *surface)),
+                Err(why) => {
+                    self.read.take_if(|read| read.reader == from);
+                    return Some((from, Message::ReadFailed(serial, why)));
+                }
+            }
+        } else {
+            None
+        };
         let window = owner(&apps, window).map(|(app, surface)| Window {
             owner: answers.contains(&app.peer).then_some(app.peer),
             surface,
         });
-        let told = self.begin(from, serial, window, query, out.now(), front);
-        if matches!(told.1, Message::Describe(..))
-            && let Some(read) = &mut self.read
-        {
-            read.pointing = app.is_some_and(|app| app.rights.points)
-                && read.owner != from
-                && from.session == read.owner.session;
-        }
-        Some(told)
+        Some(
+            self.begin(from, serial, window, request, out.now(), |reader| {
+                front(reader, target, u64::MAX, out)
+            }),
+        )
     }
     /// `send` says whether the program took it. If an app takes no more messages, the reader hears that
     /// it does not answer. Nobody is ended for it here. Only a delivered click can ask the driver's
@@ -399,7 +482,9 @@ impl Reads {
             target.reader == to && matches!(m, Message::ReadPart(id, _) if id == *serial)
         });
         let question = match m {
-            Message::Describe(serial, ..) | Message::Find(serial, ..) => Some((to, serial)),
+            Message::Describe(serial, ..)
+            | Message::Find(serial, ..)
+            | Message::FindWithKeys(serial, ..) => Some((to, serial)),
             _ => None,
         };
         if send(to, m) {
@@ -415,16 +500,16 @@ impl Reads {
         }
         None
     }
-    /// The reader asks for a new description, or with `query` what is in a table. This ends what it was
+    /// The reader asks for a new description, or what is in a table. This ends what it was
     /// reading before, whichever of the two it was. Returns the question to the app, or a refusal.
     fn begin(
         &mut self,
         reader: Peer,
         serial: u64,
         window: Option<Window>,
-        query: Option<&Query>,
+        mut request: Request,
         now: u64,
-        front: impl FnOnce(Peer) -> Option<u64>,
+        front: impl FnOnce(Peer) -> Result<u64, ReadError>,
     ) -> Told {
         let refused = |why| (reader, Message::ReadFailed(serial, why));
         self.read.take_if(|read| read.reader == reader);
@@ -443,26 +528,36 @@ impl Reads {
         if self.owe.iter().filter(|(app, _)| *app == owner).count() >= OWED {
             return refused(ReadError::NoAnswer);
         }
-        let Some(now) = front(reader) else {
-            return refused(ReadError::NotNow);
+        let now = match front(reader) {
+            Ok(now) => now,
+            Err(why) => return refused(why),
+        };
+        let (set, time) = match &mut request {
+            Request::Description { points } => {
+                *points &= owner != reader && owner.session == reader.session;
+                (
+                    Set::Description(Box::new(Assembler::new(surface))),
+                    ANSWER_NS,
+                )
+            }
+            Request::Search(_) => (Set::Answer(find::Assembler::new()), FIND_NS),
+            Request::Keyed(_, q) => {
+                let Ok(set) = find::KeyedAssembler::new(q) else {
+                    return refused(ReadError::Bad);
+                };
+                (Set::Keyed(Box::new(set)), FIND_NS)
+            }
         };
         self.starts.push_back(now);
         self.asked += 1;
-        let (set, time) = match query {
-            None => (
-                Set::Description(Box::new(Assembler::new(surface))),
-                ANSWER_NS,
-            ),
-            Some(q) => (Set::Answer(q.clone(), find::Assembler::new()), FIND_NS),
-        };
-        let question = set.question(self.asked, surface.window, 0);
+        let question = request.question(self.asked, surface.window, 0);
         self.read = Some(Read {
             reader,
             serial,
             owner,
             surface,
-            pointing: false,
-            search: query.is_some(),
+            request,
+            offer: Offer::Plain,
             step: Step::Asked {
                 asked: self.asked,
                 part: 0,
@@ -480,7 +575,7 @@ impl Reads {
         from: Peer,
         (serial, bytes, search): (u64, &[u8], bool),
         now: u64,
-        front: impl FnOnce(Peer) -> Option<u64>,
+        check: impl FnOnce(&Read, &mut pointing::Pointing) -> Result<u64, ReadError>,
     ) -> Option<Told> {
         self.settle(from, serial);
         let mut read = self.awaited(from, serial)?;
@@ -488,20 +583,33 @@ impl Reads {
             return Some(read.refused(ReadError::NoAnswer));
         }
         // An answer to another kind of question.
-        if read.search != search {
+        if read.request.search() != search {
             return Some(read.refused(ReadError::Bad));
         }
         let Step::Asked { part, set, .. } = &mut read.step else {
             return None;
         };
-        let parts = match set.push(bytes, &mut read.pointing) {
+        let parts = match set.push(bytes, &read.request, &mut read.offer) {
             Ok(Some(parts)) => parts,
             Ok(None) => {
                 *part += 1;
-                let next = set.question(serial, read.surface.window, *part);
-                if search && *part == 1 {
-                    read.until = now.saturating_add(ANSWER_NS)
+                let next = read.request.question(serial, read.surface.window, *part);
+                let until = if search && *part == 1 {
+                    now.saturating_add(ANSWER_NS)
+                } else {
+                    read.until
+                };
+                if matches!(read.request, Request::Keyed(..)) {
+                    read.until = read.until.min(until);
+                    match check(&read, &mut self.points) {
+                        Err(why) => return Some(read.refused(why)),
+                        Ok(now) if now >= read.until => {
+                            return Some(read.refused(ReadError::NoAnswer));
+                        }
+                        _ => {}
+                    }
                 }
+                read.until = until;
                 self.read = Some(read);
                 self.owe.push((from, serial));
                 return Some((from, next));
@@ -512,13 +620,21 @@ impl Reads {
             part: 0,
             parts: parts.into_iter(),
         };
-        Some(self.hand_out(read, front))
+        // The fetch budget starts when the last part arrives, before the
+        // first check. That check must also fit in the app's answer time.
+        let fetch_until = now.saturating_add(FETCH_NS);
+        read.until = read.until.min(fetch_until);
+        Some(self.hand_out(read, fetch_until, check))
     }
     /// The app says why it does not describe the window, or does not search it.
-    fn failed(&mut self, from: Peer, serial: u64, why: ReadError) -> Option<Told> {
+    fn failed(&mut self, from: Peer, serial: u64, why: ReadError, now: u64) -> Option<Told> {
         use ReadError::*;
         self.settle(from, serial);
         let read = self.awaited(from, serial)?;
+        // A late refusal must have the same effect as the timer firing first.
+        if now >= read.until {
+            return Some(read.refused(NoAnswer));
+        }
         Some(read.refused(match why {
             Gone | NotDescribed | NotNow => why,
             // An app has no say in the others. "Denied" would be about the reader.
@@ -542,9 +658,9 @@ impl Reads {
         &mut self,
         reader: Peer,
         (serial, window, part): (u64, u64, u16),
-        search: bool,
+        request: Request,
         now: u64,
-        front: impl FnOnce(Peer) -> Option<u64>,
+        check: impl FnOnce(&Read, &mut pointing::Pointing) -> Result<u64, ReadError>,
     ) -> Told {
         let refused = |why| (reader, Message::ReadFailed(serial, why));
         let read = match self.read.take_if(|read| read.reader == reader) {
@@ -553,28 +669,41 @@ impl Reads {
             None => return refused(ReadError::NoAnswer),
         };
         let next = matches!(read.step, Step::Checked { part: next, .. } if next == part);
-        let its = (read.serial, read.surface.window, read.search);
-        if !next || its != (serial, window, search) || now >= read.until {
+        let its = (read.serial, read.surface.window);
+        if !next
+            || its != (serial, window)
+            || !request.continues(&read.request)
+            || now >= read.until
+        {
             return refused(ReadError::NoAnswer);
         }
-        self.hand_out(read, front)
+        let fetch_until = read.until;
+        self.hand_out(read, fetch_until, check)
     }
     /// The next part goes to the reader, if that is in front. The last one ends the read.
-    fn hand_out(&mut self, mut read: Read, front: impl FnOnce(Peer) -> Option<u64>) -> Told {
-        let Some(now) = front(read.reader) else {
-            return read.refused(ReadError::NotNow);
+    fn hand_out(
+        &mut self,
+        mut read: Read,
+        fetch_until: u64,
+        check: impl FnOnce(&Read, &mut pointing::Pointing) -> Result<u64, ReadError>,
+    ) -> Told {
+        let now = match check(&read, &mut self.points) {
+            Ok(now) => now,
+            Err(why) => return read.refused(why),
         };
         let Step::Checked { part, parts } = &mut read.step else {
             return read.refused(ReadError::NoAnswer);
         };
-        if *part == 0 {
-            read.until = now.saturating_add(FETCH_NS)
+        // The foreground check may have used the last of the answer or fetch time.
+        if now >= read.until {
+            return read.refused(ReadError::NoAnswer);
         }
+        read.until = fetch_until;
         let Some(bytes) = parts.next() else {
             return read.refused(ReadError::NoAnswer);
         };
         *part += 1;
-        let m = if read.search {
+        let m = if read.request.search() {
             Message::SeekPart(read.serial, bytes)
         } else {
             Message::ReadPart(read.serial, bytes)
@@ -582,8 +711,8 @@ impl Reads {
         let told = (read.reader, m);
         if parts.len() > 0 {
             self.read = Some(read)
-        } else if !read.search {
-            self.points.delivery = Some((read.serial, pointing::Target::of(&read), read.pointing));
+        } else if !read.request.search() {
+            self.points.delivery = Some((read.serial, pointing::Target::of(&read), read.offer));
         }
         told
     }
