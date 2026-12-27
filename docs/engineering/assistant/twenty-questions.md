@@ -5,7 +5,7 @@ audience: engineering
 subsystem: assistant
 topic: twenty-questions
 status: current
-verified_at: "47b93b598934b144870d34e6d958c71cdb1bc8a6"
+verified_at: "e9df722d86bc97ea959e8b7256f4c7091c3ed7e0"
 order: 20
 sources:
   - apps/Shop/tests/pages.rs
@@ -13,6 +13,7 @@ sources:
   - apps/Shop/tests/golden/customer.txt
   - apps/Shop/tests/golden/drawing.txt
   - apps/Shop/src/orders.rs
+  - xtask/src/sdk/shop.rs
   - user-std/kokoro/src/state.rs
   - frameworks/ai/src/context.rs
 ---
@@ -30,6 +31,19 @@ Keep the questions and expected results fixed before starting the trial.
 Use only the synthetic Print Shop data. A real model receives the question
 and the shared description. Use a disposable guest disk and test account
 and a model under your control. Never add real windows or terminal text.
+
+**The manual guest setup still needs verification.** A normal run disk
+lacks Print Shop. The [test desktop](../../../xtask/src/sdk/shop.rs)
+includes `/sys/share/test/Shop.app`. Its automated checks do not run
+these questions against a real model. For a manual trial, first prepare
+a disposable desktop with that test bundle and a connection to the
+intended server. In a fresh test account, run
+`cp -r /sys/share/test/Shop.app ~/applications/ && open -a Shop`.
+Check that Print Shop opens on Orders. Set
+[`tools = false`](../../administration/assistant/setting-up-models.md#say-that-a-model-can-use-tools-and-what-it-is)
+in the default model's entry in `/etc/models.toml` on that disk.
+Check the setting in the file and confirm the model is usable with
+`ask -l`. Stop if either prerequisite is missing.
 
 1. Record the revision, architecture, model, server version, generation
    settings and date. Follow the [model checks](model-checks.md) for a

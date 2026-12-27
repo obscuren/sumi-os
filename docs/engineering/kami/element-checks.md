@@ -5,7 +5,7 @@ audience: engineering
 subsystem: kami
 topic: element-checks
 status: current
-verified_at: "47b93b598934b144870d34e6d958c71cdb1bc8a6"
+verified_at: "e9df722d86bc97ea959e8b7256f4c7091c3ed7e0"
 order: 10
 sources:
   - xtask/src/sdk/shop.rs
@@ -75,8 +75,9 @@ cargo test --locked --offline -p xtask shop
 cargo test --locked --offline --manifest-path apps/Shop/Cargo.toml
 ```
 
-**Failure:** any test that fails, or fewer than twelve xtask tests run. Four of them are of
-[`kokoro-check`](../assistant/model-checks.md#kokoro-check), which uses this desktop too.
+Treat any test failure or fewer than 18 xtask tests as a failure.
+The filter includes the [`kokoro-check`](../assistant/model-checks.md#kokoro-check)
+tests, which use the same desktop.
 
 `the_steps_of_elements_check_name_real_lines` holds the lines that the steps wait for against
 lines from a boot that passed. `the_mouse_goes_where_the_walk_says` follows the pointer.

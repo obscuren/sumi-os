@@ -5,7 +5,7 @@ audience: engineering
 subsystem: assistant
 topic: model-checks
 status: current
-verified_at: "47b93b598934b144870d34e6d958c71cdb1bc8a6"
+verified_at: "e9df722d86bc97ea959e8b7256f4c7091c3ed7e0"
 order: 10
 sources:
   - user-std/llmfake/
