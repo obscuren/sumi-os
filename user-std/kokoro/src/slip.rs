@@ -12,7 +12,8 @@ use kami::{
     WindowRow,
     keys::{ESCAPE, RETURN, SPACE},
 };
-use sumi_ai::{Code, FindRequest, Kept, Offer, Outcome, SAID_NO, SaveRequest, offer};
+use sumi_ai::{Code, FindRequest, Kept, Name, Offer, Outcome, SAID_NO, SaveRequest, offer};
+use sumi_exchange::find::Rows;
 
 use crate::shown::{Identity, identity};
 use crate::text::name;
@@ -41,7 +42,14 @@ const CUT: &str = "Save… counts once you see all of this.";
 #[derive(Default)]
 pub(crate) struct Files {
     kept: Kept,
-    of: Vec<(String, WindowRow)>,
+    of: Vec<(String, Origin)>,
+}
+
+/// A search in rows produced by a command must preserve that history too.
+#[derive(Clone)]
+pub(crate) struct Origin {
+    pub window: WindowRow,
+    pub worked: bool,
 }
 
 /// The same for the conversation and for the question that runs.
@@ -51,10 +59,41 @@ impl Files {
     /// `finds` writes what an app has found in this window, and may keep it.
     pub fn found(&mut self, row: &WindowRow, finds: impl FnOnce(&mut Kept) -> Outcome) -> Outcome {
         let told = finds(&mut self.kept);
-        if let Outcome::Kept { name, gone, .. } = &told {
+        self.remember(&told, row, false);
+        told
+    }
+
+    fn remember(&mut self, told: &Outcome, window: &WindowRow, worked: bool) {
+        if let Outcome::Kept { name, gone, .. } = told {
             self.of.retain(|(its, _)| !gone.contains(its));
-            self.of.push((name.clone(), row.clone()));
+            self.of.push((
+                name.clone(),
+                Origin {
+                    window: window.clone(),
+                    worked,
+                },
+            ));
         }
+    }
+
+    pub fn lines(&self, name: &Name) -> Result<(WindowRow, usize, Vec<u8>), String> {
+        let rows = self.kept.named(name)?;
+        let origin = self
+            .origin(name.as_str())
+            .ok_or("Sumi: The source window is unknown.")?;
+        Ok((origin.window.clone(), rows.len(), rows.lines()?))
+    }
+
+    pub fn worked(
+        &mut self,
+        row: &WindowRow,
+        titles: &[String],
+        data: &[u8],
+        cut: bool,
+        code: &Code,
+    ) -> Outcome {
+        let told = self.kept.worked(titles, data, cut, code);
+        self.remember(&told, row, true);
         told
     }
 
@@ -65,40 +104,33 @@ impl Files {
         asked: &FindRequest,
         code: &Code,
     ) -> Option<(Option<WindowRow>, Outcome)> {
-        let row = self.window(asked.table.as_str());
-        let told = match &row {
-            Some(row) => {
-                let mut none = false;
-                let told = self.found(row, |kept| {
-                    let told = kept.find(asked, code);
-                    none = told.is_none();
-                    told.unwrap_or(Outcome::Silent(String::new()))
-                });
-                (!none).then_some(told)
-            }
-            None => self.kept.find(asked, code),
-        };
-        Some((row, told?))
+        let origin = self.origin(asked.table.as_str()).cloned();
+        let told = self.kept.find(asked, code)?;
+        if let Some(from) = &origin {
+            self.remember(&told, &from.window, from.worked);
+        }
+        Some((origin.map(|from| from.window), told))
     }
 
-    fn window(&self, rows: &str) -> Option<WindowRow> {
+    fn origin(&self, rows: &str) -> Option<&Origin> {
         let its = self.of.iter().find(|(name, _)| name == rows);
-        its.map(|(_, row)| row.clone())
+        its.map(|(_, source)| source)
     }
 
     /// The file that the model asks for, and the window that its rows came from.
-    pub fn offer(&self, asked: &SaveRequest) -> Result<(Offer, WindowRow), String> {
+    pub fn offer(&self, asked: &SaveRequest) -> Result<(Offer, Origin), String> {
         let file = offer(asked, &self.kept)?;
-        // Each set has one.
-        let row = self.window(asked.rows.as_str()).unwrap_or_default();
-        Ok((file, row))
+        let source = self
+            .origin(asked.rows.as_str())
+            .ok_or("Sumi: The source window is unknown.")?;
+        Ok((file, source.clone()))
     }
 
     /// Forgets the rows from windows that the person has taken away.
     fn forget(&mut self, is_out: impl Fn(Identity) -> bool) {
         let kept = &mut self.kept;
-        self.of.retain(|(name, row)| {
-            let stays = !is_out(identity(row));
+        self.of.retain(|(name, source)| {
+            let stays = !is_out(identity(&source.window));
             if !stays {
                 kept.forget(name);
             }
@@ -142,7 +174,7 @@ impl Slip {
     pub fn new(
         ticket: Ticket,
         turn: usize,
-        (file, row): (Offer, WindowRow),
+        (file, source): (Offer, Origin),
         warning: Option<String>,
     ) -> Slip {
         let cells = |row: &Vec<String>| row.iter().map(|cell| name(cell)).collect();
@@ -152,8 +184,8 @@ impl Slip {
             titles: cells(&file.titles),
             first: file.first.iter().map(cells).collect(),
             from: match warning {
-                Some(warning) => format!("{} {warning}", from(&row)),
-                None => from(&row),
+                Some(warning) => format!("{} {warning}", from(&source)),
+                None => from(&source),
             },
         };
         Slip {
@@ -190,14 +222,21 @@ impl Slip {
 }
 
 /// `From “Orders” in Print Shop.`
-fn from(row: &WindowRow) -> String {
+fn from(source: &Origin) -> String {
+    let row = &source.window;
     let (app, title) = (name(&row.app), name(&row.title));
-    match (title.trim(), app.trim()) {
-        ("", "") => "From a window without a name.".into(),
-        ("", app) => format!("From {app}."),
-        (title, "") => format!("From “{title}”."),
-        (title, app) => format!("From “{title}” in {app}."),
-    }
+    let window = match (title.trim(), app.trim()) {
+        ("", "") => "a window without a name".into(),
+        ("", app) => app.into(),
+        (title, "") => format!("“{title}”"),
+        (title, app) => format!("“{title}” in {app}"),
+    };
+    let worked = if source.worked {
+        ", worked on by a command"
+    } else {
+        ""
+    };
+    format!("From {window}{worked}.")
 }
 
 /// All that Kokoro has to do with files.

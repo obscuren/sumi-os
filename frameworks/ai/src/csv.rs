@@ -1,6 +1,7 @@
 //! Kept rows as a new file.
 //!
-//! The model names the rows, the columns and the file, and gives no contents. So no number of its own gets in.
+//! The save call names a set of rows, columns and a file. It supplies no cell values.
+//! For a set made by a command, the model may have chosen constants in that calculation.
 
 use std::fmt;
 
@@ -164,16 +165,19 @@ fn write(
     Some(out.into_bytes())
 }
 
+/// The same exact decimal in CSV files and input to commands.
+pub(crate) fn decimal(worth: &Worth, amount: i64) -> String {
+    let plain = Worth {
+        digits: worth.digits,
+        unit: String::new(),
+    };
+    plain.show(amount.into()).replace(',', "")
+}
+
 /// The cells of a row as they are in the file, without the quotes.
 fn fields(columns: &[FoundColumn], row: Vec<Cell>) -> Vec<String> {
     let field = |(column, cell): (&FoundColumn, Cell)| match (&column.worth, cell.amount) {
-        (Some(worth), Some(amount)) => {
-            let plain = Worth {
-                digits: worth.digits,
-                unit: String::new(),
-            };
-            plain.show(amount.into()).replace(',', "")
-        }
+        (Some(worth), Some(amount)) => decimal(worth, amount),
         _ => text(&cell.text),
     };
     let has_amount =

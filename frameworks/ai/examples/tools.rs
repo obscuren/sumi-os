@@ -14,7 +14,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         | Tools::FIND
         | Tools::SAVE
         | Tools::WEB_FETCH
-        | Tools::WEB_SEARCH;
+        | Tools::WEB_SEARCH
+        | Tools::WORK;
     let about = About {
         place: "another computer (My Mac)",
         called: Some("Qwen3.8 27B"),

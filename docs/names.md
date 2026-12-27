@@ -54,6 +54,7 @@ The original product names were approved on 2026-12-06 and revised on 2026-12-07
 | System image file service (`/sys`, `/bin`) | `sysfsd` | phase 7.7 |
 | Network service (smoltcp stack, sockets, DHCP; `/svc/net`) | `netd` | phase 11 |
 | Name resolver (`/svc/dns`) | `dnsd` | phase 11 |
+| Run one pipeline over rows kept by Kokoro | `workrun` | [Kokoro C1](superpowers/plans/2026-12-26-kokoro-commands.md) |
 | Web search and page text (`/svc/web`) | `webd` | Kokoro web tools |
 | Model service (language models; `/svc/llm`) | `llmd` | assistant round 1 |
 | Network card driver (`/dev/net0`; a driver keeps its hardware name) | `virtio-net` | phase 11 |

@@ -6,7 +6,7 @@ use crate::code::tests::k7qd;
 use crate::found::tests::{BOOK, asked, find_and_keep, lines, told};
 
 /// So many rows, each with a text of so many bytes and its number.
-fn found(rows: usize, bytes: usize) -> Found {
+pub(super) fn found(rows: usize, bytes: usize) -> Found {
     let column = |name: &str, worth| FoundColumn {
         name: name.into(),
         worth,

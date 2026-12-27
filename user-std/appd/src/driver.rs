@@ -4,6 +4,7 @@
 //! one instance for the entire generation, including after process death.
 mod access;
 mod actions;
+pub(crate) mod commands;
 pub(super) mod desktop;
 mod ending;
 #[cfg(feature = "desktop-tests")]
@@ -392,6 +393,10 @@ impl Driver {
                 continue;
             }
             let key = packet.key;
+            if commands::KEYS.contains(&key) {
+                self.command_event(key);
+                continue;
+            }
             if self.desktop_event(key)? {
                 continue;
             }

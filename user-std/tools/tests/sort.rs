@@ -48,3 +48,63 @@ fn sort_by_key() {
     let r = common::run(SORT, &d, &["-k", "0"], "");
     assert_eq!(r.code, 2, "{r:?}");
 }
+
+#[test]
+fn sort_by_a_field_with_blanks_in_it() {
+    let d = Dir::new();
+    let input = "A B\t100\nWest Print\t20\nAnother\t20\n";
+    assert_eq!(
+        ok(SORT, &d, &["-t", r"\t", "-k", "2", "-n"], input),
+        "Another\t20\nWest Print\t20\nA B\t100\n"
+    );
+    assert_eq!(
+        ok(SORT, &d, &["--field-separator", "\t", "-k2", "-nru"], input),
+        "A B\t100\nWest Print\t20\n"
+    );
+}
+
+#[test]
+fn without_t_all_is_as_before() {
+    let d = Dir::new();
+    let input = "  x \t  b  \ny b\n\tz   a\n";
+    // A range ending beyond the last field excludes trailing blanks.
+    assert_eq!(
+        ok(SORT, &d, &["-u", "-k2,9"], input),
+        "\tz   a\n  x \t  b  \n"
+    );
+    assert_eq!(
+        ok(SORT, &d, &["-u", "-k2"], input),
+        "\tz   a\ny b\n  x \t  b  \n"
+    );
+}
+
+#[test]
+fn an_empty_field_counts() {
+    let d = Dir::new();
+    assert_eq!(
+        ok(SORT, &d, &["-t:", "-k2,2", "-u"], ":b\nx::c\ny:\nz\nw:a\n"),
+        "x::c\nw:a\n:b\n"
+    );
+    assert_eq!(
+        ok(
+            SORT,
+            &d,
+            &["-t", " ", "-k2,3", "-u"],
+            "a  y a\nb  x b\nc  y c\n"
+        ),
+        "b  x b\na  y a\n"
+    );
+}
+
+#[test]
+fn a_separator_must_be_one_byte_or_backslash_t() {
+    let d = Dir::new();
+    for bad in ["", "::", "ø", r"\n"] {
+        let r = common::run(SORT, &d, &["-t", bad, "-k2"], "x\n");
+        assert_eq!(r.code, 2, "{r:?}");
+        assert!(
+            r.stdout.is_empty() && r.stderr.contains("one byte"),
+            "{r:?}"
+        );
+    }
+}

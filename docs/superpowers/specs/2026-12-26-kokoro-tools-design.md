@@ -3,7 +3,7 @@
 Design, 26 December 2026, on `53b9b313`. The owner approved its decisions. It extends the [assistant design](2026-12-23-assistant-design.md) (§4) and replaces what
 that says about sending windows with the question, for models that can call tools.
 **[checked]** was read in the code of that commit. **[tried]** was seen in the trial with the real model. **[proposal]** is not built and not tried.
-**[as built]** records what changed while implementing K1 through K4. The rest of the text is the design as approved,
+**[as built]** records what changed while implementing K1 through K4, the web tools and calculations on kept rows. The rest of the text is the design as approved,
 and most of it is not built yet: §12 has the merges. The [plan](../plans/2026-12-26-kokoro-tools-first.md) has the tasks of K1 to K4.
 
 **In short.** The question goes out with a short list of tools and without the contents of any window. The model calls a tool, a program of Sumi runs it, the result
@@ -47,6 +47,7 @@ Not tried yet: orders hidden in texts, a "no" of the person, skills, short notes
 | `save` | offers a new file with kept rows | Sumi's save question | a press |
 | `act` | does a command of an app | the app, by Kami | only if it just shows something, else a press |
 | `WebFetch`, `WebSearch` | the web | `webd` | §9 |
+| `work` | runs a restricted pipeline on kept rows | `workrun` | yes |
 | `skill` | reads a recipe | Kokoro | yes |
 
 - **The model is only told of tools that exist.** The list grows with each merge. A window's commands are left out of `look` until there is `act`.
@@ -196,11 +197,15 @@ would have to be paired, it tries again without the individual rows. If there ar
 - **Which press counts.** `windowd` gives a proof for Save As to Super+S, a click and Return in an app's window [checked], so nothing there changes. Space gives none, so
   it does nothing on this button until round 4 has a proof of its own.
 - **A narrow right.** A sealed app gets no save question today [checked]. Kokoro gets `saves`: a new file through that question, no folder, no path, no reading.
-- **`.csv` first**, then `.xlsx`. A cell that begins with `=`, `+`, `-` or `@` gets a `'` before it, unless it is an amount. At most 96 KiB, some 3,000 short rows; for
+- **Save as `.csv`.** A cell that begins with `=`, `+`, `-` or `@` gets a `'` before it, unless it is an amount. At most 96 KiB, some 3,000 short rows; for
   more Kokoro says so and saves nothing. Names are letters, digits and signs of ASCII, at most 56 bytes, a limit of the present question [checked].
 - Opening the saved file from Kokoro waits for the right to open that Files plans. Until then `open` in a terminal does it.
 
-**[as built]** The broker opens an existing `documents` folder. Kokoro reserves room for a number by
+**[as built]** The statement above about the source of a number applies to a direct save of app results.
+A model can choose constants in a `work` calculation. The resulting set and any further search on it
+carry the command disclosure into the save preview. Both confirmations still apply.
+
+The broker opens an existing `documents` folder. Kokoro reserves room for a number by
 limiting the suggested name to 52 bytes including `.csv`. A name beginning with a dot is refused.
 A new question, closing Kokoro or **Don't** dismisses an unpressed offer. Only the very next question
 in the same conversation can carry that refusal. If it has no tools, the message is discarded.
@@ -290,7 +295,11 @@ The largest order is 4711, from West Print, for €4,980.00.
 | "Can you check the weather for me in Amsterdam" | `WebSearch` for current forecasts, then `WebFetch` for a source. No window is read | K6, K7 |
 | "What is the largest order in my order book?" | `windows`, `look`, `find` sorted by Total, largest first | K3 |
 | "Can you sort these files" … "in the folder named Pictures" … "Alphabetical please" | `windows`: nothing is selected, so it asks. Then `look`, the choice between showing and moving, `act` Show sorted | first half K2, whole K8 |
-| "How many different customers do I have, and can you create a new Excel file with the total spending of each customer?" | `windows`, `look`, `find` grouped by Customer with the sum of Total, `save` | the number K3, `.csv` K4, `.xlsx` K5 |
+| "How many different customers do I have, and can you create a new Excel file with the total spending of each customer?" | `windows`, `look`, `find` grouped by Customer with the sum of Total, explain the available format and offer CSV with `save` | the number K3, `.csv` K4 |
+
+**Owner clarification, 27 December 2026.** The forecast illustrates a general web search and page fetch.
+The customer example illustrates grouping and saving totals. Excel workbook export (`.xlsx`, K5)
+is deferred. The agreed sequence ends with skills.
 
 | Merge | What the owner sees | Before it, with the real model |
 |---|---|---|
@@ -301,7 +310,6 @@ The largest order is 4711, from West Print, for €4,980.00.
 | K6, K7: `webd`, `WebFetch` and `WebSearch` | an answer grounded in a public page, with its source | the hidden orders that aim at the web, and the "no" |
 | `work` on kept rows | a command over the rows with no access to files or the network | the commands for the customer totals |
 | S1, S2: skills; own skills and the name | the menu **Skills** | whether they help |
-| K5: `.xlsx` | the same file for Excel | – |
 | K8, K9: `act` in Files, with round 4 | Pictures sorted; files moved, with undo | the hidden orders that aim at `act` |
 
 The order changed on 26 December 2026. The milestone numbers stay the same. A separate proposal for

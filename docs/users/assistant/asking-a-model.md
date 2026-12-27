@@ -5,7 +5,7 @@ audience: users
 subsystem: assistant
 topic: asking-a-model
 status: current
-verified_at: "0cc3b224ab69d3f6591c5fb4b23a6ff5ecbc5b13"
+verified_at: "1a5a6b54c2eab709deeef0e94c734614f92fb128"
 order: 10
 sources:
   - user-std/tools/src/ask.rs
@@ -20,6 +20,9 @@ sources:
   - user-std/logind/src/dialogue.rs
   - user-std/suzuri/src/client.rs
   - user-std/kokoro/src/
+  - user-std/workrun/src/line.rs
+  - user-std/workrun/src/guest.rs
+  - xtask/src/sdk/shop/kokoro/commands.rs
   - user-std/webd/src/hop.rs
   - user-std/webd/src/page.rs
   - user-std/webd/src/search.rs
@@ -374,7 +377,7 @@ and why:
 
 Some models can ask Sumi for what they need while they answer. Such a model can ask which windows are open, look
 into them, and have an app search a table in its window. It can also [ask the web](#ask-about-the-web)
-with your permission and offer you rows from a table as a new file. It cannot search
+with your permission, [calculate on rows](#calculate-on-rows) and offer you a new file. It cannot search
 your files or change anything, and it saves nothing without you.
 
 **You see that you have such a model by the label.** A single label counts the windows, such as `5 windows ×`. It means that the model
@@ -472,6 +475,28 @@ Your next question goes with your earlier questions and answers. The steps are l
 ask again about rows that Kokoro kept in memory, even after you close their window. Choose **New conversation**
 to clear those rows.
 
+#### Calculate on rows
+
+Ask, for example, "Use a command to add up the orders for each customer.
+Show me the largest total first." Kokoro asks the app for the rows. It can
+keep the complete result in this conversation and pass it to a short list
+of commands. The model may also answer directly from the app's totals.
+
+**A calculation runs without a confirmation.** The commands can read the rows
+Kokoro already has. They cannot open your files or use the network. The model
+gets the result preview and may see words from the rows in an error message.
+Take a window out of the label before asking if the model should not see it.
+Removing the window later forgets its kept rows and any tables made from them.
+It cannot recall earlier answers.
+
+Open **Show** on the step to check the command. Kokoro can use `awk`, `cut`,
+`grep`, `head`, `sort`, `tail`, `tr`, `uniq` and `wc` in a pipeline of up
+to eight programs. Use **Stop** to interrupt a calculation. If the result is
+too large, ask for a smaller set or for totals. Kokoro discards an incomplete
+result. Check amounts and units before saving. A command can change the
+meaning of a column or insert a number chosen by the model. Kokoro cannot
+infer the currency of a calculated amount.
+
 #### Ask about the web
 
 For a forecast, ask "Will it rain in Amsterdam tomorrow? Check the forecast and tell me which site you used."
@@ -551,7 +576,16 @@ preview names the site of the last web request. Even a failed request can bring 
 such as a suggested address. If Kokoro last read a page from a different site, the preview
 names that site too. For example, you can see both a search site and the site of a page
 Kokoro read again from memory. Check that you asked for the file.
-The app supplies the rows. The model chooses which ones to include and suggests a name.
+The app supplies the original rows. The model chooses which ones to include and
+suggests a name. The preview says when a command worked on the rows.
+
+![Kokoro offers Worked customers.csv with six rows and two columns. The preview names Orders in Print Shop and says a command worked on the rows.](assets/command-offer.png)
+
+**Figure 3. Check how the totals were made.** West Print comes first.
+The preview shows five of the six customers. Choose **Show the steps** to
+inspect the calculation. The words `call work Orders` are for the test model
+in the x86_64 `kokoro-check` command trial of 26 December 2026. Ask your
+own question in ordinary words.
 
 Sumi needs your `documents` folder before it can ask for confirmation. If the folder is missing, open a
 terminal and run `mkdir -p ~/documents`. Leave an existing file named `documents` alone.
@@ -567,7 +601,7 @@ terminal and run `mkdir -p ~/documents`. Leave an existing file named `documents
 
 ![A Documents box for org.sumi.kokoro offers Cancel (Esc) and Save (S). The name in this box is Spending by customer 2.csv. The preview behind it still shows Spending by customer.csv.](assets/confirm-numbered-csv.png)
 
-**Figure 3. Sumi checks the name again.** The original file already exists, so Sumi adds a 2.
+**Figure 4. Sumi checks the name again.** The original file already exists, so Sumi adds a 2.
 Read the final name in the **Documents** box before pressing **S**. This picture uses the test model
 in the aarch64 `kokoro-check` build of 26 December 2026.
 

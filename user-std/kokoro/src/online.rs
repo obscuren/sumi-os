@@ -21,7 +21,6 @@ const PADDING: u16 = 8;
 
 #[derive(Default)]
 pub(crate) struct Online {
-    pub available: bool,
     pub allowed: bool,
     private: bool,
     apps: Vec<String>,

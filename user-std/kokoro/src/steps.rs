@@ -24,7 +24,7 @@ use crate::Turn;
 use crate::finding::{Page, Titles, how_much};
 use crate::online::{Online, destination, visible};
 use crate::shown::{Windows, both_names, identity, no_list};
-use crate::slip::Shared;
+use crate::slip::{Origin, Shared};
 use crate::state::Source;
 use crate::text::name;
 
@@ -33,12 +33,15 @@ pub(crate) fn tools() -> Tools {
     Tools::WINDOWS | Tools::LOOK | Tools::FIND | Tools::SAVE
 }
 
-pub(crate) fn offered(web: bool) -> Tools {
+pub(crate) fn offered(web: bool, commands: bool) -> Tools {
+    let mut list = tools();
     if web {
-        tools() | Tools::WEB_FETCH | Tools::WEB_SEARCH
-    } else {
-        tools()
+        list = list | Tools::WEB_FETCH | Tools::WEB_SEARCH;
     }
+    if commands {
+        list = list | Tools::WORK;
+    }
+    list
 }
 
 /// So often the desktop may say "not now" while Kokoro is in front.
@@ -86,6 +89,8 @@ pub enum Wants {
     Found(WindowRow, Query),
     /// An approved request to the web service. Tell [`Kokoro::web_answer`](crate::Kokoro::web_answer).
     Web(Ask),
+    /// One isolated job over the complete kept rows. Tell [Kokoro::command_answer](crate::Kokoro::command_answer).
+    Commands { line: String, rows: Vec<u8> },
 }
 
 /// One thing that a model looked up.
@@ -97,6 +102,8 @@ pub struct Step {
     pub beside: String,
     /// What the model wrote before it began this step. That is no answer. It can be empty.
     pub wrote: Rc<str>,
+    /// The exact command the model requested, including its quoting.
+    pub command: Option<Rc<str>>,
     /// The very text for the model, but that `CODE` stands for the code. It is empty as long as there is
     /// none.
     pub went: Rc<str>,
@@ -272,20 +279,20 @@ pub(crate) fn not_managed() -> String {
 }
 
 /// The rules for this model, with this code in them.
-pub(crate) fn rules(model: &Model, code: &Code, web: bool) -> String {
+pub(crate) fn rules(model: &Model, code: &Code, available: Tools) -> String {
     let place = model.place.to_string();
     let about = About {
         place: &place,
         called: model.called(),
     };
-    offered(web).rules(&about, code)
+    available.rules(&about, code)
 }
 
 /// The same for the person: `CODE` stands for the code, as in all that they see.
-pub(crate) fn rules_as_shown(model: &Model, web: bool) -> String {
+pub(crate) fn rules_as_shown(model: &Model, available: Tools) -> String {
     let any = Code::kept("K7QD");
     any.map_or_else(String::new, |any| {
-        without_code(&rules(model, &any, web), &any)
+        without_code(&rules(model, &any, available), &any)
     })
 }
 
@@ -362,7 +369,7 @@ pub(crate) struct Search {
     requests: usize,
     files: Shared,
     /// The file that the last step offers, with the window that its rows came from.
-    pub offered: Option<(Offer, WindowRow)>,
+    pub offered: Option<(Offer, Origin)>,
 }
 
 /// The step that runs. It is the last one of the turn.
@@ -391,6 +398,21 @@ enum At {
     /// What is in the window of that search now, as the table has changed. The model hears this then.
     Again(Rc<Sought>, Outcome),
     Web(Ask),
+    Commands(Rc<Command>),
+}
+
+/// Keep only the metadata on this thread. The job owns the encoded input.
+struct Command {
+    row: WindowRow,
+    count: usize,
+    titles: Vec<String>,
+    stop: sumi_ai::Stop,
+}
+
+impl Drop for Command {
+    fn drop(&mut self) {
+        self.stop.stop();
+    }
 }
 
 /// A search in a table.
@@ -405,14 +427,16 @@ struct Sought {
 }
 
 impl At {
-    fn wants(&self) -> Wants {
-        match self {
+    fn wants(&self) -> Option<Wants> {
+        Some(match self {
+            // A command cannot be retried. Its input has left this thread.
+            At::Commands(_) => return None,
             At::Web(what) => Wants::Web(what.clone()),
             At::List => Wants::Windows,
             At::Front(_, row) | At::Inside(_, row) => Wants::Inside(row.clone()),
             At::Found(its) => Wants::Found(its.row.clone(), its.query.clone()),
             At::Again(its, _) => Wants::Inside(its.row.clone()),
-        }
+        })
     }
 }
 
@@ -435,7 +459,7 @@ impl Search {
         windows: &Windows,
         random: Source,
         files: Shared,
-        web: bool,
+        available: Tools,
     ) -> Option<(Search, Next)> {
         let known: Vec<_> = windows.nameable().cloned().collect();
         let none = match windows.no_list {
@@ -460,7 +484,7 @@ impl Search {
         let names = drawn.find(|names| !names.could_hold(&code));
         let names = names.filter(|_| is_random)?;
         let before = base.turns().map(|(_, text)| text.to_owned()).collect();
-        let (looking, next) = Looking::begin(base, offered(web), &code);
+        let (looking, next) = Looking::begin(base, available, &code);
         let search = Search {
             looking,
             to,
@@ -519,6 +543,9 @@ impl Search {
     }
 
     pub fn no_more_time(&mut self) {
+        if let Some(stop) = self.command_stop() {
+            stop.stop();
+        }
         self.looking.no_more_time();
     }
 
@@ -562,6 +589,7 @@ impl Search {
             says: LOOKS.into(),
             beside: String::new(),
             wrote: wrote.into(),
+            command: None,
             went: "".into(),
             taken: false,
             state: StepState::Runs,
@@ -585,6 +613,7 @@ impl Search {
             return then;
         }
         match (what, self.none.clone()) {
+            (Request::Work { rows, line, titles }, _) => self.commands(rows, line, titles, steps),
             (Request::Save(asked), _) => self.saves(asked, steps),
             (Request::WebSearch(words), _) => self.web(
                 Ask::Lookup {
@@ -627,6 +656,126 @@ impl Search {
             }
             _ => self.refused(silent(NO_TOOL), NO_STEP, UNKNOWN.into(), steps),
         }
+    }
+
+    fn commands(&mut self, name: &Name, line: &str, titles: &[String], steps: &mut [Step]) -> Then {
+        if let Some(step) = steps.last_mut() {
+            step.command = Some(line.into());
+        }
+        // The deadline fires just once. A call can arrive after it or
+        // have been queued behind the command that it stopped.
+        if self.looking.time_is_up() {
+            return self.refused(
+                Outcome::Silent(
+                    "Sumi: The question ran out of time. This command did not start.".into(),
+                ),
+                "Did not run the command",
+                "The question ran out of time.".into(),
+                steps,
+            );
+        }
+        let input = self.files.borrow().lines(name);
+        let (row, count, rows) = match input {
+            Ok(input) => input,
+            Err(message) => {
+                return self.refused(
+                    Outcome::Bad(message),
+                    "Did not run the command",
+                    "The requested rows are unavailable.".into(),
+                    steps,
+                );
+            }
+        };
+        let Some(runs) = &mut self.runs else {
+            return Then::Waits;
+        };
+        has_told(steps, &row);
+        if let Some(step) = steps.last_mut() {
+            step.says = "Running a command on kept rows".into();
+        }
+        runs.at = At::Commands(Rc::new(Command {
+            row,
+            count,
+            titles: titles.to_vec(),
+            stop: sumi_ai::Stop::new(),
+        }));
+        Then::Asks(Wants::Commands {
+            line: line.into(),
+            rows,
+        })
+    }
+
+    fn command(&self) -> Option<&Rc<Command>> {
+        match &self.runs.as_ref()?.at {
+            At::Commands(command) => Some(command),
+            _ => None,
+        }
+    }
+
+    pub fn command_stop(&self) -> Option<sumi_ai::Stop> {
+        self.command().map(|command| command.stop.clone())
+    }
+
+    pub fn command_answer(
+        &mut self,
+        answer: Option<(workrun::wire::Said, Vec<u8>)>,
+        steps: &mut [Step],
+    ) -> Then {
+        use workrun::wire::Said;
+        let Some(command) = self.command().cloned() else {
+            return Then::Waits;
+        };
+        if command.stop.stopped() {
+            let told =
+                Outcome::Silent("Sumi: The command ran out of time. Nothing was kept.".into());
+            return self.refused(
+                told,
+                "Stopped the command",
+                "The question ran out of time.".into(),
+                steps,
+            );
+        }
+        let bad = |message: &str| sumi_ai::work_error(message, &self.code);
+        let told = match answer {
+            Some((Said::Out { bytes, cut }, data)) if bytes == data.len() as u64 => self
+                .files
+                .borrow_mut()
+                .worked(&command.row, &command.titles, &data, cut, &self.code),
+            Some((
+                Said::Wrong {
+                    program,
+                    status,
+                    said,
+                },
+                _,
+            )) => bad(&format!(
+                "Program {program} exited with status {status}.\n{said}"
+            )),
+            Some((Said::Refused(message), _)) => bad(&message),
+            Some((Said::Out { .. }, _)) => bad("The size of the result was wrong."),
+            None => Outcome::Silent(
+                "Sumi: The command service is unavailable. No rows were kept.".into(),
+            ),
+        };
+        if !matches!(told, Outcome::Good(_) | Outcome::Kept { .. }) {
+            return self.refused(
+                told,
+                "The command failed",
+                "No rows were kept.".into(),
+                steps,
+            );
+        }
+        let count = command.count;
+        let rows = if count == 1 { "row" } else { "rows" };
+        let title = name(&command.row.title);
+        let source = if title.trim().is_empty() {
+            app_of(&command.row)
+        } else {
+            format!("“{title}”")
+        };
+        let says = format!("Ran a command over {count} {rows} of {source}");
+        self.is_over(steps, &says, StepState::Done, String::new());
+        self.ran(told)
     }
 
     fn web(&mut self, what: Ask, steps: &mut [Step]) -> Then {
@@ -781,12 +930,12 @@ impl Search {
     fn saves(&mut self, asked: &SaveRequest, steps: &mut [Step]) -> Then {
         let offered = self.files.borrow().offer(asked);
         match offered {
-            Ok((file, row)) => {
-                let says = format!("{}: offered you “{}”", app_of(&row), file.name);
+            Ok((file, source)) => {
+                let says = format!("{}: offered you “{}”", app_of(&source.window), file.name);
                 self.is_over(steps, &says, StepState::Done, String::new());
-                has_told(steps, &row);
+                has_told(steps, &source.window);
                 let told = file.told();
-                self.offered = Some((file, row));
+                self.offered = Some((file, source));
                 self.ran(told)
             }
             Err(told) => self.refused(Outcome::Bad(told), NO_FILE, NOT_A_FILE.into(), steps),
@@ -798,7 +947,7 @@ impl Search {
         if let Some(runs) = &mut self.runs {
             (runs.at, runs.tries, runs.was_busy) = (at, 0, false);
         }
-        Then::Asks(wants)
+        wants.map_or(Then::Waits, Then::Asks)
     }
 
     /// Which windows there are. The one in front is read next, to say what is selected in it.
@@ -837,7 +986,7 @@ impl Search {
         steps: &mut [Step],
     ) -> Then {
         let at = self.runs.as_ref().map(|runs| runs.at.clone());
-        if let None | Some(At::List | At::Found(_) | At::Web(_)) = at {
+        if let None | Some(At::List | At::Found(_) | At::Web(_) | At::Commands(_)) = at {
             return Then::Waits;
         }
         let inside = inside.and_then(|its| its.check().map(|()| its).or(Err(ReadError::Bad)));
@@ -1029,7 +1178,7 @@ impl Search {
         runs.waits = false;
         let wants = runs.at.wants();
         self.shows_wait(true, steps);
-        Some(wants)
+        wants
     }
 
     pub fn on_web(&self) -> bool {
@@ -1053,6 +1202,7 @@ impl Search {
             let says = match &runs.at {
                 At::List | At::Front(..) => STOPPED_LOOKING.into(),
                 At::Web(what) => format!("Stopped the request to {}", destination(what).0),
+                At::Commands(_) => "Stopped the command".into(),
                 At::Inside(_, row) => format!("{}: it was stopped", app_of(row)),
                 At::Found(its) | At::Again(its, _) => {
                     format!("{}: it was stopped", app_of(&its.row))

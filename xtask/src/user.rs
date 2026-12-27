@@ -318,6 +318,14 @@ const PROGRAMS: &[Program] = &[
         embed: None,
         place: Some((Where::Boot, "bin/kokoro", In::Assistant)),
     },
+    // appd starts this sealed helper for one pipeline over Kokoro's kept rows.
+    Program {
+        package: "workrun",
+        bin: "workrun",
+        toolchain: Toolchain::Std,
+        embed: None,
+        place: Some((Where::Boot, "bin/workrun", In::Assistant)),
+    },
     Program {
         package: "windowtest",
         bin: "windowtest",
@@ -2411,6 +2419,12 @@ mod tests {
                 "{ramdisk:?}"
             );
             assert!(!bin_names(ramdisk).contains(&"kokoro"), "{ramdisk:?}");
+            assert_eq!(
+                boot_bin_names(ramdisk).contains(&"workrun"),
+                here,
+                "{ramdisk:?}"
+            );
+            assert!(!bin_names(ramdisk).contains(&"workrun"), "{ramdisk:?}");
         }
     }
 
@@ -2723,11 +2737,12 @@ mod tests {
     #[test]
     fn no_session_program_in_the_ramdisk() {
         // The programs no `.conf` names that a service or `init` starts by path.
-        const HELPERS: [&str; 14] = [
+        const HELPERS: [&str; 15] = [
             "windowhello",
             "sumi-shell",
             "suzuri",
             "kokoro",
+            "workrun",
             "init",
             "supervisor",
             "nsd",

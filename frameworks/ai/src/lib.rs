@@ -11,6 +11,8 @@
 //! question: it asks for what it needs, and [`Looking`] has the question until it answers.
 //! The program decides when a web request may leave the computer. After approval [`Web::ask`]
 //! fetches a page or searches the web. [`Pages`] keeps one page to read in parts.
+//! With an isolated command runner a program can offer [`Tools::WORK`] on kept rows.
+//! Pass only [`KeptRows::lines`] to the command and return [`Kept::worked`] or [`work_error`].
 //!
 //! ```
 //! use sumi_ai::fake::Fake;
@@ -72,7 +74,7 @@ pub use error::{Error, Result};
 pub use found::Tables;
 pub use input::{visible, with_input};
 pub use itself::{About, Date, NAME, itself, now};
-pub use kept::{Kept, KeptRows};
+pub use kept::{Kept, KeptRows, work_error};
 pub use looking::{Ended, Listed, Looking, Next, Outcome, list};
 pub use names::{Names, Target};
 pub use numbers::{unfounded, unfounded_in_part};

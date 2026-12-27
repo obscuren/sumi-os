@@ -411,6 +411,14 @@ impl Looking {
         self.no_time = true;
     }
 
+    /// Whether the caller has reported that the question ran out of time.
+    /// Calls in the current answer still need results. Check before starting
+    /// a job that would need a further timeout to stop it.
+    #[must_use]
+    pub fn time_is_up(&self) -> bool {
+        self.no_time
+    }
+
     /// The text of this answer so far, never with a call that the model wrote as text. An end that could
     /// still become one is left out until more is there. It is without what a person cannot see
     /// ([`visible`]), and `…` stands for the code as far as [`Hiding`] knows it. With visible signs between its

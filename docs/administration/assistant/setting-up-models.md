@@ -5,7 +5,7 @@ audience: administration
 subsystem: assistant
 topic: setting-up-models
 status: current
-verified_at: "0cc3b224ab69d3f6591c5fb4b23a6ff5ecbc5b13"
+verified_at: "1a5a6b54c2eab709deeef0e94c734614f92fb128"
 order: 10
 sources:
   - user-std/llmd/src/models.rs
@@ -20,6 +20,8 @@ sources:
   - user-std/appd/src/terminal.rs
   - user-std/appd/src/guest.rs
   - user-std/appd/src/system.rs
+  - user-std/workrun/src/
+  - user-std/appd/src/driver/commands.rs
   - user-std/kokoro/src/clock.rs
   - user-std/kokoro/src/main.rs
   - user-std/kokoro/src/state.rs
@@ -291,6 +293,13 @@ For a table in a window that the model can read, it can also ask for rows outsid
 over all rows. Kokoro can keep search results in memory for later questions in the same conversation.
 The model can offer those rows as a new CSV file. Saving needs a press on **Save…** and confirmation in
 Sumi's own box. Check `place` and `address` again before you set `tools = true`.
+
+**A calculation can run without another press.** The sealed assistant can ask
+`appd` to start `/boot/bin/workrun` for one pipeline over rows already kept in
+the conversation. The commands have no access to the user's files or the network.
+The model can receive calculated rows and command diagnostics. The runner needs
+the matching graphical boot image and system programs. It has no service to
+enable in the login configuration. See [the launch path](../../internals/assistant/workrun.md).
 
 **A local model can ask to send data off this computer.** With `tools = true` and
 `/svc/web` available, Kokoro offers both web tools. `webd` sends search words to

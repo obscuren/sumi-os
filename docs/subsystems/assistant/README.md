@@ -16,6 +16,8 @@ model runs on a server, and an administrator says which servers may be asked.
 - **`webd`** handles public HTTPS pages and searches at `/svc/web`. Only sealed Kokoro
   gets this service on the desktop. It asks before the first request and before every request
   after reading private data. A window title counts.
+- **`workrun`** runs one pipeline over rows Kokoro has kept. The desktop starts a
+  separate job for it. Each command runs without access to the user's files or network.
 - **`sumi-ai`** is the framework that Kokoro and `ask` share. It has the client
   of `/svc/llm` and `/svc/web`, and a stand-in for tests. It is private to this repository.
 - **`ask`** is Kokoro's command line tool. It asks one question and prints the answer. It
@@ -32,9 +34,11 @@ model runs on a server, and an administrator says which servers may be asked.
   question. It can list the windows the person left in the label, look inside one and search its tables,
   including rows outside the view. It can also offer a new CSV file from the results. The person checks
   the preview, presses **Save…** and confirms in Sumi's own box to write the file.
-  Kokoro shows each step. The four local tools ran in guests with `llmfake`
-  (`kokoro-check` on x86 and aarch64, 26 December 2026). The list of models on a new disk has
-  such a line, and an older disk needs it added. The page for
+  Kokoro shows each step, including calculations over the rows it kept. With
+  the web service and the command channel it can offer seven tools. See
+  [the model checks](../../engineering/assistant/model-checks.md) for the guest runs.
+  A new QEMU run disk enables tools for its `mac` model. On an older disk,
+  check the model's `tools` setting. The page for
   users says [how it works](../../users/assistant/asking-a-model.md#the-window-of-kokoro).
 
 `llmd`, `sumi-ai` and `ask` are round 1 of the [assistant
@@ -59,6 +63,7 @@ Start with the page for your role.
 - administration · [Set up the models that people can ask](../../administration/assistant/setting-up-models.md) (current)
 - internals · [llmd: one loop and a thread for each answer](../../internals/assistant/llmd.md) (current)
 - internals · [How Kokoro reads a public page](../../internals/assistant/webd.md) (current)
+- internals · [How Kokoro runs a pipeline over kept rows](../../internals/assistant/workrun.md) (current)
 - contributing · [Change the protocol of /svc/llm](../../contributing/assistant/changing-the-protocol.md) (current)
 - engineering · [Check asking with the fake model and a real one](../../engineering/assistant/model-checks.md) (current)
 - reference · [ask](../../reference/assistant/ask-command.md) (current)

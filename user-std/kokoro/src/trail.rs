@@ -76,6 +76,17 @@ fn one(window: &Window, at: u64, step: &Step) -> Vec<View> {
         all.push(paragraph(why.as_str(), window));
     }
     if window.is_step_open(at) {
+        if let Some(line) = &step.command {
+            // The parser rejects controls except tabs. Distinguish literal tabs
+            // and repeated padding from the printable escape sequences.
+            if line.contains('\t') || line.contains("  ") || line.trim() != &**line {
+                all.push(paragraph("Command with spaces and tabs escaped", window).dim());
+                all.push(paragraph(crate::online::visible(line), window));
+            } else {
+                all.push(paragraph("Command", window).dim());
+                all.push(paragraph(line.clone(), window));
+            }
+        }
         if !step.wrote.is_empty() {
             all.push(paragraph("The model wrote before it:", window).dim());
             all.push(paragraph(step.wrote.clone(), window));

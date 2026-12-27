@@ -72,5 +72,5 @@ code. Keep their wire numbers reserved. A search covers the web beyond Wikipedia
     result automatically. Test the search and fetch sequence, including a forecast and
     a second subject, an empty result, and a search provider refusing a request.
 
-Follow these milestones with commands on kept rows, skills and Excel as in section 12.
+Follow these milestones with commands on kept rows and then skills, as in section 12.
 Commands with access to the person's own files need a separate written proposal.

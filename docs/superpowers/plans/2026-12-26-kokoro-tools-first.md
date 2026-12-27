@@ -47,8 +47,9 @@
 
 K1 leaves the key off in our own images, because with names only it could answer less than today. K2 turns it on.
 
-After K4 the agreed order is weather, reading a page, lookup, a command confined to kept rows, skills,
-then Excel files. The [design](../specs/2026-12-26-kokoro-tools-design.md) keeps the original numbers in §12.
+After K4 the agreed order is `WebFetch` and `WebSearch`, commands confined to kept rows, then skills.
+The [design](../specs/2026-12-26-kokoro-tools-design.md) records the owner's clarification about the
+weather and Excel examples in §12.
 Commands with file access require a separate written proposal for the owner before implementation.
 
 | Builder | Tasks, in order | Files that only this builder touches |

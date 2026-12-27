@@ -74,7 +74,7 @@ impl Drop for Ending {
         self.say();
     }
 }
-struct Job(OwnedHandle);
+pub(crate) struct Job(pub OwnedHandle);
 impl Drop for Job {
     fn drop(&mut self) {
         let _ = job_kill(raw(&self.0));
@@ -95,7 +95,9 @@ pub enum Incoming {
     Action(sumi_proto::Stamp, action::Message, Option<OwnedHandle>),
 }
 pub struct ChildJob {
-    // Dropped first, while the job and the process handle are still there.
+    /// The runner and its whole job end with this instance.
+    pub commands: Option<crate::driver::commands::Channel>,
+    // Dropped before the app's job and process handle.
     _ending: Ending,
     pub bookmark: Option<[u8; 32]>,
     _lease: Option<Lease>,
@@ -136,6 +138,8 @@ pub struct Interactive {
     pub zone: Option<String>,
     /// The list of apps, and the way to open them.
     pub programs: Option<OwnedHandle>,
+    /// Set only by the sealed start.
+    pub commands: bool,
 }
 /// What a sealed app gets besides its view.
 pub enum With {
@@ -162,7 +166,7 @@ impl ChildJob {
         with: With,
     ) -> Result<Self, Error> {
         let (app, program) = ready.into_parts();
-        let (terminal, extras) = match with {
+        let (terminal, mut extras) = match with {
             With::Shell(t) if app.rights.shell => (Some(t), Interactive::default()),
             With::Window {
                 clipboard,
@@ -183,6 +187,7 @@ impl ChildJob {
             }
             _ => return Err(Error::AccessDenied),
         };
+        extras.commands = app.rights.commands;
         let mut this = Self::spawn_inner(
             parent,
             program,
@@ -412,6 +417,16 @@ impl ChildJob {
         if let Some(end) = extras.programs {
             cmd.handle("programs", end);
         }
+        let commands = if extras.commands {
+            let (local, remote) = channel_create()?;
+            cmd.handle("commands", own(remote));
+            Some(crate::driver::commands::Channel::new(
+                own(local),
+                ticket.instance,
+            )?)
+        } else {
+            None
+        };
         if let Some(t) = terminal {
             if let Some(program) = t.shortcut {
                 cmd.env("SUMI_TERMINAL_PROGRAM", program);
@@ -475,6 +490,7 @@ impl ChildJob {
             }
         }
         let this = Self {
+            commands,
             _ending: Ending {
                 process: proc,
                 pid: p.pid,
@@ -618,6 +634,9 @@ impl ChildJob {
         let key = self.instance.serial.checked_mul(2).ok_or(Error::Invalid)?;
         if first {
             wait_async(Handle(self.child.process()), SIG_EXITED, port, key | 1)?;
+            if let Some(commands) = &self.commands {
+                commands.arm(port)?;
+            }
         }
         wait_async(
             raw(&self.channel),

@@ -10,6 +10,7 @@ application-check = []
 desktop-tests = ["dep:sumi-apps"]
 
 [dependencies]
+workrun = { path = "../workrun" }
 sumi-gfx = { path = "../sumi-gfx" }
 sumi-config = { path = "../../crates/sumi-config" }
 sumi-exchange = { path = "../sumi-exchange" }

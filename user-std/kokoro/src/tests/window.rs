@@ -296,7 +296,7 @@ impl Rig {
                     .as_ref()
                     .map_or(vec![], |l| l.models.clone()),
             );
-            job.run(&self.desk.fake, |heard| {
+            job.run_with_launcher(&self.desk.fake, self.desk.commands, |heard| {
                 all.push(heard);
                 true
             });

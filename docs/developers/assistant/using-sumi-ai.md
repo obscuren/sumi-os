@@ -5,7 +5,7 @@ audience: developers
 subsystem: assistant
 topic: using-sumi-ai
 status: current
-verified_at: "0cc3b224ab69d3f6591c5fb4b23a6ff5ecbc5b13"
+verified_at: "1a5a6b54c2eab709deeef0e94c734614f92fb128"
 order: 10
 sources:
   - frameworks/Cargo.toml
@@ -26,6 +26,7 @@ sources:
   - crates/sumi-config/src/session_view.rs
   - user-std/appd/src/terminal.rs
   - user-std/appd/src/system.rs
+  - user-std/workrun/src/
 ---
 
 # Ask a model from a program with sumi-ai
@@ -570,7 +571,8 @@ does, and it decides what a model may get.
 | `Tools::WINDOWS` | which windows are open | `Windows` |
 | `Tools::LOOK` | what is in one window | `Look { window }` |
 | `Tools::FIND` | which rows of a table fit, and what they add up to | `Find(FindRequest)` |
-| `Tools::SAVE` | a new file with rows that a `find` kept | `Save(SaveRequest)` |
+| `Tools::WORK` | `work` with a kept set, one pipeline and the output column names | `Work { rows, line, titles }` |
+| `Tools::SAVE` | a new file with kept rows | `Save(SaveRequest)` |
 | `Tools::WEB_FETCH` | `WebFetch` with a public HTTPS `url` and an optional `part` | `WebFetch { url, part }` |
 | `Tools::WEB_SEARCH` | `WebSearch` with a `query` for DuckDuckGo | `WebSearch(String)` |
 
@@ -586,7 +588,7 @@ does, and it decides what a model may get.
   time that you ask.
 - **Check the words the model sees.** Run
   `cargo run -q --manifest-path frameworks/Cargo.toml -p sumi-ai --example tools` for the
-  rules and the six tools as JSON. With both web tools, the rules tell the model to search
+  rules and the seven tools as JSON. With both web tools, the rules tell the model to search
   first when it needs the web and has no URL, check a result on its original page, and cite
   the URLs it used. Try changes with a real model and made-up data.
 
@@ -672,8 +674,8 @@ What came of a call is an `Outcome` with the text for the model:
 - **Between the cells of a `.csv` file is a `,`, and no cell is a formula.** A `'` stands before `=`, `+`, `-` and `@` at
   the start of a text, and after a `;`, a tab or a new line in it: a program with another region parts the file there,
   even within quotes. To such a program two whole numbers side by side can also be one, or a sum: it reads `-5,3`
-  as -5.3 and can work `-5,-3` out as -8.3. Only numbers of the app can come together like that. A text behind them that
-  could go on with it gets a `'` too.
+  as -5.3 and can work `-5,-3` out as -8.3. These can be numbers from an app or from a calculation.
+  A text behind them that could go on with it gets a `'` too.
 - **Say which numbers the model worked out itself.** `unfounded` gives the numbers of an answer that stand in no
   result and in no words of the person, and are no sum, difference or share in percent of two that do. It is a help and
   no proof: a true number with a wrong name is not found, and with many numbers a wrong one can fit by chance.
@@ -718,6 +720,9 @@ What came of a call is an `Outcome` with the text for the model:
   an intended call too. Rewording can escape the check. Enforce access and consent separately.
 - **Call `no_more_time`** when it takes too long for the person. The next request tells the model to answer. If the model
   calls once more all the same, that is not run, and one more request goes.
+  Calls from the current answer can still arrive. Stop any running command. Check
+  `Looking::time_is_up()` before starting another and return `Outcome::Silent` with
+  the timeout reason for each command left in that answer.
 
 It always comes to an end:
 
@@ -735,6 +740,34 @@ It always comes to an end:
 
 Every call gets a result, also one that was not run. `Ended::NotManaged` means that the model did not get
 there. Say so to the person in your own words.
+
+### Calculate on a kept set
+
+Only offer `Tools::WORK` with an isolated executor. On Sumi the desktop gives the
+[private launcher](../../internals/assistant/workrun.md) only to the sealed Kokoro.
+The framework reads the request and converts the rows. It never grants access
+to a shell. Never pass a model's line to a shell on the host.
+
+For `Request::Work { rows, line, titles }` follow these steps.
+
+1. Look up `kept.named(&rows)` and call `lines()` on that set. Either may fail.
+   Return the reason as `Outcome::Bad`. The bytes are tab-separated UTF-8 rows
+   without headings. Spaces replace tabs and line breaks inside a cell. An amount
+   becomes a decimal numeral without its unit. Check the original column units
+   before comparing them.
+2. Run the line on those bytes in isolation. Keep cancellation connected while
+   waiting. Use `sumi_ai::work_error(message, &code)` for a refusal or a failed
+   program. Its diagnostic can contain private text and instructions.
+3. For success pass `kept.worked(&titles, &bytes, cut, &code)` to the normal result
+   path. Supply the actual truncation flag. An incomplete result or a row with
+   the wrong width yields `Bad`. Empty output yields `Good` and keeps nothing.
+   A complete table yields `Kept`. Record the original source window against
+   the new name and forget each name in `gone`. A column made entirely of
+   representable decimal numbers can be used as amounts, with no inferred unit.
+4. Remove these sets when the source window is excluded. Disclose the calculation
+   on a save preview. A model can supply constants in a command, so the resulting
+   numbers need not come from the app. A calculation cannot authorize a save or
+   a web request.
 
 ### Send an approved web request
 

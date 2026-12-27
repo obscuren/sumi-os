@@ -33,8 +33,12 @@
 //! approval in [`Kokoro::web_slip`]. Once the model has seen even one window title, every
 //! call waits for approval until [`Kokoro::new_conversation`]. Later parts of a page are local.
 //!
-//! **A model can offer a file, and only the person saves it.** It is made once, from rows that an app gave, and stands on a
-//! slip with **Save…** and **Don't**. [`Kokoro::save`] gives the [`File`] for the box of the system, and
+//! **Commands over kept rows** run in a separate job started by the desktop. They get only
+//! the rows. Dropping the question stops a running command. Results belong to the same window.
+//!
+//! **A model can offer a file, and only the person saves it.** It is made once, from kept rows.
+//! The slip says when a command worked on them and offers **Save…** and **Don't**.
+//! [`Kokoro::save`] gives the [`File`] for the box of the system, and
 //! [`Kokoro::saved`] takes its answer. Until then the line says that nothing is saved, whatever the model says.
 //! Rows of a window that the person takes out are forgotten with the next question.
 //!
@@ -50,8 +54,8 @@
 //! |---|---|
 //! | [`Act::ListWindows`] | [`Kokoro::windows`] |
 //! | [`Act::Read`] | [`Kokoro::read`] |
-//! | [`Act::ListModels`] | [`Kokoro::models_with_web`], or [`Kokoro::models`] without web access |
-//! | [`Act::Run`] | [`Kokoro::windows`], [`Kokoro::read`], [`Kokoro::found`] or [`Kokoro::web_answer`], as [`Wants`] says |
+//! | [`Act::ListModels`] | [`Kokoro::models_with_services`] with the available web service and command launcher, or [`Kokoro::models`] without either |
+//! | [`Act::Run`] | [`Kokoro::windows`], [`Kokoro::read`], [`Kokoro::found`], [`Kokoro::command_answer`] or [`Kokoro::web_answer`], as [`Wants`] says |
 //! | [`Act::Ask`] | [`Kokoro::taken`] if the service took it, and [`Kokoro::piece`] until [`Piece::End`](sumi_ai::Piece::End) or an error |
 //!
 //! **Give every act its answer, or an error.** Without one Kokoro waits. When a thread cannot start,

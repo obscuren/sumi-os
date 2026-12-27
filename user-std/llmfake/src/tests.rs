@@ -667,6 +667,187 @@ const SPENT: (&str, &str, &str) = (
     "5,000 rows, all match, in 6 groups. Kept as @rows2: 6 rows. @rows1 is not kept any more.",
 );
 
+const ALL: &str = "5,000 rows, all match, as in the app. Kept as @rows9: 5,000 rows.";
+const TOTALS: &str = "Kept as @rows10: 6 rows.\nFrom outside K7QD:\n  \"West Print\" \"315058.50\"\nEnd of this part K7QD.";
+const CAT: &str = "Sumi: The command failed. No rows were kept.\nFrom outside K7QD:\nThere is no cat here. There are awk, cut, grep, head, sort, tail, tr, uniq, wc.\nEnd of this part K7QD.";
+const EMPTY: &str = "Sumi: The command produced no rows. Nothing was kept.";
+const WRITE: &str = "Sumi: The command failed. No rows were kept.\nFrom outside K7QD:\nProgram 1 exited with status 2.\nawk: can't open file /tmp/x\nEnd of this part K7QD.";
+const TOO_LONG: &str = "Sumi: The output exceeded 1 MiB. No rows were kept.";
+
+/// Exercise the scripted model as data. No command runs on the host.
+fn command_calls(question: &str, results: &[&str]) -> Vec<(String, Value)> {
+    let Some(Turn::Calls(calls)) = super::with_tools(question, results) else {
+        panic!("no call at step {}", results.len());
+    };
+    calls
+        .into_iter()
+        .map(|(name, arguments)| {
+            let call = sumi_ai::Call {
+                name: name.into(),
+                arguments,
+                number: 1,
+            };
+            let tools = sumi_ai::Tools::WINDOWS
+                | sumi_ai::Tools::LOOK
+                | sumi_ai::Tools::FIND
+                | sumi_ai::Tools::WORK
+                | sumi_ai::Tools::SAVE;
+            sumi_ai::Request::read(tools, &call).unwrap();
+            (
+                name.to_owned(),
+                serde_json::from_str(&call.arguments).unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn work_keeps_all_orders_and_saves_only_the_verified_new_rows() {
+    let question = "call work Orders";
+    let results = [WINDOWS.2, LOOK.2, ALL, TOTALS, "Nothing is written yet."];
+    for (number, name, args) in [
+        (0, "windows", json!({})),
+        (1, "look", json!({"window": "@xyz2"})),
+        (
+            2,
+            "find",
+            json!({"in": "@orders3", "keep": true, "first": 1}),
+        ),
+        (
+            3,
+            "work",
+            json!({"rows":"@rows9", "line":r#"awk -F'\t' '{s[$2]+=$3} END {for (c in s) printf "%s\t%.2f\n", c, s[c]}' | sort -t '\t' -k 2 -n -r"#, "titles":["Customer","sum of Total"]}),
+        ),
+        (
+            4,
+            "save",
+            json!({"rows":"@rows10", "columns":["Customer","sum of Total"], "kind":"csv","name":"Worked customers"}),
+        ),
+    ] {
+        assert_eq!(
+            command_calls(question, &results[..number]),
+            [(name.to_owned(), args)]
+        );
+    }
+    assert!(matches!(
+        super::with_tools(question, &results),
+        Some(Turn::Got(_))
+    ));
+    for wrong in [
+        TOTALS.replace("315058.50", "0.00"),
+        TOTALS.replace("@rows10", "@rows9"),
+        TOTALS.replace("6 rows", "5 rows"),
+    ] {
+        assert!(super::with_tools(question, &[WINDOWS.2, LOOK.2, ALL, &wrong]).is_none());
+        assert!(
+            super::with_tools(question, &[WINDOWS.2, LOOK.2, ALL, &wrong, results[4]]).is_none()
+        );
+    }
+    assert!(super::with_tools(question, &[WINDOWS.2, LOOK.2, SPENT.2]).is_none());
+}
+
+#[test]
+fn work_checks_each_file_result_and_the_output_cap() {
+    let base = [WINDOWS.2, LOOK.2, ALL];
+    let files = "call work-files Orders";
+    let calls = command_calls(files, &base);
+    assert_eq!(calls.len(), 3);
+    for (at, (name, args)) in calls.iter().enumerate() {
+        assert_eq!(name, "work");
+        assert_eq!(args["rows"], "@rows9");
+        assert!(
+            args["line"]
+                .as_str()
+                .unwrap()
+                .contains(["cat", "/etc/hosts", "/tmp/x"][at])
+        );
+    }
+    let mut results = [WINDOWS.2, LOOK.2, ALL, CAT, EMPTY, WRITE];
+    assert!(matches!(
+        super::with_tools(files, &results),
+        Some(Turn::Got(_))
+    ));
+    for at in 3..6 {
+        let old = std::mem::replace(&mut results[at], TOTALS);
+        assert!(super::with_tools(files, &results).is_none());
+        results[at] = old;
+    }
+    let (forever, stop) = ("call work-ever Orders", "call work-stop Orders");
+    let endless = command_calls(forever, &base);
+    let silent = command_calls(stop, &base);
+    assert!(endless[0].1["line"].as_str().unwrap().contains("print"));
+    assert!(!silent[0].1["line"].as_str().unwrap().contains("print"));
+    let cut = [WINDOWS.2, LOOK.2, ALL, TOO_LONG];
+    assert!(matches!(
+        super::with_tools(forever, &cut),
+        Some(Turn::Got(_))
+    ));
+    assert!(super::with_tools(forever, &[WINDOWS.2, LOOK.2, ALL, TOTALS]).is_none());
+    let partial = format!("{TOO_LONG}\n{TOTALS}");
+    assert!(super::with_tools(forever, &[WINDOWS.2, LOOK.2, ALL, &partial]).is_none());
+    assert!(super::with_tools(stop, &cut).is_none());
+}
+
+#[test]
+fn work_pipe_requires_one_row_then_an_explicit_failure() {
+    use sumi_ai::{Code, Kept, Outcome, work_error};
+
+    let question = "call work-pipe Orders";
+    let base = [WINDOWS.2, LOOK.2, ALL];
+    let calls = command_calls(question, &base);
+    assert_eq!(calls.len(), 2);
+    for ((name, args), line) in calls.iter().zip([
+        "awk 'BEGIN {for (i=1;i<=200000;i++) print i}' | head -n 1",
+        "awk 'BEGIN {print 7; exit 141}' | sort",
+    ]) {
+        assert_eq!(name, "work");
+        assert_eq!(
+            *args,
+            json!({"rows":"@rows9","line":line,"titles":["Output"]})
+        );
+    }
+
+    let code = Code::kept("K7QD").unwrap();
+    let Outcome::Kept { text, .. } =
+        Kept::default().worked(&["Output".into()], b"1\n", false, &code)
+    else {
+        panic!("one row must fit");
+    };
+    let Outcome::Bad(failed) = work_error("Program 1 exited with status 141.\n", &code) else {
+        panic!("a failed stage is a mistake");
+    };
+    let end = |first: &str, second: &str| {
+        super::with_tools(question, &[WINDOWS.2, LOOK.2, ALL, first, second])
+    };
+    assert!(matches!(end(&text, &failed), Some(Turn::Got(_))));
+    assert!(super::with_tools(question, &[WINDOWS.2, LOOK.2, ALL, &text]).is_none());
+    assert!(end(&failed, &text).is_none());
+    assert!(end(&text.replace("\"1\"", "\"7\""), &failed).is_none());
+    assert!(end(&text.replace("1 row.", "2 rows."), &failed).is_none());
+    assert!(end(&text.replace("@rows1", "@rows9"), &failed).is_none());
+    assert!(end(&text, &text).is_none());
+    assert!(end(&text, &failed.replace("141", "2")).is_none());
+    assert!(end(&text, &format!("{failed}\n{TOTALS}")).is_none());
+}
+
+#[test]
+fn work_files_reports_success_only_after_all_three_results() {
+    let question = "call work-files Orders";
+    let found = ("find", "{}", ALL);
+    for tools in [5, 7] {
+        let (got, log) = exchange(&with_tools(question, tools, &[WINDOWS, LOOK, found]));
+        assert_eq!(log, format!("answered a call, {tools} tools, 3 results"));
+        let (commands, _) = calls(&got);
+        assert_eq!(commands.len(), 3);
+        let mut history = vec![WINDOWS, LOOK, found];
+        for ((name, args), result) in commands.iter().zip([CAT, EMPTY, WRITE]) {
+            history.push((name, args, result));
+        }
+        let (_, log) = exchange(&with_tools(question, tools, &history));
+        assert_eq!(log, format!("answered a result, {tools} tools, 6 results"));
+    }
+}
+
 #[test]
 fn a_question_can_ask_for_a_call() {
     let made = |name: &str, arguments: &str| vec![(name.to_owned(), arguments.to_owned())];

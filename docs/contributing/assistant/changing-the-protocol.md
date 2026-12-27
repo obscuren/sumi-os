@@ -5,7 +5,7 @@ audience: contributing
 subsystem: assistant
 topic: changing-the-protocol
 status: current
-verified_at: "0cc3b224ab69d3f6591c5fb4b23a6ff5ecbc5b13"
+verified_at: "1a5a6b54c2eab709deeef0e94c734614f92fb128"
 order: 10
 sources:
   - crates/sumi-proto/src/llm.rs
@@ -19,6 +19,10 @@ sources:
   - user-std/llmfake/
   - user-std/kokoro/src/
   - user-std/webd/
+  - user-std/workrun/
+  - user-std/appd/src/driver/commands.rs
+  - xtask/src/sdk/shop/kokoro/commands.rs
+  - xtask/src/user.rs
   - user-std/webfake/
   - crates/sumi-config/src/session_view.rs
   - crates/sumi-config/src/tests.rs
@@ -259,6 +263,50 @@ use a loopback-only build of `webd` and a synthetic HTTPS server, `webfake`. Exp
 search and one fetch after the first press, a third request interrupted by Stop, and
 no fourth request after a private read and a refusal. Keep that test build, server
 and test certificate out of the normal image.
+
+## Change the calculation on kept rows
+
+A `work` call arrives over the model protocol. The dedicated channel to
+[the runner](../../internals/assistant/workrun.md) stays private to this
+boot image. There is no new message on `/svc/llm`. Preserve D7j and AI6.
+
+1. Reproduce the change with a fixed input in
+   [the command tests](../../../user-std/kokoro/src/tests/commands.rs).
+   Start with `work_rows_go_with_their_window` for the source window,
+   `work_makes_it_private` for web approval, or `a_worked_file_says_so`
+   for the file offer. Add a failing case before changing the implementation.
+2. Follow `Tools::WORK` through `KeptRows::lines`, `Wants::Commands` and
+   `client::execute`. To change the channel, update both halves of
+   [the codec](../../../user-std/workrun/src/wire.rs) and its tests for
+   invalid frames and wrong handle counts. Keep `SystemApp::permits_command`
+   in step with the start message. The desktop sees no row data.
+3. For a change to the programs, check `line::read`, `guest::launch` and
+   `pipeline`. Look at every handle that reaches a child. Quoting arguments
+   alone cannot prevent a program from opening a file. Keep model arguments,
+   output and diagnostics out of process listings and logs.
+4. Trace `command_answer` through `Kept::worked`. A partial result, a bad
+   width or a failed stage must leave the previous sets intact. Check a
+   complete result in a follow-up `find` and in the save preview.
+
+```sh
+cargo test --locked --offline --manifest-path user-std/Cargo.toml -p workrun -p appd -p kokoro -p llmfake
+cargo test --locked --offline --manifest-path user-std/Cargo.toml -p tools --test sort
+cargo test --locked --offline --manifest-path frameworks/Cargo.toml -p sumi-ai
+cargo test --locked --offline -p xtask sdk::shop::kokoro
+cargo xtask --arch aarch64 kokoro-check
+cargo xtask --arch x86_64 kokoro-check
+```
+
+Use disposable images for [the guest checks](../../engineering/assistant/model-checks.md).
+Keep the five `llmfake` cases in step with
+[the script](../../../xtask/src/sdk/shop/kokoro/commands.rs).
+`call work Orders` checks the leading amount and the two presses.
+`call work-pipe Orders` checks an early reader and an explicit failure.
+`call work-files Orders` checks refusal, `call work-ever Orders` checks
+excess output and `call work-stop Orders` checks a silent program.
+A new file from a command, a surviving worker or an incomplete result
+offered for saving is a regression. Repeat the synthetic model trial if
+the tool description, instructions or result text changes.
 
 ## Review
 

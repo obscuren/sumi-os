@@ -2441,6 +2441,11 @@ configuration file. The terminal's shell still receives its own environment.
   `~/applications` is an ordinary app without these rights.
 - **They open no files,** and no bundle with such a name does, as it could be taken for them. A request for the file
   chooser from a sealed app is refused.
+- **Only the sealed Kokoro gets the `commands` channel.** One request starts at most one
+  `/boot/bin/workrun` in a fresh job as the user. The desktop checks that this instance
+  is ready and still entitled to launch it. No copy of Kokoro gets this channel.
+  The assistant's own job still allows one process (`only_kokoro_runs_commands`,
+  `kokoros_job_still_has_one_process`). See AI6 for the runner's view and lifetime.
 - **Kokoro alone may offer a new file** (`saves`). It gives a name and the contents, and Sumi's own box asks the person. It
   needs the proof of a press for Save As in its window, as every app does. `appd` checks the session, the lock, that this
   copy still runs and that `documents` is still the same folder. The bundle is not compared again, as the code came from
@@ -6726,7 +6731,8 @@ model with tools can ask to read, to use the web under the rules below or to off
 (`Tools::rules`) and their descriptions, the earlier turns, the time when set and the words of the field.
 Then it gets the results of its own calls. The local tools are `windows`, for which windows are open, `look`, for
 what is in one of them, `find`, for the rows of a table there, also those out of view, and `save`, which offers
-rows that were found as a new file. With `/svc/web`, it can also ask `WebSearch` for links or
+rows that were found as a new file. With the private `commands` channel it can use `work`
+to calculate on kept rows. With `/svc/web`, it can also ask `WebSearch` for links or
 `WebFetch` for page text. All that is said above of a
 press, of the labels and of the look after Enter holds here too.
 
@@ -6785,6 +6791,20 @@ press, of the labels and of the look after Enter holds here too.
   memory than the text (`an_answer_full_of_numbers_takes_little`).
 - **A search that did not get to the end is never folded away.** Its step says how far it came, and names no order
   and no groups, as there are none (`a_search_that_was_cut_short_stays_in_view`).
+- **A command of the model receives only its rows and arguments.** A named set belongs
+  to its source window before and after `work`. Removing that window also forgets the
+  derived rows. Treat the results and diagnostics as private, untrusted text. The
+  separate `workrun` job can open only the sealed `/bin` and `/sys` views. Its children
+  get the three streams and no namespace, job, session, network or desktop channel.
+  Only `awk` also gets the read-only system image. Its marked C runtime uses it
+  for the loader and paths under `/sys` or `/bin` (A8). The arguments go in startup
+  data and stay out of process listings. No shell is started. See `launch` and
+  `pipeline` in `user-std/workrun/src/guest.rs` and `a_command_gets_no_file_of_the_person`.
+  Only one pipeline may run for an instance. A closed reply channel stops the runner
+  even while the children are silent. The desktop ends the job when the runner or the
+  assistant goes away. An incomplete result never becomes a set of rows. A file offer
+  discloses the transformation and still needs both presses (D7h). A command can
+  supply constants as well as calculate from the app's values.
 - **Only `Act::Ask` sends to the model. Only `Act::Run` with `Wants::Web` sends to `webd`.**
   The first outgoing web request needs a press after the person sees its host and full query or
   address. Approval lasts for this conversation, including model-chosen URLs, until **Web ×**

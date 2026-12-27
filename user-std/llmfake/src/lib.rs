@@ -24,6 +24,11 @@
 //!   `look` gave. With `by COLUMN` after it, the largest there come first.
 //! - `call save WORD`: the same, but the `find` asks what each customer spent, as in the orders of Print Shop,
 //!   and then `save` offers those rows as a file.
+//! - `call work Orders`: keep every order, run a fixed pipeline and offer its customer totals.
+//! - `call work-files Orders`: check command and file refusals on those same orders.
+//! - `call work-pipe Orders`: distinguish an early reader from a failed writer.
+//! - `call work-ever Orders`: check that an endless output is cut and discarded.
+//! - `call work-stop Orders`: ask for a silent loop so the person can stop it.
 //! - `call wrong`: `nothing`, a tool that nobody has.
 //! - `call search WORD`: search, then fetch the fixture page if the result names it.
 //! - `call fetch URL`: request one page.
@@ -396,6 +401,15 @@ fn with_tools(question: &str, results: &[&str]) -> Option<Turn> {
         return None;
     }
     let (what, word) = (words.next()?, words.next());
+    if matches!(
+        what,
+        "work" | "work-files" | "work-pipe" | "work-ever" | "work-stop"
+    ) {
+        return match word {
+            Some("Orders") => work(what, results),
+            _ => None,
+        };
+    }
     let column = words.next().filter(|word| *word == "by");
     let column = column.and_then(|_| words.next());
     let windows = || ("windows", "{}".to_owned());
@@ -446,6 +460,120 @@ fn with_tools(question: &str, results: &[&str]) -> Option<Turn> {
         return Some(Turn::Got(format!("Got: {line}")));
     }
     Some(Turn::Calls(calls))
+}
+
+/// A kept result may also name older sets that have just been dropped.
+fn rows_of<'a>(result: &'a str, count: &str) -> Option<&'a str> {
+    let (name, more) = result.split_once("Kept as ")?.1.split_once(": ")?;
+    name.strip_prefix("@rows")?.parse::<usize>().ok()?;
+    more.starts_with(count).then_some(name)
+}
+
+/// Print Shop has Order, Customer, Total in that order. Never use words of a
+/// window or a question for the command. An unexpected result gives no success
+/// marker to the guest check, and no further calls.
+fn work(what: &str, results: &[&str]) -> Option<Turn> {
+    let call = |name, args: Value| Some(Turn::Calls(vec![(name, args.to_string())]));
+    let orders = match results {
+        [] => return call("windows", json!({})),
+        [windows] => return call("look", json!({"window": name_beside("Orders", windows)?})),
+        [_, table] => {
+            return call(
+                "find",
+                json!({
+                    "in": name_beside("Orders", table)?, "keep": true, "first": 1
+                }),
+            );
+        }
+        [_, _, found, ..] => rows_of(found, "5,000 rows.")?,
+    };
+    let columns = ["Customer", "sum of Total"];
+    let command = |line: &str| {
+        (
+            "work",
+            json!({"rows": orders, "line": line, "titles": ["Output"]}).to_string(),
+        )
+    };
+    let done = |text: &str| Some(Turn::Got(text.into()));
+    match (what, &results[3..]) {
+        ("work", []) => {
+            let line = r#"awk -F'\t' '{s[$2]+=$3} END {for (c in s) printf "%s\t%.2f\n", c, s[c]}' | sort -t '\t' -k 2 -n -r"#;
+            call(
+                "work",
+                json!({"rows":orders, "line":line, "titles":columns}),
+            )
+        }
+        ("work", [worked, rest @ ..]) => {
+            let rows = rows_of(worked, "6 rows.")?;
+            let first = worked
+                .lines()
+                .map(str::trim)
+                .find(|line| line.starts_with('"'))?;
+            if rows == orders || first != r#""West Print" "315058.50""# {
+                return None;
+            }
+            match rest {
+                [] => call(
+                    "save",
+                    json!({
+                        "rows":rows, "columns":columns, "kind":"csv", "name":"Worked customers"
+                    }),
+                ),
+                [offered] if offered.contains("Nothing is written yet.") => {
+                    done("The totals are ready for review.")
+                }
+                _ => None,
+            }
+        }
+        // All three calls in one turn. Even an unexpected read discloses no file text.
+        ("work-files", []) => Some(Turn::Calls(vec![
+            command("cat"),
+            command(
+                r#"awk 'BEGIN {if ((getline l < "/etc/hosts") >= 0) print "unexpected"; exit}'"#,
+            ),
+            command(r#"awk 'BEGIN {print "x" > "/tmp/x"}'"#),
+        ])),
+        ("work-files", [cat, read, write])
+            if [cat, read, write]
+                .iter()
+                .all(|text| !text.contains("Kept as "))
+                && cat.contains("No rows were kept.")
+                && cat.contains("There is no cat here.")
+                && read.contains("produced no rows. Nothing was kept.")
+                && write.contains("No rows were kept.")
+                && write.contains("can't open file /tmp/x") =>
+        {
+            done("The file requests were refused.")
+        }
+        ("work-pipe", []) => Some(Turn::Calls(vec![
+            command("awk 'BEGIN {for (i=1;i<=200000;i++) print i}' | head -n 1"),
+            command("awk 'BEGIN {print 7; exit 141}' | sort"),
+        ])),
+        ("work-pipe", [first, failed])
+            if rows_of(first, "1 row.")? != orders
+                && first
+                    .lines()
+                    .map(str::trim)
+                    .filter(|line| line.starts_with('"'))
+                    .eq(["\"1\""])
+                && failed.contains("No rows were kept.")
+                && failed.contains("Program 1 exited with status 141.")
+                && !failed.contains("Kept as ") =>
+        {
+            done("The first pipeline gave one row. The second failed.")
+        }
+        ("work-ever", []) => Some(Turn::Calls(vec![command(
+            r#"awk 'BEGIN {while (1) print "01234567890123456789012345678901234567890123456789"}'"#,
+        )])),
+        ("work-ever", [cut])
+            if cut.contains("output exceeded 1 MiB. No rows were kept.")
+                && !cut.contains("Kept as ") =>
+        {
+            done("The output was too long.")
+        }
+        ("work-stop", []) => Some(Turn::Calls(vec![command("awk 'BEGIN {while (1) i = 1}'")])),
+        _ => None,
+    }
 }
 
 /// The first `@name` in the first line of `text` that has both a name and `word`.

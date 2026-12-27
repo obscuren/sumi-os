@@ -17,6 +17,19 @@ use sumi_bundle::{
 };
 use sumi_proto::app::control::ResultCode as Code;
 
+/// Only the runner opens programs. Its commands get no namespace.
+pub const COMMAND_VIEW: &[&str] = &["/bin", "/sys"];
+/// The runner and up to eight programs. Allow up to four threads for the runner
+/// to handle the streams and cancellation. The memory limits are those of a shell.
+pub const COMMAND_LIMITS: sumi_abi::JobLimits = sumi_abi::JobLimits {
+    frames: 4096,
+    kernel_bytes: 8 << 20,
+    processes: 1 + workrun::line::STAGES as u64,
+    threads: 4 + workrun::line::STAGES as u64,
+    max_priority: 16,
+    ..sumi_abi::JobLimits::UNLIMITED
+};
+
 #[derive(Debug)]
 pub struct Rights {
     /// Start a shell, with the channels that belong to one.
@@ -31,6 +44,8 @@ pub struct Rights {
     /// Offer a new file, which the person puts in `documents` in a box of Sumi. It never replaces one,
     /// and it sees neither the folder nor the name that the file got.
     pub saves: bool,
+    /// Ask for one isolated pipeline over kept rows.
+    pub commands: bool,
     /// What its view keeps of `appd`'s own.
     pub view: &'static [&'static str],
 }
@@ -57,6 +72,23 @@ impl SystemApp {
     pub fn asks_for_files(&self, save: bool) -> bool {
         save && self.rights.saves
     }
+
+    /// The private channel carries only a start and a single reply channel.
+    /// The line and the rows go directly to the runner.
+    pub fn permits_command(
+        &self,
+        owner: crate::Owner,
+        sender: crate::Owner,
+        message: &[u8],
+        kind: Option<u32>,
+        busy: bool,
+    ) -> bool {
+        self.rights.commands
+            && sender == owner
+            && message == workrun::wire::START
+            && kind == Some(sumi_abi::HANDLE_KIND_CHANNEL)
+            && !busy
+    }
 }
 /// The terminal comes first.
 pub static APPS: [SystemApp; SYSTEM_APPS] = [
@@ -72,6 +104,7 @@ pub static APPS: [SystemApp; SYSTEM_APPS] = [
             sheet: false,
             programs: false,
             saves: false,
+            commands: false,
             view: crate::terminal::VIEW,
         },
     },
@@ -87,6 +120,7 @@ pub static APPS: [SystemApp; SYSTEM_APPS] = [
             sheet: true,
             programs: true,
             saves: true,
+            commands: true,
             view: &["/svc/llm", "/svc/web"],
         },
     },
@@ -686,6 +720,115 @@ pub(crate) mod tests {
         let Boot { kokoro, .. } = boot();
         assert!(verifies(reader, &kokoro.0, &kokoro.1));
     }
+    #[test]
+    fn only_kokoro_runs_commands() {
+        let owner = Owner {
+            uid: 4,
+            app: 7,
+            pid: 3,
+        };
+        for app in &APPS {
+            let allowed = std::ptr::eq(app, kokoro());
+            assert_eq!(app.rights.commands, allowed);
+            assert_eq!(
+                app.permits_command(
+                    owner,
+                    owner,
+                    b"SW01",
+                    Some(sumi_abi::HANDLE_KIND_CHANNEL),
+                    false
+                ),
+                allowed
+            );
+        }
+        let code = guest_code();
+        let guest = &code["guest.rs"];
+        assert_eq!(places(&code, "\"commands\""), once("guest.rs"));
+        assert!(body(guest, "pubfnsealed(").contains("extras.commands=app.rights.commands;"));
+        assert_eq!(places(&code, "extras.commands="), once("guest.rs"));
+        assert!(body(guest, "fnspawn_inner(").contains(
+            "ifextras.commands{let(local,remote)=channel_create()?;cmd.handle(\"commands\",own(remote));"
+        ));
+    }
+
+    #[test]
+    fn a_message_without_a_handle_starts_nothing() {
+        let owner = Owner {
+            uid: 4,
+            app: 7,
+            pid: 3,
+        };
+        let start = |sender, bytes: &[u8], kind| {
+            kokoro().permits_command(owner, sender, bytes, kind, false)
+        };
+        let channel = Some(sumi_abi::HANDLE_KIND_CHANNEL);
+        assert!(!start(owner, b"SW01", None));
+        assert!(!start(owner, b"SW01", Some(sumi_abi::HANDLE_KIND_PORT)));
+        assert!(!start(owner, b"SW0", channel));
+        assert!(!start(owner, b"SW02", channel));
+        assert!(!start(owner, b"SW01 ", channel));
+        assert!(!start(Owner { pid: 9, ..owner }, b"SW01", channel));
+        assert!(!start(Owner { uid: 9, ..owner }, b"SW01", channel));
+        assert!(!start(Owner { app: 9, ..owner }, b"SW01", channel));
+    }
+
+    #[test]
+    fn one_at_a_time() {
+        let owner = Owner {
+            uid: 4,
+            app: 7,
+            pid: 3,
+        };
+        let start = |busy| {
+            kokoro().permits_command(
+                owner,
+                owner,
+                b"SW01",
+                Some(sumi_abi::HANDLE_KIND_CHANNEL),
+                busy,
+            )
+        };
+        assert!(start(false));
+        assert!(!start(true));
+        let code = guest_code();
+        let commands = &code["driver/commands.rs"];
+        assert!(commands.contains("self.running.is_some()"));
+        assert!(commands.contains("wait_async(Handle(child.process()),SIG_EXITED"));
+        assert!(commands.contains("self.running=None;"));
+        assert!(code["guest.rs"].contains("job_kill(raw(&self.0))"));
+    }
+
+    #[test]
+    fn a_command_gets_no_file_of_the_person() {
+        assert_eq!(COMMAND_VIEW, ["/bin", "/sys"]);
+        let code = guest_code();
+        let launch = body(&code["driver/commands.rs"], "fnlaunch(");
+        assert!(launch.contains("ns::derive(view,COMMAND_VIEW,&[],"));
+        assert!(launch.contains("job_create(parent,&COMMAND_LIMITS,JOB_NEW_APP)"));
+        assert!(launch.contains("Command::new(\"/boot/bin/workrun\")"));
+        assert!(launch.contains(".env_clear().current_dir(\"/\").session(None).terminal(0)"));
+        for h in ["ns", "work", "work-job"] {
+            assert!(launch.contains(&format!(".handle(\"{h}\",")));
+        }
+        assert_eq!(launch.matches(".handle(").count(), 3);
+        assert_eq!(launch.matches("Stdio::null()").count(), 3);
+        assert!(!launch.contains(".env("));
+        assert!(launch.contains("rights::SPAWN|rights::TRANSFER"));
+    }
+
+    #[test]
+    fn kokoros_job_still_has_one_process() {
+        let code = guest_code();
+        let spawn = body(&code["guest.rs"], "fnspawn_inner(");
+        assert!(spawn.contains("processes:ifterminal.is_some(){7}else{1}"));
+        assert!(spawn.contains("threads:ifterminal.is_some(){18}else{2}"));
+        assert!(!kokoro().rights.shell);
+        assert_eq!(COMMAND_LIMITS.processes, 9);
+        assert_eq!(COMMAND_LIMITS.threads, 12);
+        assert_eq!(COMMAND_LIMITS.frames, 4096);
+        assert_eq!(COMMAND_LIMITS.kernel_bytes, 8 << 20);
+    }
+
     #[test]
     fn only_kokoro_saves() {
         for app in &APPS {
@@ -1335,8 +1478,14 @@ pub(crate) mod tests {
         assert_eq!(text.matches("bound_or_all(").count(), 1);
         assert!(body(text, "fnstart_sealed(").contains("letview=ready.app().rights.view;"));
         assert!(text.contains("let(keep,..)=session_view::bound_or_all(view,"));
+        assert_eq!(COMMAND_VIEW, ["/bin", "/sys"]);
+        assert!(code["driver/commands.rs"].contains("ns::derive(view,COMMAND_VIEW,&[],"));
         let derives = places(&code, "ns::derive(");
-        let expected = [("driver/desktop.rs".into(), 2), ("files.rs".into(), 1)];
+        let expected = [
+            ("driver/commands.rs".into(), 1),
+            ("driver/desktop.rs".into(), 2),
+            ("files.rs".into(), 1),
+        ];
         assert_eq!(derives, expected);
         assert_eq!(places(&code, "/svc/llm"), []);
         assert_eq!(places(&code, "/svc/web"), []);

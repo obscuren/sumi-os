@@ -609,17 +609,19 @@ impl Window {
     #[must_use]
     pub fn job(&self) -> Option<Job> {
         let job = self.0.next.take()?;
-        self.0
-            .asking
-            .set(matches!(job.work, Work::Ask { .. } | Work::Web { .. }));
+        self.0.asking.set(matches!(
+            job.work,
+            Work::Ask { .. } | Work::Web { .. } | Work::Commands { .. }
+        ));
         Some(job)
     }
 
     pub fn heard(&self, ticket: Ticket, heard: Heard) {
         match heard.0 {
-            What::Models(models, web) => {
-                self.call(|kokoro| kokoro.models_with_web(ticket, models, web))
+            What::Models(models, web, commands) => {
+                self.call(|kokoro| kokoro.models_with_services(ticket, models, web, commands))
             }
+            What::Commands(answer) => self.call(|kokoro| kokoro.command_answer(ticket, answer)),
             What::Web(answer) => self.call(|kokoro| kokoro.web_answer(ticket, answer)),
             What::Taken => self.call(|kokoro| {
                 kokoro.taken(ticket);
@@ -637,6 +639,7 @@ impl Window {
             let models: sumi_ai::Result<Listing> = Err(Error::Gone);
             let piece: sumi_ai::Result<Piece> = Err(Error::Gone);
             let mut acts = kokoro.models(ticket, models);
+            acts.extend(kokoro.command_answer(ticket, None));
             acts.extend(kokoro.web_answer(ticket, Err(Error::Gone)));
             acts.extend(kokoro.piece(ticket, piece));
             acts
@@ -1267,7 +1270,7 @@ impl Window {
                 Act::ListModels(_)
                     | Act::Ask { .. }
                     | Act::Run {
-                        what: crate::Wants::Web(_),
+                        what: crate::Wants::Web(_) | crate::Wants::Commands { .. },
                         ..
                     }
             )
@@ -1289,6 +1292,18 @@ impl Window {
                 ticket,
                 work: Work::ListModels,
             },
+            Act::Run {
+                ticket,
+                what: crate::Wants::Commands { line, rows },
+            } => {
+                let Some(stop) = self.0.kokoro.borrow().command_stop(ticket) else {
+                    return;
+                };
+                Job {
+                    ticket,
+                    work: Work::Commands { line, rows, stop },
+                }
+            }
             Act::Run {
                 ticket,
                 what: crate::Wants::Web(what),

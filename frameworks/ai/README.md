@@ -106,6 +106,10 @@ Things to know:
 - **An answer can point at things.** `Context::named` gives each thing in the windows a short name, for
   this question only, and a `Reader` finds the names in the answer. A mark is only to be shown: it says
   what the model wrote, and the model may be wrong or fooled.
+- **Offer `Tools::WORK` only with an isolated executor.** The framework can parse a request,
+  prepare the rows and check a complete result. Only the sealed Kokoro has the desktop's
+  [private command launcher](../../docs/internals/assistant/workrun.md). Never pass a
+  model's commands to a normal shell.
 - **A web request can leave this computer even with a local model.** Offer `Tools::WEB_FETCH` and
   `Tools::WEB_SEARCH` only with a way to ask permission and when `Web::is_there` succeeds. The
   program decides when to call `Web::ask`. Kokoro shows the recipient and the exact HTTPS URL or
@@ -134,6 +138,7 @@ Things to know:
 | `tools.rs` | The tools offered to a model, their rules and how to read a call as a `Request` |
 | `looking.rs` | `Looking` keeps the question through the calls and their results |
 | `web.rs` | `Web`, `WebText`, `Pages` and the quoted results of WebFetch and WebSearch |
+| `kept/work.rs` | Conversion of kept rows to lines and complete output back to rows |
 | `service.rs` | `Service` connects to `/svc/llm` for models and `/svc/web` for the web |
 | `fake.rs` | `Fake` scripts model and web answers. `another_server` gives a model that only looks the same |
 | `error.rs` | `Error`, in words for a person |

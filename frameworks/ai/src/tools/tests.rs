@@ -6,7 +6,7 @@ use crate::code::tests::k7qd;
 use crate::{Conversation, Date, Piece, now};
 
 const LOCAL: Tools = Tools(Tools::WINDOWS.0 | Tools::LOOK.0 | Tools::FIND.0 | Tools::SAVE.0);
-const ALL: Tools = Tools(LOCAL.0 | Tools::WEB_FETCH.0 | Tools::WEB_SEARCH.0);
+const ALL: Tools = Tools(LOCAL.0 | Tools::WEB_FETCH.0 | Tools::WEB_SEARCH.0 | Tools::WORK.0);
 const HERE: About<'_> = About {
     place: "another computer (My Mac)",
     called: Some("Qwen3.8 27B"),
@@ -75,7 +75,15 @@ fn the_tools_are_the_tried_ones() {
     let names: Vec<_> = list.iter().map(|tool| tool.name.as_str()).collect();
     assert_eq!(
         names,
-        ["windows", "look", "find", "save", "WebFetch", "WebSearch"]
+        [
+            "windows",
+            "look",
+            "find",
+            "save",
+            "WebFetch",
+            "WebSearch",
+            "work"
+        ]
     );
     for tool in &list {
         assert!(tool.name.len() <= TOOL_NAME_MAX);
@@ -269,6 +277,7 @@ fn the_rules_name_no_tool_that_is_not_offered() {
             "page",
             "webfetch",
             "websearch",
+            "work",
         ];
         assert!(!none.contains(&word.as_str()), "{word}");
     }
@@ -413,6 +422,7 @@ fn every_schema_reads_its_own_example() {
                 let one = Value::Object(whole(each));
                 vec![Value::Array(vec![]), Value::Array(vec![one; *most])]
             }
+            Kind::Titles => vec![json!(["A"]), json!(vec!["A"; COLUMNS])],
             Kind::Texts => vec![Value::Array(vec!["a".into()]), Value::Array(vec![])],
         }
     }
@@ -529,7 +539,7 @@ fn a_key_twice_is_refused() {
 fn an_invented_tool_is_told_the_real_ones() {
     assert_eq!(
         told("search", "{}"),
-        "Sumi: There is no tool \"search\". There are: windows, look, find, save, WebFetch, WebSearch."
+        "Sumi: There is no tool \"search\". There are: windows, look, find, save, WebFetch, WebSearch, work."
     );
     // One that exists and was not offered is none.
     let look = call("look", r#"{"window":"@a1"}"#);
@@ -705,7 +715,15 @@ fn random_arguments_never_panic() {
     ];
     for _ in 0..20_000 {
         let text: String = (0..next(14)).map(|_| words[next(words.len())]).collect();
-        for name in ["windows", "look", "find", "WebFetch", "WebSearch", ""] {
+        for name in [
+            "windows",
+            "look",
+            "find",
+            "WebFetch",
+            "WebSearch",
+            "work",
+            "",
+        ] {
             if let Err(said) = read(name, &text) {
                 assert!(said.starts_with("Sumi: ") && !said.contains('\n'));
             }
@@ -806,6 +824,64 @@ fn a_find_can_keep_its_rows() {
     assert_eq!(keeps(""), ("@rows12".into(), false));
     // Without `save` its text names no such tool.
     let find = |tools: Tools| tools.list().into_iter().find(|t| t.name == "find").unwrap();
-    assert!(find(ALL).schema.contains("for save or another find"));
+    assert!(find(LOCAL).schema.contains("for save or another find"));
+    assert!(find(ALL).schema.contains("for save, work or another find"));
+    assert!(
+        find(Tools::FIND | Tools::WORK)
+            .schema
+            .contains("for work or another find")
+    );
+    assert!(!find(LOCAL).schema.contains("work"));
     assert!(!find(Tools::FIND | Tools::LOOK).schema.contains("save"));
+}
+
+#[test]
+fn work_needs_its_own_permission_and_preserves_the_line() {
+    let line = r#"awk -F'\t' '{print $1}' | sort -t '\t' -k 2 -n"#;
+    let args = json!({"rows":"@rows1","line":line,"titles":["secret title"]});
+    let call = call("work", &args.to_string());
+    assert!(Request::read(LOCAL | Tools::WEB_FETCH | Tools::WEB_SEARCH, &call).is_err());
+    let request = Request::read(Tools::WORK, &call).unwrap();
+    assert_eq!(format!("{request:?}"), "Work");
+    let Request::Work {
+        rows,
+        line: got,
+        titles,
+    } = request
+    else {
+        panic!()
+    };
+    assert_eq!(rows.as_str(), "@rows1");
+    assert_eq!(got, line);
+    assert_eq!(titles, ["secret title"]);
+    let list = Tools::WORK.list();
+    assert_eq!(list.len(), 1);
+    let schema: Value = serde_json::from_str(&list[0].schema).unwrap();
+    assert_eq!(schema["required"], json!(["rows", "line", "titles"]));
+    assert_eq!(schema["properties"]["titles"]["minItems"], 1);
+    assert_eq!(schema["properties"]["titles"]["maxItems"], 16);
+    assert_eq!(schema["additionalProperties"], false);
+    assert!(Tools::WORK.rules(&HERE, &k7qd()).contains("work"));
+    assert!(!LOCAL.rules(&HERE, &k7qd()).contains("work"));
+}
+
+#[test]
+fn work_does_not_guess_at_columns_or_repair_a_broken_command() {
+    let valid = json!({"rows":"@rows1","line":"wc","titles":["count"]});
+    for (key, value) in [
+        ("rows", json!("Orders")),
+        ("line", json!(" ")),
+        ("line", json!("wc\0")),
+        ("line", json!("wc\nhead")),
+        ("titles", json!([])),
+        ("titles", json!([""])),
+        ("titles", json!(["x", 4])),
+        ("titles", json!(["x".repeat(257)])),
+        ("titles", json!(vec!["x"; 17])),
+        ("extra", json!(true)),
+    ] {
+        let mut args = valid.clone();
+        args[key] = value;
+        assert!(Request::read(Tools::WORK, &call("work", &args.to_string())).is_err());
+    }
 }

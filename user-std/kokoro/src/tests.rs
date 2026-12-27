@@ -18,6 +18,7 @@ use crate::{Act, Doing, Goes, Kokoro, Part, Ticket, Wants};
 mod any_order;
 mod apps;
 mod clock;
+mod commands;
 mod finds;
 mod late;
 mod left_out;
@@ -190,6 +191,7 @@ struct Desk {
     inside: Vec<(u64, Result<Inside, ReadError>)>,
     models: sumi_ai::Result<Listing>,
     fake: Fake,
+    commands: Option<crate::work::Launcher>,
     /// Every act so far, by its name, and which windows were read.
     acts: Vec<String>,
     read: Vec<u64>,
@@ -214,6 +216,7 @@ impl Desk {
             ],
             models: Ok(listing(mac())),
             fake: Fake::new(),
+            commands: None,
             acts: Vec::new(),
             read: Vec::new(),
         }
@@ -248,6 +251,11 @@ impl Desk {
         self.acts.push(format!("{act:?}"));
         match act {
             Act::Run { ticket, what } => match what {
+                Wants::Commands { line, rows } => {
+                    let stop = self.kokoro.command_stop(ticket).unwrap();
+                    let answer = self.commands.unwrap()(line, &rows, &stop);
+                    self.kokoro.command_answer(ticket, answer)
+                }
                 Wants::Web(what) => {
                     let stop = self.kokoro.web_stop(ticket).unwrap();
                     let answer = sumi_ai::Web::ask(&self.fake, &what, &stop);
@@ -262,10 +270,11 @@ impl Desk {
             },
             Act::ListWindows(ticket) => self.kokoro.windows(ticket, self.rows.clone()),
             Act::Read(ticket, row) => self.answer_read(ticket, &row),
-            Act::ListModels(ticket) => self.kokoro.models_with_web(
+            Act::ListModels(ticket) => self.kokoro.models_with_services(
                 ticket,
                 self.models.clone(),
                 sumi_ai::Web::is_there(&self.fake),
+                self.commands.is_some(),
             ),
             Act::Ask {
                 ticket,

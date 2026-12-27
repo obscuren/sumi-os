@@ -5,21 +5,24 @@ audience: users
 subsystem: fude
 topic: adding-up-columns
 status: current
-verified_at: "a42f926d2d0e3fc8508609125aa8f3ea3501b34f"
+verified_at: "1a5a6b54c2eab709deeef0e94c734614f92fb128"
 order: 20
 sources:
   - third_party/awk/
   - xtask/src/awk.rs
   - xtask/src/awk/
   - user/testprogs/files/awk.sh
+  - user-std/tools/src/bin/sort.rs
+  - user-std/tools/src/specs.rs
+  - user-std/tools/tests/sort.rs
 ---
 
 # Add up the columns of a file with awk
 
 `awk` reads a file line by line and splits each line into columns. Use it in a
 terminal to add up, count or pick out columns. It never changes the file it
-reads. It has run in Sumi on ARM processors (aarch64), but not yet on Intel and
-AMD ones (x86_64).
+reads. The customer totals calculation has run in Sumi on emulated ARM
+(aarch64) and x86_64 processors.
 
 ## Get the total of each customer
 
@@ -50,6 +53,24 @@ de Vries 100.00
 - `$1` is the first column and `$2` the second.
 - What is after `END` happens once, after the last line.
 - `sort` puts the customers in order. `awk` gives them in no order of its own.
+
+To put the largest amount first, print a tab between the name and the total.
+Tell `sort` to split at that tab with `-t '\t'`, use the second field with
+`-k 2` and sort numbers in descending order with `-n -r`.
+
+```sh
+awk -F'\t' '{ sum[$1] += $2 } END { for (c in sum) printf "%s\t%.2f\n", c, sum[c] }' orders.txt | sort -t '\t' -k 2 -n -r
+```
+
+```text
+de Vries	100.00
+Bakker	19.75
+```
+
+The space in `de Vries` stays in the first field. Two adjacent tabs leave an
+empty field between them. You can also give `-t` a single byte such as a comma.
+It splits at every occurrence, even inside quotes. For CSV with quoted commas,
+use `awk --csv` as shown below.
 
 To keep the result, add `> totals.txt` at the end. **This replaces a
 `totals.txt` that is already there.**

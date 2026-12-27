@@ -176,6 +176,8 @@ pub struct Kokoro {
     pub(crate) random: Source,
     pub(crate) saving: Saving,
     pub(crate) online: Online,
+    /// What is available for a model that supports tools, checked again at Enter.
+    available: sumi_ai::Tools,
     /// The question that nobody has [`taken`](Kokoro::taken) yet. It is the last one of the last turn.
     sent: Option<Ticket>,
     tickets: u64,
@@ -619,21 +621,31 @@ impl Kokoro {
         models: sumi_ai::Result<Listing>,
         available: bool,
     ) -> Vec<Act> {
+        self.models_with_services(ticket, models, available, false)
+    }
+
+    /// A command requires the private launcher from the desktop. Web access is independent.
+    pub fn models_with_services(
+        &mut self,
+        ticket: Ticket,
+        models: sumi_ai::Result<Listing>,
+        web: bool,
+        commands: bool,
+    ) -> Vec<Act> {
         let Step::Look(look) = &mut self.step else {
             return Vec::new();
         };
         if look.models != Some(ticket) {
             return Vec::new();
         }
-        // Enter compares again. Even when the model stays the same, webd may
-        // have come or gone since the last look.
-        if self.online.available != available
+        let available = steps::offered(web, commands);
+        if self.available != available
             && let Some(shown) = &mut self.shown
             && let (Some(tools), Ok(model)) = (&mut shown.tools, &shown.model)
         {
             tools.rules = steps::rules_as_shown(model, available).into();
         }
-        self.online.available = available;
+        self.available = available;
         look.models = None;
         look.model = default_of(models);
         self.go_on()
@@ -784,6 +796,12 @@ impl Kokoro {
                     }
                     match then {
                         Then::Goes(then) => next = then,
+                        Then::Asks(what @ Wants::Commands { .. }) => {
+                            if let Some(step) = turn.steps.last() {
+                                step.privacy(&mut self.online);
+                            }
+                            return vec![Act::Run { ticket, what }];
+                        }
                         Then::Asks(Wants::Web(what)) => {
                             if self.online.review(ticket, &what, &turn.question) {
                                 if let Some(step) = turn.steps.last_mut() {
@@ -876,6 +894,34 @@ impl Kokoro {
         };
         (asked.ticket == ticket && search.on_web() && self.web_slip().is_none())
             .then(|| asked.stop.clone())
+    }
+
+    /// The active job's private channel closes when this is stopped.
+    #[must_use]
+    pub fn command_stop(&self, ticket: Ticket) -> Option<Stop> {
+        let Step::Asked(asked) = &self.step else {
+            return None;
+        };
+        let How::Tools(search) = &asked.how else {
+            return None;
+        };
+        if asked.ticket == ticket {
+            search.command_stop()
+        } else {
+            None
+        }
+    }
+
+    /// What the isolated command returned. None means the launch or connection failed.
+    pub fn command_answer(
+        &mut self,
+        ticket: Ticket,
+        answer: Option<(workrun::wire::Said, Vec<u8>)>,
+    ) -> Vec<Act> {
+        if self.command_stop(ticket).is_none() {
+            return Vec::new();
+        }
+        self.ran(|search, _, steps| search.command_answer(answer, steps))
     }
 
     /// The desktop has answered the step that runs, and `takes` has the answer.
@@ -1257,7 +1303,7 @@ impl Kokoro {
             windows,
             model,
             asks_with.as_ref(),
-            self.online.available,
+            self.available,
         ));
         Vec::new()
     }
@@ -1283,7 +1329,7 @@ impl Kokoro {
             question = format!("{no}\n{question}");
         }
         let rules = match tools {
-            true => steps::rules(&to, &code, self.online.available),
+            true => steps::rules(&to, &code, self.available),
             false => RULES.with(&code),
         };
         let Some((conversation, dropped)) = self.conversation(&code, &rules, tools, &question)
@@ -1301,7 +1347,7 @@ impl Kokoro {
                 &shown.windows,
                 self.random,
                 files,
-                self.online.available,
+                self.available,
             );
             let Some((search, next)) = begun else {
                 self.say([NO_CODE.into(), NOTHING_SENT.into()]);
@@ -1392,7 +1438,7 @@ impl Kokoro {
             conversation.system(rules);
             if tools {
                 // Before it is shortened: the steps need room too.
-                conversation.offer(steps::offered(self.online.available));
+                conversation.offer(self.available);
             }
             for turn in turns.iter().skip(dropped) {
                 // Its windows do not go again, but to the rules it is the person's only with the line.

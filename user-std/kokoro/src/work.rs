@@ -1,4 +1,4 @@
-//! Only one question runs at a time, on the same thread for the two services.
+//! Only one question runs at a time, on the same thread for services and command jobs.
 
 use std::thread::sleep;
 use std::time::Duration;
@@ -7,6 +7,23 @@ use sumi_ai::{Conversation, Error, Listing, Model, Models, Piece, Stop, To};
 
 use crate::Ticket;
 use sumi_proto::web::Ask;
+use workrun::wire::Said;
+
+pub(crate) type Launcher = fn(String, &[u8], &Stop) -> Option<(Said, Vec<u8>)>;
+
+/// Only the sealed assistant is given this handle. Host tests supply synthetic replies.
+#[cfg(target_os = "sumi")]
+fn launcher() -> Option<Launcher> {
+    fn run(line: String, rows: &[u8], stop: &Stop) -> Option<(Said, Vec<u8>)> {
+        workrun::client::execute(line, rows, || stop.stopped()).ok()
+    }
+    workrun::client::available().then_some(run)
+}
+
+#[cfg(not(target_os = "sumi"))]
+fn launcher() -> Option<Launcher> {
+    None
+}
 
 /// Between two requests of one question the service can still be busy with the first one. So often it is
 /// asked again, each time after a [`WAIT`]. That is two seconds.
@@ -21,6 +38,11 @@ pub struct Job {
 
 pub(crate) enum Work {
     ListModels,
+    Commands {
+        line: String,
+        rows: Vec<u8>,
+        stop: Stop,
+    },
     Web {
         what: Ask,
         stop: Stop,
@@ -39,7 +61,8 @@ pub(crate) enum Work {
 pub struct Heard(pub(crate) What);
 
 pub(crate) enum What {
-    Models(sumi_ai::Result<Listing>, bool),
+    Models(sumi_ai::Result<Listing>, bool, bool),
+    Commands(Option<(Said, Vec<u8>)>),
     Web(sumi_ai::Result<sumi_ai::WebText>),
     /// The service has taken a later request of a question.
     Taken,
@@ -60,7 +83,16 @@ impl Job {
     ///
     /// This is the only place of Kokoro where something is sent to a model. The question goes to the
     /// model that the person saw, or nowhere.
-    pub fn run(self, models: &(impl Models + sumi_ai::Web), mut tell: impl FnMut(Heard) -> bool) {
+    pub fn run(self, models: &(impl Models + sumi_ai::Web), tell: impl FnMut(Heard) -> bool) {
+        self.run_with_launcher(models, launcher(), tell);
+    }
+
+    pub(crate) fn run_with_launcher(
+        self,
+        models: &(impl Models + sumi_ai::Web),
+        launch: Option<Launcher>,
+        mut tell: impl FnMut(Heard) -> bool,
+    ) {
         let (to, conversation, stop, goes_on) = match self.work {
             Work::ListModels => {
                 let listing = models.list();
@@ -68,7 +100,15 @@ impl Job {
                     .as_ref()
                     .is_ok_and(|list| list.models.iter().any(Model::tools))
                     && models.is_there();
-                tell(Heard(What::Models(listing, web)));
+                tell(Heard(What::Models(listing, web, launch.is_some())));
+                return;
+            }
+            Work::Commands { line, rows, stop } => {
+                let answer = launch
+                    .filter(|_| !stop.stopped())
+                    .and_then(|run| run(line, &rows, &stop));
+                drop(rows);
+                tell(Heard(What::Commands(answer)));
                 return;
             }
             Work::Web { what, stop } => {

@@ -21,6 +21,7 @@ guest-check = []
 guest-hang = []
 
 [dependencies]
+workrun = { path = "../workrun" }
 # What an app is told of its life, such as that it came to the front.
 sumi = { path = "../sumi" }
 # The window. Also what a window's list and description are when they come in: `WindowRow`,
@@ -39,3 +40,6 @@ sumi-tz = { path = "../../crates/sumi-tz" }
 [dev-dependencies]
 # The tests move the sheet as the desktop does.
 kami = { path = "../kami", features = ["testing"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("sumi"))'] }

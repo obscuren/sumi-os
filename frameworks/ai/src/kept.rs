@@ -1,4 +1,4 @@
-//! Rows that a `find` has kept, for another `find` or for a file.
+//! Rows kept by a `find` or a command, for another question, a command or a file.
 //!
 //! They go from the app to the program and not through the model, which gets their name, how many there are and the
 //! first ones.
@@ -11,6 +11,10 @@ use sumi_exchange::find::{self, Cell, Engine, Found, FoundColumn, Packed, ROWS};
 use crate::found::{Rest, Table};
 use crate::tools::{KEEP_FIRST, Name};
 use crate::{Code, FindRequest, Outcome};
+
+mod work;
+pub(crate) use work::check_titles;
+pub use work::work_error;
 
 /// How many bytes of memory all kept rows take together at most. All that an [`Engine`] keeps fits: it takes less here
 /// than on its way from an app.
@@ -46,6 +50,17 @@ pub(crate) struct New {
     pub(crate) name: String,
     /// The sets that had to go for it.
     pub(crate) gone: Vec<String>,
+}
+
+impl New {
+    pub(crate) fn describe(&self, out: &mut String, count: u64) {
+        let rows = crate::seen::number_of(count, "row");
+        out.extend([" Kept as ", &self.name, ": ", &rows, "."]);
+        if !self.gone.is_empty() {
+            let are = if self.gone.len() == 1 { "is" } else { "are" };
+            out.extend([" ", &self.gone.join(", "), " ", are, " not kept any more."]);
+        }
+    }
 }
 
 impl fmt::Debug for Kept {
@@ -168,8 +183,12 @@ impl Kept {
         Some(table.says(asked, &found, &rest, new, code))
     }
 
-    /// The rows with this name, or the sentence for the model.
-    pub(crate) fn named(&self, name: &Name) -> Result<&KeptRows, String> {
+    /// The rows with this name.
+    ///
+    /// # Errors
+    ///
+    /// The sentence for the model if these rows are missing or have gone.
+    pub fn named(&self, name: &Name) -> Result<&KeptRows, String> {
         let name = name.as_str();
         if let Some(rows) = self.get(name) {
             return Ok(rows);

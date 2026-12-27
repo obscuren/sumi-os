@@ -250,12 +250,39 @@ fn sorting_a_virtual_column_fits() {
     }
 }
 
+/// The same rows as input and output, alongside the old set. A vector
+/// of individual cells for every row would spend several MiB on its own.
+fn command_rows_fit(code: &Code) {
+    let rows = found(ROWS, 5, &"x".repeat(32), false);
+    let titles = rows
+        .columns
+        .iter()
+        .map(|column| column.name.clone())
+        .collect::<Vec<_>>();
+    let (result, peak, _) = measure(|| {
+        let mut kept = Kept::default();
+        let name = kept.keep(&rows).unwrap();
+        let lines = kept.get(&name).unwrap().lines().unwrap();
+        assert!(lines.len() > MIB * 3 / 4 && lines.len() <= MIB);
+        kept.worked(&titles, &lines, false, code)
+    });
+    let Outcome::Kept { text, .. } = result else {
+        panic!("{result:?}")
+    };
+    assert!(text.contains(
+        "Kept as @rows2: 20,000 rows. @rows1 is not kept any more. Showing the first 10 rows."
+    ));
+    assert!(peak <= HALF, "{peak}");
+    println!("Command input and output beside 20,000 kept rows took {peak} bytes");
+}
+
 #[test]
 fn kept_rows_take_what_is_counted_and_a_find_in_them_little_more() {
     sorting_a_virtual_column_fits();
     let code = Code::kept("K7QD").unwrap();
     an_answer_beside_a_full_set_fits(&code);
     pages_fit_beside_kept_rows(&code);
+    command_rows_fit(&code);
     // What has too many cells is not kept at all.
     let mut kept = Kept::default();
     assert_eq!(kept.keep(&found(ROWS, 14, "", false)), None);

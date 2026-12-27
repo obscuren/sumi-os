@@ -21,7 +21,7 @@ use crate::trail::did_key;
 use crate::view::{FIELD, NEW, SHOW};
 use crate::{Did, StepState, did};
 
-const SPENDING: &str =
+pub(super) const SPENDING: &str =
     r#""group": "Customer", "of": "Total", "sort": "sum", "down": true, "keep": true"#;
 const NAME: &str = "Spending by customer.csv";
 const FILE: &str = "\u{feff}Customer,sum of Total (EUR)\r\n\
@@ -35,7 +35,7 @@ const OPEN: &str = "Nothing is saved yet.";
 const SAVED: &str = "Saved in documents.";
 const NOT_SAVED: &str = "Nothing was saved.";
 
-fn save(rows: &str, columns: &str) -> sumi_ai::Result<Piece> {
+pub(super) fn save(rows: &str, columns: &str) -> sumi_ai::Result<Piece> {
     let arguments = format!(
         r#"{{"rows": "{rows}", "columns": [{columns}], "name": "Spending by customer", "kind": "csv"}}"#
     );
@@ -624,7 +624,11 @@ fn texts_of_apps_cannot_hide_on_the_slip() {
     let file = sumi_ai::offer(&request, &kept).unwrap();
     let mut window = super::row(1, "Print\nShop", "Or\u{202e}ders");
     window.generation = 1;
-    let slip = crate::slip::Slip::new(Ticket(1), 0, (file, window), None);
+    let source = crate::slip::Origin {
+        window,
+        worked: false,
+    };
+    let slip = crate::slip::Slip::new(Ticket(1), 0, (file, source), None);
     let look = slip.look();
     assert_eq!(look.titles, row(["A�B"]));
     assert_eq!(look.first, [row(["a�Saved in documents.��"])]);

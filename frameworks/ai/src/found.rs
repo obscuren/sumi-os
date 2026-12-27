@@ -61,6 +61,25 @@ enum Wrong {
     Large,
 }
 
+/// Column names and a page of cells from a find or a command, all quoted for the model.
+pub(crate) fn show_rows(
+    out: &mut String,
+    columns: &[FoundColumn],
+    rows: impl IntoIterator<Item = impl AsRef<[Cell]>>,
+) {
+    let columns = columns
+        .iter()
+        .map(|c| said_column(&c.name, c.worth.as_ref(), None));
+    out.extend(["columns: ", &columns.collect::<Vec<_>>().join(", "), "\n"]);
+    for row in rows {
+        if out.len() > RESULT {
+            break;
+        }
+        let cells: Vec<_> = row.as_ref().iter().map(|cell| said(&cell.text)).collect();
+        out.extend(["  ", &cells.join(" "), "\n"]);
+    }
+}
+
 impl fmt::Debug for Tables {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "Tables({})", self.0.len())
@@ -384,11 +403,7 @@ impl Table {
             ]);
         }
         if let Some(new) = new {
-            out.extend([" Kept as ", &new.name, ": ", &number_of(listed, "row"), "."]);
-            if !new.gone.is_empty() {
-                let are = if new.gone.len() == 1 { "is" } else { "are" };
-                out.extend([" ", &new.gone.join(", "), " ", are, " not kept any more."]);
-            }
+            new.describe(&mut out, listed);
         } else if asked.keep && !found.complete {
             out.push_str(" Nothing is kept.");
         } else if asked.keep && found.matching > 0 {
@@ -420,17 +435,7 @@ impl Table {
             out.push_str(&self.total(asked, found, total).unwrap_or_default());
         }
         out.push_str(&rest.group_unknown(found).unwrap_or_default());
-        let columns = found.columns.iter();
-        let columns = columns.map(|c| said_column(&c.name, c.worth.as_ref(), None));
-        out.extend(["columns: ", &columns.collect::<Vec<_>>().join(", "), "\n"]);
-        for row in rest.page {
-            // The end of it is cut away in any case.
-            if out.len() > RESULT {
-                break;
-            }
-            let cells: Vec<_> = row.iter().map(|cell| said(&cell.text)).collect();
-            out.extend(["  ", &cells.join(" "), "\n"]);
-        }
+        show_rows(&mut out, &found.columns, rest.page);
         out
     }
 

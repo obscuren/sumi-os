@@ -61,6 +61,7 @@ where it stops for a program that may not ask, a lock and a description that mak
 ## Language models
 
 [Follow a question through `llmd`, and a cancel back](assistant/llmd.md).
-Then see [how Kokoro reads a public page](assistant/webd.md).
+Then see [how Kokoro reads a public page](assistant/webd.md) and
+[how it runs a pipeline over kept rows](assistant/workrun.md).
 
 [All Sumi documentation](../README.md)

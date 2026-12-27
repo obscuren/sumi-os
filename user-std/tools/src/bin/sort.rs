@@ -1,6 +1,7 @@
-//! `sort [-r -n -u -k N[,M]] [FILE]...`: writes the lines of all FILEs (standard input for none
-//! or `-`) in byte order, or by the number at the start of each (`-n`: none is 0), comparing
-//! fields N to M (to the end of the line without M; fields are separated by blanks) with `-k`.
+//! `sort [-r -n -u -k N[,M] -t C] [FILE]...` writes the lines of all FILEs (standard input for
+//! none or `-`) in byte order, or by the number at the start of each (`-n`, none is 0).
+//! `-k` compares fields N to M, through the end of the line without M. Runs of blanks separate
+//! fields by default. With `-t` each C ends a field, so fields can be empty.
 //! Lines whose keys compare equal are ordered by the whole line (bytes) as a last resort, so
 //! only lines equal in full keep the order they came in; `-u` keeps only the first of lines
 //! equal by the comparison alone. It holds its whole input before it writes.
@@ -15,11 +16,12 @@ use tools::{Out, Tool, inputs, lines, specs};
 struct Key {
     first: usize,
     last: Option<usize>,
+    separator: Option<u8>,
 }
 
 impl Key {
     /// `N` or `N,M`, or a usage error.
-    fn parse(value: &str) -> Key {
+    fn parse(value: &str, separator: Option<u8>) -> Key {
         let field = |s: &str| match s.parse::<usize>() {
             Ok(n) if n > 0 => n,
             _ => specs::SORT.usage_error(&format!("invalid key: {value}")),
@@ -31,37 +33,38 @@ impl Key {
         if last.is_some_and(|l| l < first) {
             specs::SORT.usage_error(&format!("invalid key: {value}"));
         }
-        Key { first, last }
+        Key {
+            first,
+            last,
+            separator,
+        }
     }
 
     /// The part of `line` it names (empty if the line has fewer fields).
     fn of<'a>(&self, line: &'a [u8]) -> &'a [u8] {
-        // The start and end of each field: a run of non-blanks.
-        let mut fields = Vec::new();
+        // Keep byte ranges so all separators inside the key remain part of it.
         let mut at = 0;
-        while at < line.len() {
-            while at < line.len() && is_blank(line[at]) {
-                at += 1;
-            }
+        let split = line.split(|&b| match self.separator {
+            Some(c) => b == c,
+            None => is_blank(b),
+        });
+        let mut fields = split.filter_map(|field| {
             let start = at;
-            while at < line.len() && !is_blank(line[at]) {
-                at += 1;
-            }
-            if start < at {
-                fields.push((start, at));
-            }
-        }
-        let Some(&(start, _)) = fields.get(self.first - 1) else {
+            let end = start + field.len();
+            at = end + 1;
+            (self.separator.is_some() || !field.is_empty()).then_some(start..end)
+        });
+        let Some(mut range) = fields.nth(self.first - 1) else {
             return &[];
         };
-        let end = match self.last {
-            Some(l) => fields
-                .get(l - 1)
-                .or(fields.last())
-                .map_or(line.len(), |f| f.1),
-            None => line.len(),
-        };
-        &line[start..end]
+        if let Some(last) = self.last {
+            for field in fields.take(last - self.first) {
+                range.end = field.end;
+            }
+        } else {
+            range.end = line.len();
+        }
+        &line[range]
     }
 }
 
@@ -96,7 +99,12 @@ fn number(s: &[u8]) -> f64 {
 
 fn main() -> ExitCode {
     let args = specs::SORT.args();
-    let key = args.value("k").map(Key::parse);
+    let separator = args.value("t").map(|value| match value {
+        r"\t" => b'\t',
+        s if s.len() == 1 => s.as_bytes()[0],
+        _ => specs::SORT.usage_error(r"the field separator must be one byte or \t"),
+    });
+    let key = args.value("k").map(|k| Key::parse(k, separator));
     let (numeric, unique, reverse) = (args.has("n"), args.has("u"), args.has("r"));
     let mut tool = Tool::new("sort");
     let mut data = Vec::new();

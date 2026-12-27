@@ -55,6 +55,9 @@ The first version, for asking a model:
 - `unfounded`, the numbers in an answer that the model has from nowhere, and `unfounded_in_part` for an
   answer that ended early.
 - `Kept` and `KeptRows` hold complete groups and rows requested with `keep`. A later `find` can search them.
+- `Tools::WORK` describes a pipeline over kept rows. `KeptRows::lines` prepares its input,
+  `Kept::worked` checks the result and `work_error` quotes a diagnostic. The caller supplies
+  the isolated executor. `Looking::time_is_up` lets it refuse queued commands after the deadline.
 - `Tools::SAVE`, `SaveRequest`, `offer` and `Offer` let the user preview a CSV file made from kept rows.
   The application asks before writing the bytes. `SAID_NO` tells the model when the user declined.
 - `Tools::WEB_FETCH` and `Tools::WEB_SEARCH` offer WebFetch and WebSearch. After approval, `Web::ask`

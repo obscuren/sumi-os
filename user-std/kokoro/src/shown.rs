@@ -381,7 +381,7 @@ impl Shown {
         windows: Windows,
         model: StdResult<Model, String>,
         asks_with: Option<&Model>,
-        web: bool,
+        available: sumi_ai::Tools,
     ) -> Shown {
         let to = model.as_ref().map_or(String::new(), |model| {
             format!("{} on {}", name(&model.name), place(&model.place))
@@ -392,7 +392,7 @@ impl Shown {
             context: Context::default(),
             tools: asks_with.map(|model| ForTools {
                 names: String::new(),
-                rules: rules_as_shown(model, web).into(),
+                rules: rules_as_shown(model, available).into(),
             }),
             labels: Vec::new(),
             parts: Vec::new(),
