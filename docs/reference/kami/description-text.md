@@ -5,7 +5,7 @@ audience: reference
 subsystem: kami
 topic: description-text
 status: current
-verified_at: "6c5852337340d6c2672585e664e4750476802dd0"
+verified_at: "47b93b598934b144870d34e6d958c71cdb1bc8a6"
 order: 20
 sources:
   - user-std/sumi-exchange/src/semantics/text.rs
@@ -24,8 +24,9 @@ sources:
 
 `kami::semantics::text(app, title, &snapshot)` prints a [window
 description](description-limits.md) for a language model or a person. It is one function in
-`sumi-exchange`, so every reader gets the same words. Nothing on the desktop reads a
-description so far. Tests of an app can print one with
+`sumi-exchange`. [Kokoro reads descriptions](../../internals/desktop/reading-a-window.md)
+through the session broker. When the model uses tools, `look` presents a shorter
+account of tables and omits app commands. Tests of an app can print the full text with
 [`App::scene`](../../developers/kami/describing-your-window.md#test-what-your-window-says).
 
 `kami::semantics::named_text` prints the same with [a short name for each

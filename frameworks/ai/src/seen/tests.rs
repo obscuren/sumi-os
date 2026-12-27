@@ -167,6 +167,34 @@ End of this part K7QD."#
     assert!(told.contains("\"€ 310.00\", selected\n"), "{told}");
 }
 
+/// A selection can extend beyond the page. The total must survive even when the last item cannot.
+#[test]
+fn look_distinguishes_the_selection_limit_from_the_visible_row_limit() {
+    let mut s = window(table(&[], 5_000));
+    let items = (1..=65)
+        .map(|key| Item {
+            key,
+            thing: None,
+            cells: vec![
+                ("Order".into(), key.to_string()),
+                ("Customer".into(), "Paper".into()),
+                ("Total".into(), "€ 1".into()),
+            ],
+        })
+        .collect();
+    s.subject = Subject::Items {
+        node: TABLE,
+        total: 65,
+        items,
+    };
+    let told = seen(&checked(s));
+    assert!(told.contains("selected: 65 rows of the table"));
+    let rows = told.lines().filter(|line| line.contains("\"Paper\""));
+    let expected = (1..=64).map(|key| format!("  \"{key}\" \"Paper\" \"€ 1\""));
+    assert!(rows.eq(expected), "{told}");
+    assert!(told.contains("(1 more not given)"));
+}
+
 #[test]
 fn only_rows_in_view_are_told_and_at_most_twenty() {
     let many: Vec<[String; 3]> = (0..30)

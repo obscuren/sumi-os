@@ -5,7 +5,7 @@ audience: reference
 subsystem: kami
 topic: description-limits
 status: current
-verified_at: "72c06d98600b8e70e88f9f47e1fe89d4dc8943d1"
+verified_at: "47b93b598934b144870d34e6d958c71cdb1bc8a6"
 order: 10
 sources:
   - user-std/sumi-exchange/src/semantics.rs
@@ -121,7 +121,7 @@ selected things or from a command is not counted. For all of them `cut_short` is
 | Elements, rows and drawn parts together | 4096 | Those at the end are left out |
 | Levels, each in the one before | 64 | `Tree::add` refuses it, so no window has more |
 | Parts of a drawing | 256 | The first 256 are given |
-| Selected items | 64 | The first 64 are given. `total` has the true number |
+| Selected items | 64 | Up to the first 64 fit, subject to the 14 KiB limit below. `total` has the true number |
 | Cells of an element or a selected item | 16 | The first 16 are given |
 | Exported commands | 64 | The first 64 are given. `more_commands` counts the others |
 | Arguments of a command | 8 | `Spec::argument` refuses the ninth |

@@ -5,7 +5,7 @@ audience: engineering
 subsystem: kami
 topic: element-checks
 status: current
-verified_at: "b6dcf4fc6dd4e3b9fba0e2bad595c80c05777a2f"
+verified_at: "47b93b598934b144870d34e6d958c71cdb1bc8a6"
 order: 10
 sources:
   - xtask/src/sdk/shop.rs
@@ -72,9 +72,10 @@ Each walk ends with **Close** from the window's menu.
 git rev-parse HEAD
 git status --short
 cargo test --locked --offline -p xtask shop
+cargo test --locked --offline --manifest-path apps/Shop/Cargo.toml
 ```
 
-**Failure:** any test that fails, or fewer than twelve tests run. Four of them are of
+**Failure:** any test that fails, or fewer than twelve xtask tests run. Four of them are of
 [`kokoro-check`](../assistant/model-checks.md#kokoro-check), which uses this desktop too.
 
 `the_steps_of_elements_check_name_real_lines` holds the lines that the steps wait for against
@@ -82,6 +83,15 @@ lines from a boot that passed. `the_mouse_goes_where_the_walk_says` follows the 
 `the_keys_do_not_wait_for_the_focus` holds the walk to typing [right after
 **Tab**](#letters-right-after-tab). `the_shop_is_in_no_shipped_image` looks at the images and at the
 sources of xtask.
+
+The Shop page tests compare the height of each painted bar with the week's
+reported sales. They scroll orders 1042 and 1043 out of sight and compare
+the selection and revision before and after. With orders 1042 through 1105
+selected, the description must say 64 selected and give the first 49 with
+15 omitted. That split depends on this data and the
+[14 KiB limit](../../reference/kami/description-limits.md).
+Use the [twenty questions](../assistant/twenty-questions.md) to check
+the model's interpretation separately.
 
 ## Guest boots
 
@@ -235,3 +245,22 @@ not how fast Sumi is on a computer.
 | Print Shop, 1912x1138 | 667 to 822 | 1174 |
 
 In the large window a person sees each letter late.
+
+### Baseline on 27 December 2026
+
+At `47b93b59`, both automated walks passed on both screens with QEMU
+9.1.0, TCG and VirtIO graphics. The runs used separate test images and
+overlapped on the Mac. The one-minute load average at launch was 3.04 for
+aarch64 and 2.88 for x86_64.
+
+| Guest | 1280×800 | 1920×1200 |
+| --- | --- | --- |
+| aarch64 | 172 s | 206 s |
+| x86_64 | 170 s | 213 s |
+
+These are times for the complete boots, including the driver's pauses.
+A spot check of the smaller aarch64 pictures showed 1042 and 1043
+selected with €200 together in `keys-two`, and the five labelled bars
+with week 5 tallest at €640 in `mouse-drawing`. This was a sample of the
+pictures. The [model trial](../assistant/twenty-questions.md) used the
+app's descriptions on the host.

@@ -66,6 +66,7 @@ Start with the page for your role.
 - internals · [How Kokoro runs a pipeline over kept rows](../../internals/assistant/workrun.md) (current)
 - contributing · [Change the protocol of /svc/llm](../../contributing/assistant/changing-the-protocol.md) (current)
 - engineering · [Check asking with the fake model and a real one](../../engineering/assistant/model-checks.md) (current)
+- engineering · [Check twenty answers about a Print Shop window](../../engineering/assistant/twenty-questions.md) (current)
 - reference · [ask](../../reference/assistant/ask-command.md) (current)
 - reference · [/etc/models.toml](../../reference/assistant/models-file.md) (current)
 - reference · [The /svc/llm protocol](../../reference/assistant/model-service-protocol.md) (current)

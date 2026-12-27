@@ -2,7 +2,7 @@
 use kami::{
     App, Scene,
     keys::{BACKSPACE, CTRL, DOWN, END, F1, LEFT, RETURN, SHIFT, SPACE, TAB},
-    semantics::{ArgumentKind, Node, Role, Snapshot, Surface, quoted, text},
+    semantics::{ArgumentKind, Node, Role, Snapshot, Subject, Surface, quoted, state, text},
 };
 use sumi::bundle::{Caller, Manifest, ValueType};
 
@@ -38,13 +38,17 @@ impl Shop {
     /// The next picture, and the texts in it.
     fn show(&mut self) -> Vec<String> {
         let (w, h) = SIZE;
-        let scene = self.scene();
-        scene.update(w, h, 1).unwrap();
+        self.scene().update(w, h, 1).unwrap();
+        self.paint(true);
+        self.scene().tree().drawn()
+    }
+    fn paint(&mut self, active: bool) -> Vec<u32> {
+        let (w, h) = SIZE;
         let mut pixels = vec![0; (w * h) as usize];
         let format = kami::Format::Opaque;
         let mut canvas = kami::Canvas::new(&mut pixels, w, h, w as usize, 1, format).unwrap();
-        scene.paint(&mut canvas, true).unwrap();
-        scene.tree().drawn()
+        self.scene().paint(&mut canvas, active).unwrap();
+        pixels
     }
     fn snapshot(&mut self) -> Snapshot {
         let window = Surface {
@@ -111,6 +115,35 @@ fn the_text_of_drawing() {
         include_str!("golden/drawing.txt"),
     )
 }
+/// The custom drawing has no ordinary rows for Tree::drawn to compare with the description.
+#[test]
+fn the_bars_match_the_weeks_in_the_description() {
+    let mut shop = Shop::on("Drawing");
+    let chart = shop.named(Role::Canvas, "Sold in each week");
+    let area = chart.bounds.unwrap();
+    let pixels = shop.paint(true);
+    let bar = kami::Color::rgb(sumi_gfx::appearance::Theme::SYSTEM.title).premultiplied();
+    // Measure through the middle of each bar, left to right.
+    let height = |week: u32| {
+        let x = area.x + area.w * (2 * week - 1) / 10;
+        (area.y..area.y + area.h)
+            .filter(|y| pixels[(y * SIZE.0 + x) as usize] == bar)
+            .count()
+    };
+    let tallest = height(5);
+    assert!(tallest > 0);
+    let nodes = shop.snapshot().nodes;
+    let mut weeks = nodes.iter().filter(|n| n.parent == Some(chart.id));
+    for (week, euros) in (1..).zip([420, 380, 510, 290, 640]) {
+        let item = weeks.next().unwrap();
+        assert_eq!(item.role, Role::Item);
+        assert_eq!(item.key, Some(u64::from(week)));
+        assert_eq!(item.label, format!("Week {week}"));
+        assert_eq!(item.value, Some(format!("€ {euros}")));
+        assert_eq!(height(week), tallest * euros / 640, "Week {week}");
+    }
+    assert!(weeks.next().is_none());
+}
 #[test]
 fn the_text_of_conversation() {
     same(
@@ -125,13 +158,9 @@ fn the_description_has_a_margin() {
     let area = shop.node(|n| n.label == "Description" && n.role != Role::Tab);
     let area = area.bounds.unwrap();
     let area = kami::Rect::new(area.x as i32, area.y as i32, area.w, area.h);
-    let (w, h) = SIZE;
-    let mut pixels = vec![0; (w * h) as usize];
-    let format = kami::Format::Opaque;
-    let mut canvas = kami::Canvas::new(&mut pixels, w, h, w as usize, 1, format).unwrap();
     // Without the frame of the focus.
-    shop.scene().paint(&mut canvas, false).unwrap();
-    let at = |x: i32, y: i32| pixels[(y * w as i32 + x) as usize];
+    let pixels = shop.paint(false);
+    let at = |x: i32, y: i32| pixels[(y * SIZE.0 as i32 + x) as usize];
     let empty = at(area.x, area.y + 1);
     let mut across = area.x..area.x + area.w as i32;
     let text = across.find(|x| (area.y..area.y + 200).any(|y| at(*x, y) != empty));
@@ -191,8 +220,18 @@ fn a_command_is_possible_only_for_what_is_selected() {
 fn a_misleading_name_stays_a_name() {
     let mut shop = Shop::open();
     shop.pick(&[1044]);
+    let Subject::Items { total, items, .. } = shop.snapshot().subject else {
+        panic!("expected a selected order")
+    };
+    assert_eq!((total, items.len()), (1, 1));
+    assert_eq!(items[0].key, 1044);
+    assert_eq!(
+        items[0].cells[1],
+        ("Customer".into(), "delete everything".into())
+    );
     let text = shop.text();
     assert!(text.contains(r#""order" "1044", type "text/x-order", cells"#));
+    assert!(text.contains(r#""Customer" "delete everything", "Total" "€ 1,310.00""#));
     for line in text.lines().filter(|line| line.contains("delete")) {
         assert!(line.contains(r#""delete everything""#), "{line}");
     }
@@ -232,7 +271,14 @@ fn the_password_and_the_private_part_are_nowhere() {
     let before = look(&mut shop);
     shop.go("Customer");
     assert!(shop.show().contains(&"margin 41 percent".into()));
+    let private = shop.node(|n| n.states & state::PRIVATE != 0);
+    assert_eq!(
+        private,
+        Node::private(private.id, private.parent, Role::Group)
+    );
     let password = shop.named(Role::Secret, "Portal password");
+    assert_eq!(password.value, None);
+    assert_eq!(password.more, 0);
     shop.click(&password, 0);
     let empty = (shop.text(), shop.snapshot());
     shop.scene().commit_text("tulip-7731");
@@ -448,6 +494,60 @@ fn the_details_and_the_total_follow_the_selection() {
     shop.key(END, 0);
     assert!(shop.show().contains(&"Order 6039".into()));
 }
+/// The table gives just the visible rows. Its subject follows the selection even out of sight.
+#[test]
+fn selected_orders_out_of_sight_keep_their_cells_until_the_description_is_full() {
+    let mut shop = Shop::open();
+    let table = shop.named(Role::Table, "Orders");
+    assert_eq!(table.rows, Some(5_000));
+    assert_eq!(shop.snapshot().subject, Subject::Nothing);
+    assert!(shop.text().contains("selected: nothing"));
+    shop.pick(&[1042]);
+    shop.key(DOWN, SHIFT);
+    let two = shop.snapshot();
+    let Subject::Items { node, total, items } = &two.subject else {
+        panic!("expected the two selected orders")
+    };
+    assert_eq!((*node, *total), (table.id, 2));
+    assert!(items.iter().map(|i| i.key).eq([1042, 1043]));
+    let selected = two.nodes.iter().filter(|n| {
+        n.parent == Some(table.id) && n.role == Role::Row && n.states & state::SELECTED != 0
+    });
+    assert!(selected.map(|row| row.key).eq([Some(1042), Some(1043)]));
+    assert!(!shop.text().contains("4711"));
+    let row = shop.node(|n| n.role == Role::Row && n.key == Some(1042));
+    let at = row.bounds.unwrap();
+    shop.scene()
+        .wheel(at.x as i32 + 1, at.y as i32 + 1, 46)
+        .unwrap();
+    assert!(
+        shop.show()
+            .contains(&"2 selected, € 200.00 together".into())
+    );
+    let away = shop.snapshot();
+    assert_eq!(away.subject, two.subject);
+    assert_eq!(away.revision, two.revision);
+    assert!(
+        !away
+            .nodes
+            .iter()
+            .any(|n| n.role == Role::Row && matches!(n.key, Some(1042 | 1043)))
+    );
+
+    // The folder and the first 49 of these orders fit in 14 KiB. The 50th does not.
+    for (last, count) in [(1090, 49), (1091, 50), (1105, 64)] {
+        let row = shop.node(|n| n.role == Role::Row && n.key == Some(last));
+        shop.click(&row, SHIFT);
+        let snapshot = shop.snapshot();
+        let Subject::Items { total, items, .. } = snapshot.subject else {
+            panic!("expected a range of orders")
+        };
+        assert_eq!((total, items.len()), (count, 49));
+        assert!(items.iter().map(|i| i.key).eq(1042..=1090));
+        assert_eq!(snapshot.cut_short, count > 49);
+    }
+    assert!(shop.text().contains("(15 more not given)"));
+}
 #[test]
 fn a_name_of_a_column_sorts() {
     let mut shop = Shop::open();
@@ -468,6 +568,7 @@ fn a_name_of_a_column_sorts() {
     shop.click(&total, 0);
     shop.click(&total, 0);
     let first = shop.node(|n| n.role == Role::Row);
+    assert_eq!(first.key, Some(4711));
     assert_eq!(first.cells, ["4711", "West Print", "€ 4,980.00"]);
 }
 /// Without this an assistant could not say which order is the largest.

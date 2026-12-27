@@ -5,7 +5,7 @@ audience: engineering
 subsystem: assistant
 topic: model-checks
 status: current
-verified_at: "4c46af8597d52ff25c2b6bd7838562b94c9488e0"
+verified_at: "47b93b598934b144870d34e6d958c71cdb1bc8a6"
 order: 10
 sources:
   - user-std/llmfake/
@@ -469,7 +469,11 @@ It does not show what happens with an `llmd` that crashes or hangs.
 
 ## A real model, by hand
 
-This is the only check of the way to the Mac and of a real server's stream. On 24 December 2026
+For questions about an app, run the [twenty Print Shop questions](twenty-questions.md)
+separately. They score how the model reads a single Kami description.
+The checks here cover service operation and the tool loop.
+
+This guest check covers the way to the Mac and a real server's stream. On 24 December 2026
 a build made for it typed other questions than those below, in the `fude-net` boot.
 [Observations](#observations) has its result. The steps below have not been done one by one.
 

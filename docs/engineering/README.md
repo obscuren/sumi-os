@@ -35,6 +35,7 @@ held constant.
 ## Language models
 
 [Check asking with the fake model and a real one](assistant/model-checks.md).
+Then [check twenty answers about a Print Shop window](assistant/twenty-questions.md).
 
 ## Kami
 

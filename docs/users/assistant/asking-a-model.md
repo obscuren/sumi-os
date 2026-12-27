@@ -5,7 +5,7 @@ audience: users
 subsystem: assistant
 topic: asking-a-model
 status: current
-verified_at: "4c46af8597d52ff25c2b6bd7838562b94c9488e0"
+verified_at: "47b93b598934b144870d34e6d958c71cdb1bc8a6"
 order: 10
 sources:
   - user-std/tools/src/ask.rs
@@ -406,7 +406,9 @@ What to know before you ask:
   after it has looked into it, and if the app can search. The window stays as it is: nothing in it moves, and what you
   have selected stays selected.
 - **Not everything in a window goes.** When the model looks, it gets of a table the rows in view, at most 20, and what you have
-  selected, at most 64 rows. What stands in a password field is never told, and neither is a part that an app has marked as private. **A password
+  selected, at most 64 rows. If the rows have a lot of text, fewer fit.
+  The number selected can be higher than the number of rows described.
+  What stands in a password field is never told, and neither is a part that an app has marked as private. **A password
   that is ordinary text in a window is told**, as when you have selected one in a terminal.
 - **A window that you open after Enter** is not told of. If you take one out while an answer runs, that counts from your
   next question. **Stop** ends the answer.
