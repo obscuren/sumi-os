@@ -5,7 +5,7 @@ audience: engineering
 subsystem: assistant
 topic: twenty-questions
 status: current
-verified_at: "280a92be7fdc3301f64c82da685a34de6763c110"
+verified_at: "1b5c38a71f7830a9e3920e896629d2e5d723b0b3"
 order: 20
 sources:
   - apps/Shop/tests/pages.rs

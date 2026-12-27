@@ -5,7 +5,7 @@ audience: internals
 subsystem: kami
 topic: sheet
 status: current
-verified_at: "ff4feb79b7b60a6645c9cbc81a2c0f719061cc78"
+verified_at: "1b5c38a71f7830a9e3920e896629d2e5d723b0b3"
 order: 40
 sources:
   - user-std/kokoro/src/tests/app_skills.rs
