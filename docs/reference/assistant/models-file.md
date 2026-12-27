@@ -5,7 +5,7 @@ audience: reference
 subsystem: assistant
 topic: models-file
 status: current
-verified_at: "0cc3b224ab69d3f6591c5fb4b23a6ff5ecbc5b13"
+verified_at: "5db263e4ff995ab872ca090e46eb4b2dc67bae9e"
 order: 20
 sources:
   - user-std/llmd/src/models.rs

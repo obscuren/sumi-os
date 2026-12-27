@@ -5,7 +5,7 @@ audience: internals
 subsystem: assistant
 topic: workrun
 status: current
-verified_at: "4c46af8597d52ff25c2b6bd7838562b94c9488e0"
+verified_at: "5db263e4ff995ab872ca090e46eb4b2dc67bae9e"
 order: 30
 sources:
   - user-std/workrun/
