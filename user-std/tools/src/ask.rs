@@ -394,7 +394,9 @@ fn announcement(model: &Model, last: Option<&Last>, dropped: usize, piped: usize
         1 => Some("1 byte of piped text".into()),
         n => Some(format!("{n} bytes of piped text")),
     };
-    let with: Vec<String> = earlier.into_iter().chain(piped).collect();
+    let chosen =
+        (sumi_ai::assistant_name() != sumi_ai::NAME).then(|| "your assistant’s name".into());
+    let with: Vec<String> = earlier.into_iter().chain(piped).chain(chosen).collect();
     let with = match with.is_empty() {
         true => String::new(),
         false => format!(", with {}", with.join(" and ")),

@@ -92,6 +92,10 @@ Things to know:
   is `Error::Busy`. After a stop or a drop the next question can be asked at once, if one of the four
   places is free. After several, one soon after the other, `Busy` can come until the service is done
   with them. `Fake` has no such limit: script an `Error::Busy`.
+- **Set the assistant name before first use.** The first read of `assistant_name()`
+  fixes the default `NAME` if `set_assistant_name` has not succeeded. The caller
+  checks the setting and app names. Use `Rules::display` and `Tools::display_rules`
+  for previews. See [the name example](../../docs/developers/assistant/using-sumi-ai.md#use-the-same-assistant-name-in-prompts-and-previews).
 - **Windows go along as a `Context`.** It makes them into text that is marked as from outside, with every
   text of an app in quotes, and it has at most 64 KiB. Show `text()` to the person before it goes, and give
   the model `RULES`, which say how to read it. The lines around it have a `Code` that is in no text. Draw it
@@ -114,7 +118,8 @@ Things to know:
   `Tools::WEB_SEARCH` only with a way to ask permission and when `Web::is_there` succeeds. The
   program decides when to call `Web::ask`. Kokoro shows the recipient and the exact HTTPS URL or
   search words before the first request. That approval lasts until the conversation reads private
-  data, including window titles. From then on Kokoro asks before every request. On refusal, give
+  data, including window titles. From then on Kokoro asks before every request.
+  With a custom name this applies from the start of every conversation. On refusal, give
   `Looking` the result `Outcome::Declined` and send nothing to the web.
 - **A web reply is outside text.** Use `web_result` for results and `web_error` to explain a failure
   to the user. For a page, `Pages::keep` stores the last successful reply. Give the model

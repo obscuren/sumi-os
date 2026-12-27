@@ -15,13 +15,14 @@ model runs on a server, and an administrator says which servers may be asked.
   client names a model, and never an address.
 - **`webd`** handles public HTTPS pages and searches at `/svc/web`. Only sealed Kokoro
   gets this service on the desktop. It asks before the first request and before every request
-  after reading private data. A window title counts.
+  after reading private data. A window title or a custom assistant name counts.
 - **`workrun`** runs one pipeline over rows Kokoro has kept. The desktop starts a
   separate job for it. Each command runs without access to the user's files or network.
 - **`sumi-ai`** is the framework that Kokoro and `ask` share. It has the client
   of `/svc/llm` and `/svc/web`, and a stand-in for tests. It is private to this repository.
 - **`ask`** is Kokoro's command line tool. It asks one question and prints the answer. It
-  sees only the words and what is piped in, and does nothing on the computer. No model gets tools from it. It tells
+  sends the question, any piped input and the [assistant name](../../reference/assistant/assistant-file.md).
+  No model gets tools from it. It tells
   the model so. For `ask -c` it keeps
   [the last conversation of each terminal](../../reference/assistant/ask-command.md#the-last-conversation)
   in a private file in `/tmp`, and sends it along only with `-c`. So a piped text that steers the model
@@ -36,7 +37,7 @@ model runs on a server, and an administrator says which servers may be asked.
   the preview, presses **Save…** and confirms in Sumi's own box to write the file.
   Kokoro shows each step, including calculations over the rows it kept.
   With the web service, the command channel and a valid system catalogue,
-  it offers eight tools. Open **Kokoro** → **Skills** to see which recipes
+  it offers eight tools. Open **Skills** under the assistant's name to see which recipes
   the model can read. A recipe gives instructions and grants no rights. See
   [the model checks](../../engineering/assistant/model-checks.md) for the guest runs.
   A new QEMU run disk enables tools for its `mac` model. On an older disk,
@@ -70,6 +71,7 @@ Start with the page for your role.
 - engineering · [Check asking with the fake model and a real one](../../engineering/assistant/model-checks.md) (current)
 - engineering · [Check twenty answers about a Print Shop window](../../engineering/assistant/twenty-questions.md) (current)
 - reference · [ask](../../reference/assistant/ask-command.md) (current)
+- reference · [~/.config/sumi/assistant.toml](../../reference/assistant/assistant-file.md) (current)
 - reference · [/etc/models.toml](../../reference/assistant/models-file.md) (current)
 - reference · [The /svc/llm protocol](../../reference/assistant/model-service-protocol.md) (current)
 - reference · [The /svc/web protocol](../../reference/assistant/web-service-protocol.md) (current)

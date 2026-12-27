@@ -1,0 +1,19 @@
+[package]
+name = "assistant-settings"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+sumi-bundle = { path = "../sumi-bundle" }
+sumi-exchange = { path = "../sumi-exchange" }
+sumi-proto = { path = "../../crates/sumi-proto" }
+serde = { version = "1", features = ["derive"] }
+toml = { version = "=1.2.3", default-features = false, features = ["std", "parse", "serde"] }
+
+[target.'cfg(target_os = "sumi")'.dependencies]
+sumi-rt = { path = "../../user/sumi-rt", features = ["std"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("sumi"))'] }

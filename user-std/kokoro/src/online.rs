@@ -7,7 +7,7 @@ use kami::{
     keys::{ESCAPE, RETURN, SPACE},
     prelude::*,
 };
-use sumi_ai::Pages;
+use sumi_ai::{NAME, Pages, assistant_name};
 use sumi_proto::web::{Ask, SEARCH_HOST, fetch_host};
 
 use crate::view::{PARTS, Size, TO_READ, button, escapes, paragraph};
@@ -22,7 +22,7 @@ const PADDING: u16 = 8;
 #[derive(Default)]
 pub(crate) struct Online {
     pub allowed: bool,
-    private: bool,
+    saw_windows: bool,
     apps: Vec<String>,
     /// A page stays only until another is requested, or New conversation.
     pub pages: Pages,
@@ -44,7 +44,7 @@ struct Site {
 impl Online {
     pub fn private(&mut self, app: Option<&String>) {
         self.allowed = false;
-        self.private = true;
+        self.saw_windows = true;
         if let Some(app) = app
             && !self.apps.contains(app)
         {
@@ -85,13 +85,22 @@ impl Online {
         Some(warning)
     }
 
+    // The chosen name comes from a personal file and goes in every question's
+    // instructions, even the first one after New conversation.
+    fn is_private(&self) -> bool {
+        self.saw_windows || assistant_name() != NAME
+    }
+
     pub fn review(&mut self, ticket: Ticket, what: &Ask, question: &str) -> bool {
-        if self.allowed && !self.private {
+        if self.allowed && !self.is_private() {
             return false;
         }
         let (who, gets) = destination(what);
         let page = matches!(what, Ask::Page { .. });
-        let private = self.private.then(|| match self.apps.as_slice() {
+        let private = self.is_private().then(|| match self.apps.as_slice() {
+            [] if !self.saw_windows => {
+                "The model knows the name you chose for your assistant.".into()
+            }
             [] => "This conversation knows which windows are open.".into(),
             [app] => format!("This conversation has looked into {app}."),
             [app, rest @ ..] => format!(
@@ -116,7 +125,7 @@ impl Online {
     /// Taking the slip consumes the ticket even when a click arrives twice.
     pub fn take(&mut self, ticket: Ticket, approved: bool) -> Option<Ask> {
         let slip = self.slip.take_if(|slip| slip.ticket == ticket)?;
-        self.allowed = approved && !self.private;
+        self.allowed = approved && !self.is_private();
         Some(slip.what.clone())
     }
 }
@@ -214,7 +223,10 @@ impl WebSlip {
         };
         let how = match &self.private {
             Some(who) => format!("{who} Check for private details. Send allows only this request."),
-            None => "Kokoro may send more requests to other sites without asking until Web ×, New conversation or a window read.".into(),
+            None => format!(
+                "{} may send more requests to other sites without asking until Web ×, New conversation or a window read.",
+                assistant_name()
+            ),
         };
         format!("{origin}Sites see your internet address. {how}")
     }

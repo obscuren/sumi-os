@@ -8,6 +8,11 @@ status: current
 verified_at: "5db263e4ff995ab872ca090e46eb4b2dc67bae9e"
 order: 10
 sources:
+  - user-std/assistant-settings/
+  - user-std/sumi-exchange/src/assistant.rs
+  - user-std/appd/src/driver/desktop.rs
+  - user-std/tools/tests/ask_name.rs
+  - xtask/src/sdk/shop/kokoro/name.rs
   - crates/sumi-proto/src/llm.rs
   - crates/sumi-proto/src/web.rs
   - crates/sumi-proto/src/web/tests.rs
@@ -130,6 +135,21 @@ model_ordinals_are_unique` checks that. The second sends `Turn`, `Ask` and `Next
    reference](../../reference/assistant/model-service-protocol.md) and, if a person sees
    a difference, the pages for users and administrators.
 
+## Change the assistant name
+
+The setting is local to the user. No new message goes to `llmd`.
+Trace [the reader](../../../user-std/assistant-settings/src/reader.rs)
+from `appd` and `ask`. Keep identity checks on the opened file and
+the sealed launch. The window needs only the validated name. Keep the
+application ID, capability checks and the model's `called` value separate.
+When updating Rust's Unicode version, recheck the letter and decimal
+digit boundaries in [the validator](../../../user-std/sumi-exchange/src/assistant.rs).
+
+Run the [assistant name checks](../../engineering/assistant/model-checks.md#check-the-assistant-name).
+They must fail if an app name gets through, a marker changes the name,
+a terminal sends the name without its notice or a second web request
+starts without its own approval.
+
 ## Add a setting or a kind of server
 
 A new key in `/etc/models.toml` belongs in `read_entry` in `models.rs`. Unknown keys are
@@ -237,7 +257,8 @@ even if a model follows an instruction hidden in a page.
    [`Wants::Web`](../../../user-std/kokoro/src/state.rs) is sent. The first approval
    covers model-chosen URLs until **Web ×** or a private read. After **Web ×** the next
    request needs approval again. After any private read, even a window title, every send
-   needs its own press until **New conversation**.
+   needs its own press until **New conversation**. A custom assistant
+   name keeps that rule in force across **New conversation** too.
    Exercise two calls in the same model reply and a change of model. A stale ticket,
    a refusal or a second click must never start another send. `Outcome::Declined` ends
    the calls for that question.

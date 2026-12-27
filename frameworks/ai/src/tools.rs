@@ -68,6 +68,16 @@ impl Tools {
     /// tools.
     #[must_use]
     pub fn rules(self, about: &About<'_>, code: &Code) -> String {
+        self.make_rules(about, Some(code))
+    }
+
+    /// The same rules for the preview, with `CODE` in our lines in place of the code.
+    #[must_use]
+    pub fn display_rules(self, about: &About<'_>) -> String {
+        self.make_rules(about, None)
+    }
+
+    fn make_rules(self, about: &About<'_>, code: Option<&Code>) -> String {
         let stands = |(tool, _): &&(Tools, &str)| tool.is_empty() || self.has(*tool);
         let lines = RULES.iter().filter(stands).map(|(tool, line)| {
             if *tool == Tools::WINDOWS && self.has(WEB) && self.has(Tools::SKILL) {
@@ -88,7 +98,10 @@ impl Tools {
             }
         });
         // The code goes only into our own lines.
-        let lines = code.write(&lines.collect::<Vec<_>>().join("\n"));
+        let mut lines = lines.collect::<Vec<_>>().join("\n");
+        if let Some(code) = code {
+            lines = code.write(&lines);
+        }
         [&itself(about, self), "\n\n", &lines].concat()
     }
 

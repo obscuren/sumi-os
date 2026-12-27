@@ -4,7 +4,7 @@ pub(crate) use appd::admission::Lease;
 use appd::{
     Owner, Session, Ticket,
     delivery::Transfer,
-    system::{EXTRAS, Ready, SystemApp},
+    system::{AssistantName, EXTRAS, Ready, SystemApp},
 };
 use std::os::sumi::{
     handle::{AsRawHandle, FromRawHandle, IntoRawHandle, OwnedHandle},
@@ -136,6 +136,7 @@ pub struct Interactive {
     pub sheet: bool,
     /// The desktop's TZ for the sealed app of the sheet.
     pub zone: Option<String>,
+    pub assistant_name: Option<AssistantName>,
     /// The list of apps, and the way to open them.
     pub programs: Option<OwnedHandle>,
     /// Set only by the sealed start.
@@ -148,6 +149,7 @@ pub enum With {
         clipboard: OwnedHandle,
         sheet: bool,
         programs: Option<OwnedHandle>,
+        assistant_name: Option<AssistantName>,
     },
 }
 impl ChildJob {
@@ -172,6 +174,7 @@ impl ChildJob {
                 clipboard,
                 sheet,
                 programs,
+                assistant_name,
             } if !app.rights.shell
                 && (app.rights.sheet || !sheet)
                 && (programs.is_none() || sheet && app.rights.programs) =>
@@ -180,6 +183,7 @@ impl ChildJob {
                     clipboard: Some(clipboard),
                     sheet,
                     zone: app.window_zone(|| std::env::var("TZ").ok()),
+                    assistant_name: assistant_name.filter(|_| app.rights.sheet),
                     programs,
                     ..Default::default()
                 };
@@ -410,6 +414,9 @@ impl ChildJob {
         }
         if let Some(zone) = extras.zone {
             cmd.env("TZ", zone);
+        }
+        if let Some(name) = extras.assistant_name {
+            cmd.env(sumi_exchange::assistant::NAME_ENV, name.as_str());
         }
         if let Some(end) = extras.clipboard {
             cmd.handle("clipboard", end);

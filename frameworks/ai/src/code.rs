@@ -33,7 +33,8 @@ pub struct Code(String);
 
 impl Code {
     /// The code for a conversation with these `texts`, which are all that go along: the windows or the
-    /// piped text, the words of the person and all earlier turns, also the answers. Ask before each
+    /// piped text, the words of the person and all earlier turns, also the answers. The
+    /// [`assistant_name`](crate::assistant_name) is checked here too. Ask before each
     /// question. If `now`, the one of the question before, is in none of them, it stays, and a server
     /// that keeps what it has read need not read the earlier turns again. Otherwise there is a new one,
     /// and all has to be written again with that.
@@ -59,7 +60,8 @@ impl Code {
         texts: &[&str],
         random: &mut dyn FnMut() -> Option<[u8; LEN]>,
     ) -> Option<Code> {
-        let is_free = |code: &Code| !texts.iter().any(|text| code.is_in(text));
+        let name = crate::assistant_name();
+        let is_free = |code: &Code| !code.is_in(name) && !texts.iter().any(|text| code.is_in(text));
         if let Some(now) = now.filter(|now| is_free(now)) {
             return Some(now.clone());
         }

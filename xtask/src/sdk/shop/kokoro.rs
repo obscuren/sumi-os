@@ -16,6 +16,7 @@ use crate::{
 };
 use std::{fs, path::Path};
 mod commands;
+mod name;
 mod skills;
 mod web;
 
@@ -817,6 +818,7 @@ pub(crate) fn check(root: &Path, guest: Guest) -> Result<(), String> {
     acts.extend(web::walk());
     acts.extend(commands::walk());
     acts.extend(skills::walk());
+    acts.extend(name::walk());
     let words = words(&SMALL, acts, &shots);
     let ran = boot(
         root,
@@ -824,7 +826,7 @@ pub(crate) fn check(root: &Path, guest: Guest) -> Result<(), String> {
         SMALL.screen,
         added(root, guest)?,
         &steps(&words),
-        LIMIT + SAVES + 180 + 240 + 60,
+        LIMIT + SAVES + 180 + 240 + 60 + 120,
     );
     tidy(&words);
     ran
@@ -947,11 +949,15 @@ mod tests {
             // `llmfake` counts by the words of Kokoro.
             (
                 include_str!("../../../../user-std/kokoro/src/shown.rs"),
-                "Kokoro cannot see {} now, so only its name goes along.",
+                "{} cannot see {} now, so only its name goes along.",
             ),
             (
                 include_str!("../../../../user-std/kokoro/src/shown.rs"),
-                "Kokoro cannot look at the windows now.",
+                "{} cannot look at the windows now.",
+            ),
+            (
+                include_str!("../../../../user-std/llmfake/src/lib.rs"),
+                "const NO_LIST: &str = \" cannot look at the windows now.\";",
             ),
             (
                 include_str!("../../../../user-std/llmfake/src/lib.rs"),

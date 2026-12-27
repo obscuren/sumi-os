@@ -50,6 +50,7 @@ checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
 name = "appd"
 version = "0.1.0"
 dependencies = [
+ "assistant-settings",
  "blake3",
  "sumi-abi",
  "sumi-apps",
@@ -79,6 +80,18 @@ name = "arrayvec"
 version = "0.7.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
+
+[[package]]
+name = "assistant-settings"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "sumi-bundle",
+ "sumi-exchange",
+ "sumi-proto",
+ "sumi-rt",
+ "toml",
+]
 
 [[package]]
 name = "base64"
@@ -1440,6 +1453,7 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 name = "tools"
 version = "0.1.0"
 dependencies = [
+ "assistant-settings",
  "consoled",
  "regex",
  "rescue",

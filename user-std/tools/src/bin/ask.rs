@@ -44,8 +44,39 @@ mod sumi {
     /// Where the last conversation of each terminal is: memory, and empty after each start.
     const KEPT: &str = "/tmp";
 
+    // Even obtaining a fresh root connection can wait forever. Give the
+    // optional setting one deadline including that open. Only this caller
+    // can install the name, so a late reply cannot change the question.
+    fn configured_name() -> Option<String> {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        use sumi_rt::{clock_get, deadline_after, handle_close, ns};
+
+        let home = std::env::var("HOME").ok()?;
+        let until = deadline_after(assistant_settings::READ_NS);
+        let (send, receive) = mpsc::channel();
+        std::thread::Builder::new()
+            .spawn(move || {
+                let Some(view) = ns::root() else { return };
+                let name = assistant_settings::configured(view, &home, until);
+                let _ = handle_close(view);
+                let _ = send.send(name);
+            })
+            .ok()?;
+        let left = Duration::from_nanos(until.saturating_sub(clock_get()));
+        receive
+            .recv_timeout(left)
+            .ok()?
+            .filter(|_| clock_get() < until)
+    }
+
     /// Does what `options` says.
     pub fn run(options: &tools::ask::Options) -> ExitCode {
+        if !options.list
+            && let Some(name) = configured_name()
+        {
+            let _ = sumi_ai::set_assistant_name(&name);
+        }
         let mut input = stdin().lock();
         let piped = (!input.is_terminal()).then_some(&mut input as &mut dyn Read);
         // Only to read the file does it matter who this is.

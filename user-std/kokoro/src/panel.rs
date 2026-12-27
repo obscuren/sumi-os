@@ -7,7 +7,7 @@
 
 use kami::keys::ESCAPE;
 use kami::{Color, Rect, Schema, Spec, prelude::*};
-use sumi_ai::Place;
+use sumi_ai::{Place, assistant_name};
 
 use crate::view::{
     AGAIN, Extra, LABELED, LABELS, NOTICE, PARTS, ROW, SHOW, STOP, Seen, Size, TALK, TEXTS, TO,
@@ -79,10 +79,15 @@ fn skills() -> Command {
     Command::Custom("kokoro.skills".into())
 }
 
-/// The name of Kokoro, which opens its menu.
-pub(crate) fn who(window: &Window) -> View {
+/// The button that opens the menu and the space it needs, including Kami's arrow.
+pub(crate) fn who(window: &Window, size: Size) -> (View, u32) {
+    const ARROW: u32 = 16;
     let panel = window.is_panel();
-    let name = Button::menu("Kokoro", |menu| {
+    // In a panel the menu shares its row with the field, its labels and controls.
+    let room = if panel { size.width / 3 } else { size.width };
+    let label = size.cut(assistant_name(), "", room.saturating_sub(ARROW));
+    let width = ARROW + size.button(&label);
+    let name = Button::menu(label, |menu| {
         let menu = menu.command(fresh());
         let menu = if panel {
             menu.command(going_along()).command(out())
@@ -93,7 +98,7 @@ pub(crate) fn who(window: &Window) -> View {
         };
         menu.command(skills())
     });
-    escapes(name.strong().quiet().key(WHO), window)
+    (escapes(name.strong().quiet().key(WHO), window), width)
 }
 
 /// What the entries of that menu do. The keys are in the field while it is open.
@@ -186,8 +191,8 @@ pub(crate) fn panel(window: &Window, env: &kami::Environment) -> View {
     let whole = format!("to {}", face.to);
     let long = (asks && to.is_none() && !face.to.is_empty()).then(|| whole.clone());
     let stop = size.button("Stop");
-    // What the field has at least.
-    let name = 18 + 16 + size.button("Kokoro") + gap;
+    let (menu, menu_width) = who(window, size);
+    let name = 18 + menu_width + gap;
     let to_wide = to.as_ref().map_or(0, |to| size.of(to) + gap);
     let field = size
         .width
@@ -305,14 +310,7 @@ pub(crate) fn panel(window: &Window, env: &kami::Environment) -> View {
         );
         all.push(space(0, UNDER_ROWS.saturating_sub(2 * gap)));
     }
-    let line = Row::new((
-        side(),
-        mark(Color::rgb(env.theme.seal)),
-        who(window),
-        line,
-        side(),
-    ))
-    .grow(0);
+    let line = Row::new((side(), mark(Color::rgb(env.theme.seal)), menu, line, side())).grow(0);
     all.push(line.key(LABELED).only_as_shown(window.labels()));
     all.push(space(0, BELOW.saturating_sub(gap)));
     takes_commands(Column::new(all).ground(Ground::Sheet), window)
@@ -424,7 +422,7 @@ fn answer(window: &Window, turn: Option<(u64, &Said)>, newest: bool) -> View {
         answers = !said.answer.text.is_empty();
         if answers {
             let text = paragraph(said.answer.text.clone(), window).large();
-            all.push(text.label("Kokoro").key(TEXTS + 2 * (at - 1) + 1));
+            all.push(text.label(assistant_name()).key(TEXTS + 2 * (at - 1) + 1));
         }
         if said.answer.cut {
             all.push(Text::new("Only the first 256 KiB of this text are shown.").dim());

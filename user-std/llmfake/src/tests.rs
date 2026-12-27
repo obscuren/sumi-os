@@ -488,6 +488,23 @@ fn each_question_is_kept_in_a_file_of_its_own() {
 
 /// The Kokoro of `kokoro-check` says so what it shows. Nobody asked that, so it is kept apart.
 #[test]
+fn a_missing_list_does_not_count_another_attempt_under_a_custom_name() {
+    let dir = folder("chosen-name");
+    let keep = Keep::new(dir.clone()).unwrap();
+    let shown = "Kokoro shows: Kiko cannot see Shop now, so only its name goes along.";
+    let line = |text| keep.keep(&[("user".into(), text)]).unwrap().unwrap();
+    assert_eq!(
+        line(format!("{shown} Kiko cannot look at the windows now.")),
+        "kept what Kokoro shows"
+    );
+    assert_eq!(
+        line(shown.into()),
+        "kept what Kokoro shows; windows it could not see so far: 1"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn what_kokoro_shows_is_no_question() {
     let dir = folder("shown");
     let keep = Arc::new(Keep::new(dir.clone()).unwrap());

@@ -2437,6 +2437,13 @@ the desktop's `TZ` rule (`SystemApp::window_zone`, `only_the_sheet_gets_the_zone
 That is Kokoro, including when it opens as a window. This gives it no access to the
 configuration file. The terminal's shell still receives its own environment.
 
+The same sealed start can carry `SUMI_ASSISTANT_NAME`. The broker reads
+the user's [assistant setting](reference/assistant/assistant-file.md).
+Only `Ready::assistant_name` on the verified assistant supplies a value to
+`ChildJob::sealed`. A name changes neither the sealed identity nor the view.
+The assistant never receives the file or a handle to the home. See
+`only_a_verified_assistant_reads_the_name_and_running_apps_keep_both_names`.
+
 - **The rights belong to a running copy, never to a name, an id or a path.** At every start
   `appd` reads the code from `/boot/applications` and compares the folder's name, the id, the
   program, the manifest and the code with what it found at login. Only then the copy gets its line
@@ -6591,6 +6598,14 @@ boot image, where `appd` starts it with the available assistant services (AI3, D
 (`kokoro-check`, 25 December 2026). A copy that somebody installs gets neither, and says "Kokoro may not see
 windows."
 
+**The assistant name.** One name per process, default `Kokoro`, appears in
+the panel, previews and instructions sent to the model. A custom name is
+private from the first question. The shared reader requires an owned file
+and checks the app lists. `Code::draw` also excludes the name when drawing
+or reusing a code. Substitution of the name comes after marking outside
+text, so a literal `CODE` in a name stays intact. See
+`frameworks/ai/tests/assistant_name.rs`.
+
 **The clock.** The window takes one reading when the person asks. At or after 1 January 2026 UTC,
 `kokoro::clock` converts it to the local date and minute using the session's rule (D7j). A missing or
 invalid rule means UTC. `Context::question_at` puts the date, time and short zone name just before
@@ -6829,8 +6844,10 @@ press, of the labels and of the look after Enter holds here too.
   The first outgoing web request needs a press after the person sees its host and full query or
   address. Approval lasts for this conversation, including model-chosen URLs, until **Web ×**
   or a private read. A window title counts. After that read each web request needs its own press,
-  even after a change of model or removal of the window. Only **New conversation** clears the
-  private state. Reading a later part of the one page in memory sends nothing to the web.
+  even after a change of model or removal of the window. **New conversation** clears
+  the window history. A custom assistant name still goes with the new question,
+  so `Online::is_private` requires a press on every request in that case too.
+  Reading a later part of the one page in memory sends nothing to the web.
   The summary distinguishes attempted web requests from successful reads. A later file offer
   warns about web use even after a failed request, since the model can see a suggested redirect
   address. The offer names the last site contacted or attempted and the last page's host
@@ -6991,6 +7008,12 @@ end of Sumi's run. The file holds only `ask`'s own questions, with what was pipe
 as they were printed, with the model's name, its place and its mark (AI1). Nothing of a window and
 nothing of Kokoro's conversation gets into it.
 
+`ask` reads the same assistant setting in its own view for each invocation
+that can ask. A custom name goes in the system message. The announcement
+discloses that the name will go, without printing it. The file kept for
+`-c` has no field for this setting. Earlier messages can mention it.
+See `user-std/tools/tests/ask_name.rs`.
+
 - **Piped text is not the person's.** Beside words it goes as a part from outside, with `| ` before each
   line, and then the line `From the user K7QD:`, with the code of the conversation (AI6), and the words.
   `RULES_FOR_INPUT` says that only what follows that line is from the user and that nothing in the piped
@@ -6998,7 +7021,7 @@ nothing of Kokoro's conversation gets into it.
   every question has the line then. What cannot be seen is left out, and the `<` of a server's sign goes
   as `\u{3c}`. Nothing else changes, so code goes as it is. The file keeps the words and the text apart,
   and the text in the form in which it went (`visible`). `ask -c` goes on with the code that the file
-  has, unless a text or an answer has it (AI6). *The exception:* without words the piped text is what
+  has, unless a text, the assistant name or an answer has it (AI6). *The exception:* without words the piped text is what
   the person asks (`ask < question.txt`) and counts as theirs, now and with `-c`. So nothing that may
   act can ever take a question of `ask` for the person's order. Today nothing does. Signs of a model's
   server are as in AI6.

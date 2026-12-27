@@ -8,6 +8,11 @@ status: current
 verified_at: "5db263e4ff995ab872ca090e46eb4b2dc67bae9e"
 order: 10
 sources:
+  - user-std/assistant-settings/
+  - user-std/sumi-exchange/src/assistant.rs
+  - user-std/appd/src/driver/desktop.rs
+  - user-std/tools/tests/ask_name.rs
+  - xtask/src/sdk/shop/kokoro/name.rs
   - user-std/tools/src/ask.rs
   - user-std/tools/src/ask/
   - user-std/tools/src/bin/ask.rs
@@ -47,6 +52,9 @@ sent](#what-is-sent-and-where) before you send anything private.
 On the desktop, press **Super+Space** to [ask in Kokoro](#the-window-of-kokoro).
 There a model with tools can [search the web or read a page](#ask-about-the-web).
 The terminal command `ask` gives the model no tools.
+
+This guide uses **Kokoro**, the default name. If you
+[choose another name](#choose-a-name-for-the-assistant), use its menu instead.
 
 ## See which models there are
 
@@ -271,9 +279,9 @@ was already sent cannot be taken back.
   question the line names the place as it is then. The name in it is the administrator's: Sumi
   cannot check that it is the right one.
 - **What.** Your words, and the text you piped in. With `-c` also the earlier questions of this
-  terminal, their texts and their answers. Always a few fixed sentences that say what the
-  model is, where it runs and how `ask` works; with a text piped in beside your words also
-  how to read it.
+  terminal, their texts and their answers. A few sentences give the assistant's name,
+  say where the model runs and explain how `ask` works. If you also pipe in
+  text, the model gets instructions for reading it alongside your words.
   Sumi adds no other files and not your account's name. But the shell can put
   the name in your words: `$HOME`, in double quotes or
   without quotes, becomes the path of your home, and so does a `~` without quotes. The other
@@ -353,7 +361,7 @@ panel. You can also drag the lower edge to the top. An answer that runs then goe
 you open Kokoro again, the panel comes down to that answer, or says why there is none. If you have seen it all, it
 comes as one line, and gets higher with your next question. A question that you have not sent is still in the field then, and selected, so that the first letter you type takes its place. An arrow key keeps it. It is gone when you log out.
 
-**The menu of the name** `Kokoro` has **New conversation**, **What goes along**, **Move to a window** and **Skills**. In an
+**The menu under the assistant's name** has **New conversation**, **What goes along**, **Move to a window** and **Skills**. In an
 ordinary window the labels, **Show** and where the question goes are above the field, and a press on a label takes it
 away. **Move to the top** in its menu makes a panel of it again. If you close the window, Kokoro goes back to the top,
 closed.
@@ -556,6 +564,8 @@ server on the same machine. The windows underneath contain test data.
 
 **When will Kokoro ask again?**
 
+- With a [name you chose](#choose-a-name-for-the-assistant), every request needs
+  its own **Send**, even in a new conversation. The model already knows the name.
 - While `Web ×` is there, Kokoro can send more searches and fetch pages in this conversation,
   even at addresses the model makes up. **Words you type yourself can go too.** Press **×** on that
   label to require approval for the next request. To interrupt a request already running, press
@@ -695,6 +705,37 @@ field. **Enter** goes back to the field too and sends nothing yet. Press it once
 | "The app could not be started." and the like | This is about the last app that you opened here. |
 | "3 things go along." instead of all labels | Kokoro is a window, and they have no room. Scroll in them to see each one. You can ask all the same. |
 
+## Choose a name for the assistant
+
+**Pick a name you are comfortable sending to the model.** Both the
+desktop assistant and `ask` send it with your questions. A model can
+include it in a search or web address. Check each request before you
+choose **Send**. Choose **Don't** to keep it from going to the site.
+
+1. In your home folder, open `.config/sumi/assistant.toml` in a text
+   editor. Create any missing folders and the file if needed.
+2. Use one line such as `name = "Kiko"`. Choose 1 to 24 letters,
+   digits, spaces or hyphens. Avoid `Sumi` and app names. Save the file.
+3. The next `ask` says `your assistant’s name` on the line announcing
+   where the question goes. To check the name on the desktop without
+   sending a question, save your work, sign out, sign back in and press
+   **Super+Space**. Look for **Kiko** on the left. A long name can end
+   in an ellipsis if there is little room.
+
+![The panel shows Kiko next to the window count. The search prompt warns that the model knows the chosen name and that Send applies only once.](assets/chosen-name.png)
+
+**Figure 6. Check the name and the search before you send.** The
+x86_64 test build from tree `4e471361` on 27 December 2026 used a
+test account and a simulated search site. Choosing **Don't** kept
+the request on this computer.
+
+If you still see **Kokoro**, check the
+[file and reserved names](../../reference/assistant/assistant-file.md).
+To go back to **Kokoro**, rename the file to `assistant.toml.old` if that
+name is free and sign in again. Changing the name cannot recall earlier
+questions or answers. Start a new conversation and omit `-c` in the
+terminal to leave those earlier messages out.
+
 ## What was tried
 
 On 25 December 2026 Kokoro was opened from the launcher in Sumi, on x86 and on aarch64, both in QEMU. It came down as
@@ -723,8 +764,9 @@ The test server was also used for the reasons in `ask -l`, for two answers at a 
 third one refused, and for a model that has moved. For the last one a test program
 asked in place of `ask`.
 
-In a terminal window of the desktop `ask` has not asked a model yet. There it ran without
-one, on both, and said that there is no default model. On x86 it also ran without the
+In a desktop terminal `ask hello` reached the test model in `kokoro-check`.
+Earlier tests on both architectures without a model said that there was
+no default model. On x86 it also ran without the
 service, and said that there is no model service. No run has used `bootlog`
 with `ask`.
 

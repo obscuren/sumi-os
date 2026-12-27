@@ -341,6 +341,7 @@ regex = { version = "1", default-features = false, features = ["std", "unicode-p
 # Sumi's services (`/svc/accounts`, `/svc/log`, `privd`, the job connection): only on Sumi.
 # `passwd` reads passwords as `logind` does.
 [target.'cfg(target_os = "sumi")'.dependencies]
+assistant-settings = { path = "../assistant-settings" }
 rescue = { path = "../rescue" }
 sumi-rt = { path = "../../user/sumi-rt", features = ["std"] }
 

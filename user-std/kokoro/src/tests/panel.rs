@@ -451,6 +451,77 @@ fn letters_that_wait_for_the_next_piece_come_after_a_move_too() {
     }
 }
 
+pub(super) fn the_named_panel_and_window(name: &str) {
+    let first = format!("You are {name},");
+    for desk in [Desk::new(), tools::desk()] {
+        let desk = desk.answers(vec![text("Kokoro is in the raw reply."), END]);
+        let mut rig = Rig::panel(desk, 1280);
+        rig.moves(Conversation(700));
+        rig.opens();
+        assert!(
+            nodes(&mut rig)
+                .iter()
+                .any(|n| n.role == Role::Button && n.label == name)
+        );
+        rig.click(LABELS);
+        assert!(rig.sees(&first));
+        rig.click(SHOW);
+        if name.contains("K7QD") {
+            // The test source can only give K7QD. It cannot be used as the code.
+            rig.ask("Who are you?");
+            assert_eq!(rig.asked(), 0);
+            assert!(rig.sees("The computer gave no random number."));
+        }
+        rig.window.draws(Source(|| Some([18, 6, 22, 12])));
+        rig.go_to(FIELD);
+        rig.ask("Tell me.");
+        assert_eq!(rig.asked(), 1);
+        let sent = rig.desk.fake.asked();
+        assert!(sent[0].turns().next().unwrap().1.starts_with(&first));
+        assert!(rig.sees("Kokoro is in the raw reply."));
+        assert!(
+            nodes(&mut rig)
+                .iter()
+                .any(|n| n.role == Role::Text && n.label == name)
+        );
+        for (width, height) in [(1280, 800), (1920, 1200), (640, 480)] {
+            rig.resize(width, height);
+            for key in [WHO, FIELD, ASK, TO, LABELS] {
+                assert!(rig.whole(key), "{key} cut off at {width}");
+            }
+            for keyboard in [false, true] {
+                if keyboard {
+                    rig.go_to(WHO);
+                    rig.key(MENU);
+                } else {
+                    rig.click(WHO);
+                }
+                assert!(
+                    rig.scene
+                        .menu_rows()
+                        .iter()
+                        .any(|row| row.label == "Move to a window")
+                );
+                rig.key(ESCAPE);
+            }
+        }
+        rig.moves(At::Window);
+        for width in [160, 200, 320, 240] {
+            rig.resize(width, 600);
+            assert!(rig.whole(WHO), "name menu cut off at {width}");
+        }
+        rig.go_to(WHO);
+        rig.key(MENU);
+        rig.key(kami::keys::END);
+        rig.key(RETURN);
+        assert!(rig.there(SKILLS));
+    }
+    assert_eq!(
+        crate::shown::no_list(ReadError::Denied),
+        format!("{name} may not see windows.")
+    );
+}
+
 #[test]
 fn the_menu_of_the_name_moves_it_out_and_back() {
     let mut rig = talked();

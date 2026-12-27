@@ -90,7 +90,7 @@ const USER: &str = "From the user ";
 const SHOWS: &str = "Kokoro shows: ";
 /// In the notice of Kokoro if a window could not be read for now, and if there is no list for now.
 const UNSEEN: &str = " now, so only its name goes along.";
-const NO_LIST: &str = "Kokoro cannot look at the windows now.";
+const NO_LIST: &str = " cannot look at the windows now.";
 /// The end of the line below an answer for which it looked things up. It comes when all of the answer is there.
 const OVER: &str = "Nothing was changed.";
 /// That line if the model has offered a file. What Kokoro shows of the file comes after it.

@@ -50,6 +50,52 @@ fn send(desk: &mut Desk) -> Ticket {
     ticket
 }
 
+pub(super) fn the_name_is_private_even_after_new() {
+    let reason = "The model knows the name you chose for your assistant.";
+    // The guest check declines the very first search without reading a window.
+    let mut rig = Rig::panel(online().answers(vec![query("Amsterdam"), END]), 1280);
+    rig.window.draws(Source(|| Some([18, 6, 22, 12])));
+    rig.moves(kami::At::Runner(65));
+    rig.opens();
+    rig.ask("call search Amsterdam");
+    rig.follows();
+    assert!(rig.whole(WEB_SLIP) && rig.sees(reason));
+    assert!(rig.window.shown().contains("Web asks again"));
+    guest(&rig);
+    rig.click(DECLINE);
+    rig.run();
+    assert!(rig.window.shown().contains("Web refused"));
+    assert!(rig.desk.fake.web_asked().is_empty());
+
+    let mut desk = online();
+    desk.kokoro.random = Source(|| Some([18, 6, 22, 12]));
+    desk.front();
+    for sent in 0..2 {
+        desk = desk
+            .answers(vec![query("weather"), END])
+            .answers(vec![fetch(A, 1), END])
+            .answers(vec![text("Done."), END]);
+        desk.ask("Weather?");
+        assert!(desk.read.is_empty());
+        assert_eq!(
+            desk.kokoro.web_slip().unwrap().private.as_deref(),
+            Some(reason)
+        );
+        assert_eq!(desk.fake.web_asked().len(), sent);
+        send(&mut desk);
+        assert!(!desk.kokoro.online.allowed);
+        let next = desk.kokoro.web_slip().unwrap();
+        assert_eq!(next.gets, A);
+        assert_eq!(next.private.as_deref(), Some(reason));
+        assert_eq!(desk.fake.web_asked().len(), sent + 1);
+        let acts = desk.kokoro.dont_send(next.ticket);
+        desk.run(acts);
+        assert_eq!(desk.fake.web_asked().len(), sent + 1);
+        let acts = desk.kokoro.new_conversation();
+        desk.run(acts);
+    }
+}
+
 #[test]
 fn the_first_call_asks() {
     let mut desk = first();

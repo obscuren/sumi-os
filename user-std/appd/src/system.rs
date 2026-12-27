@@ -179,9 +179,36 @@ pub struct Ready<F> {
     app: &'static SystemApp,
     program: F,
 }
+
+/// Only a verified start of the assistant can make this launch parameter.
+pub struct AssistantName(String);
+impl AssistantName {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 impl<F> Ready<F> {
     pub fn app(&self) -> &'static SystemApp {
         self.app
+    }
+    /// Also when it opens as a regular window. Include the names kept at
+    /// login and at launch even if the corresponding bundle has gone away.
+    pub fn assistant_name<'a>(
+        &self,
+        mut entries: impl Iterator<Item = &'a Entry>,
+        read: impl FnOnce() -> Option<String>,
+    ) -> Option<AssistantName> {
+        if !self.app.rights.sheet {
+            return None;
+        }
+        let name = read()?;
+        if !sumi_exchange::assistant::valid_name(&name)
+            || entries.any(|entry| assistant_settings::conflicts(&name, entry))
+        {
+            return None;
+        }
+        Some(AssistantName(name))
     }
     pub fn into_parts(self) -> (&'static SystemApp, F) {
         (self.app, self.program)
@@ -392,6 +419,46 @@ pub(crate) mod tests {
         assert_eq!(places(&code, ".window_zone("), once("guest.rs"));
         assert!(!code["driver/access.rs"].contains("zone:"));
         assert!(code["guest.rs"].contains("ifletSome(zone)=extras.zone{cmd.env(\"TZ\",zone);"));
+    }
+
+    #[test]
+    fn only_a_verified_assistant_reads_the_name_and_running_apps_keep_both_names() {
+        let b = boot();
+        let (e, r) = &b.suzuri;
+        let shell = sealed(terminal(), e, r, &b.registry, code(e, 1)).unwrap();
+        assert!(
+            shell
+                .assistant_name(std::iter::empty(), || unreachable!())
+                .is_none()
+        );
+        let (e, r) = &b.kokoro;
+        let ready = sealed(kokoro(), e, r, &b.registry, code(e, 1)).unwrap();
+        let notes = entry(
+            Origin::Home,
+            "My Book.app",
+            include_bytes!("../../sumi-bundle/fixtures/Notes.app/app.toml"),
+        );
+        let entries = [&b.suzuri.0, &b.kokoro.0, &notes];
+        let read = |name: &str| ready.assistant_name(entries.into_iter(), || Some(name.into()));
+        for bad in ["KOKORO", "suzuri", "notes", " my book ", "Sumi", "A\nB"] {
+            assert!(read(bad).is_none());
+        }
+        assert!(ready.assistant_name(entries.into_iter(), || None).is_none());
+        assert_eq!(read("Mira-2").unwrap().as_str(), "Mira-2");
+
+        let code = guest_code();
+        let desktop = &code["driver/desktop.rs"];
+        assert_eq!(
+            places(&code, "assistant_settings::configured("),
+            once("driver/desktop.rs")
+        );
+        let start = body(desktop, "fnopen_window(");
+        assert!(start.contains("ready.assistant_name(entries,||{"));
+        assert!(start.contains(".map(Sealed::entry).chain(self.access.entries.values())"));
+        assert!(start.contains("until.min(deadline_after(assistant_settings::READ_NS))"));
+        assert_eq!(places(&code, "NAME_ENV"), once("guest.rs"));
+        assert!(code["guest.rs"].contains("ifletSome(name)=extras.assistant_name{cmd.env(sumi_exchange::assistant::NAME_ENV,name.as_str());"));
+        assert!(!code["driver/access.rs"].contains("assistant_name"));
     }
 
     fn at(origin: Origin, directory: &str) -> Location {
@@ -1287,7 +1354,7 @@ pub(crate) mod tests {
             "ready.into_parts()",
             ".system=Some(app)",
             "Some((window_view,EXTRAS))",
-            "Interactive{clipboard:Some(clipboard),sheet,zone:app.window_zone(||std::env::var(\"TZ\").ok()),programs,..Default::default()}",
+            "Interactive{clipboard:Some(clipboard),sheet,zone:app.window_zone(||std::env::var(\"TZ\").ok()),assistant_name:assistant_name.filter(|_|app.rights.sheet),programs,..Default::default()}",
             "ifapp.rights.shell=>",
             "if!app.rights.shell&&(app.rights.sheet||!sheet)&&(programs.is_none()||sheet&&app.rights.programs)=>",
         ] {

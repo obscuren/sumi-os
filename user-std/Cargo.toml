@@ -11,6 +11,7 @@ resolver = "3"
 members = [
     "accountd",
     "appd",
+    "assistant-settings",
     "borrowtest",
     "checker",
     "consoled",
@@ -87,6 +88,7 @@ default-members = [
     "suzuri",
     "accountd",
     "appd",
+    "assistant-settings",
     "consoled",
     "dispd",
     "dnsd",

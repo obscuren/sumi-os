@@ -1279,7 +1279,7 @@ fn waits(doing: Doing) -> bool {
 
 fn words(doing: Doing, seconds: u64) -> String {
     match doing {
-        Doing::Answering => "Kokoro is answering.".into(),
+        Doing::Answering => format!("{} is answering.", sumi_ai::assistant_name()),
         doing => doing.words(seconds),
     }
 }

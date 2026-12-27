@@ -35,7 +35,9 @@
 //!
 //! **WebFetch and WebSearch** go through the separate web service. The first call waits for
 //! approval in [`Kokoro::web_slip`]. Once the model has seen even one window title, every
-//! call waits for approval until [`Kokoro::new_conversation`]. Later parts of a page are local.
+//! call waits for approval until [`Kokoro::new_conversation`]. A custom [assistant name](sumi_ai::assistant_name)
+//! goes with every question, so every web request needs approval in every conversation.
+//! Later parts of a page are local.
 //!
 //! **Commands over kept rows** run in a separate job started by the desktop. They get only
 //! the rows. Dropping the question stops a running command. Results belong to the same window.

@@ -7,7 +7,7 @@ use std::result::Result as StdResult;
 
 use kami::semantics::{Item, Snapshot, Subject};
 use kami::{ReadError, WindowRow};
-use sumi_ai::{Context, Model, Place, Seen};
+use sumi_ai::{Context, Model, Place, Seen, assistant_name};
 use sumi_proto::window::desktop::WINDOWS;
 
 use crate::steps::rules;
@@ -624,14 +624,13 @@ fn has_app(title: &str, app: &str) -> bool {
 /// Why there is no list of the windows.
 pub(crate) fn no_list(why: ReadError) -> String {
     match why {
-        ReadError::Denied => "Kokoro may not see windows.",
-        ReadError::NotNow => "Kokoro cannot look at the windows now.",
-        ReadError::Busy => "The windows are being looked at already. Try again in a moment.",
+        ReadError::Denied => format!("{} may not see windows.", assistant_name()),
+        ReadError::NotNow => format!("{} cannot look at the windows now.", assistant_name()),
+        ReadError::Busy => "The windows are being looked at already. Try again in a moment.".into(),
         ReadError::Gone | ReadError::NotDescribed | ReadError::NoAnswer | ReadError::Bad => {
-            "The desktop did not say which windows are open."
+            "The desktop did not say which windows are open.".into()
         }
     }
-    .into()
 }
 
 /// Why nothing is known of what is in a window.
@@ -641,15 +640,16 @@ pub(crate) fn not_read(row: &WindowRow, why: ReadError) -> String {
         app => app,
     };
     match why {
-        ReadError::Denied => "Kokoro may not see windows.".into(),
+        ReadError::Denied => no_list(why),
         ReadError::Gone => format!("{} is closed.", both_names(row)),
-        ReadError::NotDescribed => format!("Kokoro cannot see inside {app}."),
+        ReadError::NotDescribed => format!("{} cannot see inside {app}.", assistant_name()),
         ReadError::NoAnswer => format!("{app} did not answer."),
         ReadError::Bad => format!("What {app} said about its window makes no sense."),
         ReadError::NotNow => format!(
             // It is out of view, or `windowd` was too slow.
-            "Kokoro cannot see {} now, so only its name goes along. Choose Read again to try once \
+            "{} cannot see {} now, so only its name goes along. Choose Read again to try once \
              more.",
+            assistant_name(),
             both_names(row)
         ),
         ReadError::Busy => format!(

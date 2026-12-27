@@ -12,6 +12,9 @@ The first version, for asking a model:
   that a `Model` has a part that is not public. Tests make one with `Model::new`, and one with the
   same words and another server with `fake::another_server`.
 - `Conversation`, which can drop its oldest turns when it gets too long.
+- `assistant_name` and `set_assistant_name` share one name for the process.
+  `Rules::display` and `Tools::display_rules` keep it in previews, and
+  `Code::draw` excludes it when choosing or reusing a marker.
 - `Answer`, the pieces of an answer as they come. Dropping it cancels the question.
 - `Context` and `Seen`: windows as text that goes along with a question, at most 64 KiB, and
   `RULES`, with which a model reads it. New dependency: `sumi-exchange`.

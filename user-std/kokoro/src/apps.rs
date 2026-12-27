@@ -213,7 +213,11 @@ impl Apps {
         }
         let ask = Row {
             what: What::Ask,
-            name: format!("Ask Kokoro “{}”", name(self.words.trim())),
+            name: format!(
+                "Ask {} “{}”",
+                sumi_ai::assistant_name(),
+                name(self.words.trim())
+            ),
             beside: "",
             marked: self.asks,
         };

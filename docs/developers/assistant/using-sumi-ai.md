@@ -8,6 +8,8 @@ status: current
 verified_at: "5db263e4ff995ab872ca090e46eb4b2dc67bae9e"
 order: 10
 sources:
+  - user-std/sumi-exchange/src/assistant.rs
+  - user-std/assistant-settings/
   - frameworks/Cargo.toml
   - frameworks/ai/
   - share/skills.txt
@@ -157,6 +159,34 @@ This prints the text as it comes. A real program filters it first
 5. **Check permission separately for the web.** A local model can ask for a
    [web request](#send-an-approved-web-request). Keep the URL, search terms and
    replies out of logs.
+
+### Use the same assistant name in prompts and previews
+
+The private framework has no settings reader. The desktop broker and
+`ask` check the [assistant setting](../../reference/assistant/assistant-file.md)
+and app names. A client with a checked value can set it once, before
+building a window or a question. The first read also fixes the name,
+even when it defaults to `sumi_ai::NAME`. A later or invalid set returns
+`false`. Always use `assistant_name()` for the resulting value.
+
+Run this example in a fresh process. The name contains the literal
+word `CODE`. The preview keeps it and shows `CODE` in place of the
+private marker too.
+
+```rust
+use sumi_ai::{RULES, assistant_name, set_assistant_name};
+
+assert!(set_assistant_name("Kiko CODE"));
+assert_eq!(assistant_name(), "Kiko CODE");
+assert!(RULES.display().starts_with("You are Kiko CODE,"));
+assert!(!set_assistant_name("Changed"));
+```
+
+Use `Rules::display` or `Tools::display_rules` for a preview. `Rules::text`
+returns the fixed template with the default name. For the actual request
+use `Rules::with` or `Tools::rules`. `Code::draw` avoids the chosen name
+when drawing or reusing the marker. Never replace the marker across
+the entire preview. That could alter the name or text from a window.
 
 ## Stop an answer
 
@@ -826,7 +856,8 @@ cannot tell what the person has approved.
    including URLs the model chooses. **Web ×** makes Kokoro ask again on the next request.
    The first private read ends any standing approval. A window title alone counts. From then on
    every new send needs its own press until **New conversation**, even after the window
-   is removed. On refusal, give
+   is removed. A custom assistant name makes the first request private
+   in every conversation, including a new one. On refusal, give
    `Outcome::Declined` to `Looking::ran` without calling the service.
 5. Send the approved request on a background thread. With both traits in scope,
    write `Models::ask` or `Web::ask` to choose the service. `Stop` closes the connection.

@@ -14,19 +14,24 @@ use std::time::{Instant, SystemTime};
 
 use kami::{App, Background, ExportRequest, Reader};
 use kokoro::{Act, Wants, Window, commands, view};
-use sumi_ai::Service;
+use sumi_ai::{Service, assistant_name};
 
 fn main() -> kami::Result<()> {
     #[cfg(feature = "guest-hang")]
     hang::hang();
+    // Only appd's sealed copy gets the setting. No access to personal files is needed here.
+    #[cfg(target_os = "sumi")]
+    if let Ok(name) = std::env::var(sumi_ai::NAME_ENV) {
+        let _ = sumi_ai::set_assistant_name(&name);
+    }
     #[cfg(not(feature = "guest-check"))]
-    let title = "Kokoro";
+    let title = assistant_name();
     // In the boot image of `kokoro-check` alone.
     #[cfg(feature = "guest-check")]
     let title = guest_check::title();
     #[cfg(feature = "guest-check")]
     let told = Rc::new(guest_check::Told::new(&title));
-    let mut app = App::new("Kokoro").size(640, 480);
+    let mut app = App::new(assistant_name()).size(640, 480);
     let reader = app.reader();
     // Only the Kokoro that the desktop starts by itself has this one. By it come the apps.
     let programs = app.line("programs");

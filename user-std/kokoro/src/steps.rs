@@ -12,9 +12,9 @@ use kami::find::{Found, Query, Refused};
 use kami::semantics::{Snapshot, Subject};
 use kami::{ReadError, WindowRow};
 use sumi_ai::{
-    About, Code, Conversation, Entry, FindRequest, Listed, Looking, Model, NAME, Name, Names, Next,
-    Offer, Outcome, Piece, Reader, Reply, Request, SaveRequest, Skills, Tables, Tools, What, list,
-    look, unfounded, unfounded_in_part, why,
+    About, Code, Conversation, Entry, FindRequest, Listed, Looking, Model, Name, Names, Next,
+    Offer, Outcome, Piece, Reader, Reply, Request, SaveRequest, Skills, Tables, Tools, What,
+    assistant_name, list, look, unfounded, unfounded_in_part, why,
 };
 
 use sumi_ai::{Pages, WebText, web_error, web_result};
@@ -278,7 +278,7 @@ pub fn worked_out(turn: &Turn) -> Option<String> {
 
 /// What the person reads if the model did not come to an answer.
 pub(crate) fn not_managed() -> String {
-    format!("{NAME} did not manage to look this up.")
+    format!("{} did not manage to look this up.", assistant_name())
 }
 
 /// The same rules for the model and the preview. With no code, show the person CODE.
@@ -295,9 +295,7 @@ pub(crate) fn rules(
     };
     let mut rules = match code {
         Some(code) => available.rules(&about, code),
-        None => Code::kept("K7QD").map_or_else(String::new, |any| {
-            without_code(&available.rules(&about, &any), &any)
-        }),
+        None => available.display_rules(&about),
     };
     if !skills.is_empty() {
         rules.push_str("\n\n");
@@ -343,7 +341,9 @@ fn no_look(row: &WindowRow, why: ReadError) -> String {
         ReadError::Bad => "what it said about its window makes no sense",
         ReadError::NotNow => "the window cannot be seen now",
         ReadError::Busy => "too much was being read just then",
-        ReadError::Denied => return format!("{}: {NAME} may not see windows", app_of(row)),
+        ReadError::Denied => {
+            return format!("{}: {} may not see windows", app_of(row), assistant_name());
+        }
     };
     format!("{}: {why}", app_of(row))
 }

@@ -1,13 +1,53 @@
 //! What the assistant knows about itself. All programs send the same words, so that it is the same one
 //! everywhere.
 
+use std::sync::OnceLock;
+
+use sumi_exchange::assistant::valid_name;
 use sumi_proto::llm::seen;
 
 use crate::conversation::without_signs;
 use crate::tools::Tools;
 
-/// The name of the assistant. No other text has it written out.
-pub const NAME: &str = "Kokoro";
+// The static templates in context.rs need a literal for concat!.
+macro_rules! default_name {
+    () => {
+        "Kokoro"
+    };
+}
+pub(crate) use default_name;
+
+/// The default name of the assistant.
+pub const NAME: &str = default_name!();
+
+static ASSISTANT_NAME: OnceLock<String> = OnceLock::new();
+
+/// The name for all wording in this process. If startup has not supplied
+/// one, the first read fixes the default for the life of the process.
+#[must_use]
+pub fn assistant_name() -> &'static str {
+    ASSISTANT_NAME.get_or_init(|| NAME.to_owned())
+}
+
+/// Set the name once at startup, before any use of [`assistant_name`].
+/// The caller checks for a clash with an app. Returns false if the name
+/// is invalid or if the name for this process is already fixed.
+pub fn set_assistant_name(name: &str) -> bool {
+    valid_name(name) && ASSISTANT_NAME.set(name.to_owned()).is_ok()
+}
+
+#[test]
+fn reading_the_default_fixes_it_for_this_process() {
+    assert_eq!(assistant_name(), "Kokoro");
+    assert!(!set_assistant_name("Changed"));
+    for rules in [
+        crate::RULES,
+        crate::RULES_WITH_NAMES,
+        crate::RULES_FOR_INPUT,
+    ] {
+        assert_eq!(rules.display(), rules.text());
+    }
+}
 
 /// What only the program can tell of the model.
 #[derive(Clone, Copy, Debug)]
@@ -23,6 +63,7 @@ pub struct About<'a> {
 /// itself, and says after it what the person can do there.
 #[must_use]
 pub fn itself(about: &About<'_>, tools: Tools) -> String {
+    let name = assistant_name();
     let place = in_line(about.place);
     let called = about.called.map(in_line).filter(|name| !name.is_empty());
     let called = called.map_or(String::new(), |name| format!(", {name},"));
@@ -33,7 +74,7 @@ pub fn itself(about: &About<'_>, tools: Tools) -> String {
          You remember this conversation until the user starts a new one, and nothing after that."
     };
     format!(
-        "You are {NAME}, the assistant of Sumi, the operating system of this computer. You are part of Sumi. \
+        "You are {name}, the assistant of Sumi, the operating system of this computer. You are part of Sumi. \
          Your words come from a language model{called} that runs on {place}. {can}"
     )
 }

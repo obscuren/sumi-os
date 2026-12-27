@@ -217,10 +217,23 @@ impl Driver {
             None
         };
         let (list, programs) = list.unzip();
+        let entries = self
+            .desktop
+            .as_ref()
+            .ok_or(Error::Invalid)?
+            .sealed
+            .iter()
+            .map(Sealed::entry)
+            .chain(self.access.entries.values());
+        let assistant_name = ready.assistant_name(entries, || {
+            let end = until.min(deadline_after(assistant_settings::READ_NS));
+            assistant_settings::configured(self.view, &env("HOME").ok()?, end)
+        });
         let with = With::Window {
             clipboard,
             sheet,
             programs,
+            assistant_name,
         };
         let child = self.start_sealed(ready, ticket, with, until)?;
         let d = self.desktop.as_mut().ok_or(Error::Invalid)?;

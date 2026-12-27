@@ -261,6 +261,12 @@ fn te_and_enter_opens_the_terminal() {
     assert_eq!(shelf.field(), "");
 }
 
+pub(super) fn the_named_launcher_row(name: &str) {
+    let mut shelf = Shelf::runner();
+    shelf.rig.types("te");
+    assert_eq!(shelf.rows()[0], format!("Ask {name} “te”"));
+}
+
 #[test]
 fn enter_does_what_the_marked_row_says() {
     let mut shelf = Shelf::runner();

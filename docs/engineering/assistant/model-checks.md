@@ -8,6 +8,12 @@ status: current
 verified_at: "5db263e4ff995ab872ca090e46eb4b2dc67bae9e"
 order: 10
 sources:
+  - user-std/assistant-settings/
+  - user-std/sumi-exchange/src/assistant.rs
+  - user-std/appd/src/driver/desktop.rs
+  - user-std/tools/src/bin/ask.rs
+  - user-std/tools/tests/ask_name.rs
+  - xtask/src/sdk/shop/kokoro/name.rs
   - user-std/llmfake/
   - user-std/webd/
   - user-std/workrun/
@@ -397,7 +403,7 @@ memory, on the screen of 1280x800. It adds:
       second snapshot. Each of the three `ps -a` checks uses the test
       administrator's protected prompt. Ordinary `ps` in the terminal cannot
       see the runner's job. A timeout or an unexpected file fails this test.
-      Discard the disk after the last check.
+      Keep this disposable disk for the remaining checks.
 
 12. **Read a system recipe.** In a new conversation, ask
     `call skill tidy-a-folder`. Require eight tools and zero results,
@@ -412,10 +418,20 @@ memory, on the screen of 1280x800. It adds:
     from step 6. Only the requested recipe body should appear in later
     messages. The 500×400 signal indicates success.
 
+13. **Check the chosen name.** The [last part of the boot](../../../xtask/src/sdk/shop/kokoro/name.rs)
+    checks the default name in the first three requests. It gives the
+    disposable user the name `Kiko`. Require that name in the next
+    `ask hello` and the 510×410 signal. After sign-out and sign-in,
+    the first search must require private review. In `chosen-name.png`
+    look for **Kiko** and a warning that the model knows the name.
+    Refuse it. Require `Web refused`, no request to `webfake` and the
+    520×420 signal for a matching name in the request with tools.
+    Discard the test disk after the check.
+
 **Separate check without the service.** In another disposable copy, remove the
 `[service webd]` stanza from the services returned by `with_llmfake`. Confirm that
 there is no `publish = /svc/web`. Keep the test model and sites. In that copy only,
-go from `looks_up()` straight to `skills::walk()` and forbid the service's startup
+go from `looks_up()` straight to `skills::walk()`, finish there and forbid the service's startup
 marker and any `webfake` request throughout. Expect six tools instead of eight for
 each call and result. Run `cargo xtask kokoro-check`. Require the window answer,
 the shell's 380×280 signal and the recipe check's 500×400 signal.
@@ -739,6 +755,29 @@ server stopped. An earlier run during generation and compilation gave
 draw times ranging from 2,644 to 4,557 µs. Check keyboard scrolling,
 wheel input and Back separately in the full 24-entry catalogue with
 `skills_scrolls_in_the_window_and_the_panel_and_back_stays_in_reach`.
+
+### Check the assistant name
+
+On the host run these from the worktree root with the pinned Rust tools.
+The tests use synthetic settings and keep a custom name in a separate
+process. No personal configuration or model server is needed.
+
+```sh
+cargo test --locked --offline --manifest-path user-std/Cargo.toml -p assistant-settings --lib
+cargo test --locked --offline --manifest-path user-std/Cargo.toml -p sumi-exchange --lib assistant::
+cargo test --locked --offline --manifest-path user-std/Cargo.toml -p appd --lib system::
+cargo test --locked --offline --manifest-path user-std/Cargo.toml -p tools --test ask --test ask_name
+cargo test --locked --offline --manifest-path user-std/Cargo.toml -p kokoro --lib
+cargo test --locked --offline --manifest-path frameworks/Cargo.toml -p sumi-ai --test assistant_name
+```
+
+Require fallback for wrong ownership, invalid files, timeouts and
+collisions with either app name. Check that `K7QD CODE` survives the
+preview and that a reused marker cannot hide the name. The terminal must
+announce the extra information without printing the name. With a custom
+name the first web approval must cover only one request, including after
+**New conversation**. Repeat step 13 of [the guest run](#kokoro-check)
+on both targets.
 
 ## Observations
 

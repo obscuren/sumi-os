@@ -8,6 +8,8 @@ status: current
 verified_at: "5db263e4ff995ab872ca090e46eb4b2dc67bae9e"
 order: 20
 sources:
+  - frameworks/ai/src/itself.rs
+  - user-std/assistant-settings/
   - user-std/webd/
   - user-std/kokoro/src/online.rs
   - user-std/kokoro/src/steps.rs
@@ -135,7 +137,15 @@ an address invented by the model. **Web ×** withdraws it. If the model first
 learns a window title, `Online::private` clears the approval and records that
 this conversation has read private data. Every further outgoing address or
 query then needs a press. Removing a window cannot take its name back from
-the model. **New conversation** starts with fresh state. These transitions are
+the model. **New conversation** clears this window history.
+
+Suppose the person has [named the assistant](../../reference/assistant/assistant-file.md)
+`Kiko`. The model receives `Kiko` in the first system message. Even if
+no window has been read, the model could include this name in a query.
+`Online::is_private` checks the process name as well as window history.
+`Online::take` consumes the approval without retaining it. A search and
+a fetch of its first result therefore need two separate presses, even
+immediately after **New conversation**. These transitions are
 checked in [Kokoro's tests](../../../user-std/kokoro/src/tests/online.rs).
 
 For a page the reader extracts text, including table cells. It skips scripts and

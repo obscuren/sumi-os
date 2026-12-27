@@ -8,6 +8,9 @@ status: current
 verified_at: "5db263e4ff995ab872ca090e46eb4b2dc67bae9e"
 order: 10
 sources:
+  - user-std/assistant-settings/
+  - user-std/appd/src/driver/desktop.rs
+  - user-std/tools/src/bin/ask.rs
   - user-std/llmd/src/models.rs
   - user-std/llmd/src/file.rs
   - user-std/llmd/src/worker.rs
@@ -291,8 +294,13 @@ called = "Qwen3.8 27B"
 what happens. A program that offers no tools gets the same answers as before, whatever this line says.
 `ask` offers none.
 
+The `called` key describes the model. Each user can separately
+[name the assistant](../../reference/assistant/assistant-file.md).
+That name goes to the chosen server with questions from the desktop and
+`ask`, including questions sent with tools disabled.
+
 With tools enabled, Kokoro can also offer instructions from the sealed
-system folder `/sys/share/skills`. Open **Kokoro** → **Skills** to check
+system folder `/sys/share/skills`. Open **Skills** under the assistant's name to check
 the list. An unavailable catalogue leaves other tools usable. No change
 to the model service, personal folder or network settings is needed
 for these recipes. Setting `tools = false` stops the model from asking
@@ -319,6 +327,7 @@ enable in the login configuration. See [the launch path](../../internals/assista
 approval covers later searches and addresses in this conversation, including addresses
 the model invents. **Web ×** withdraws that approval. Once the model has read private
 data, even a window title, Kokoro asks before every web request until **New conversation**.
+With a custom assistant name this applies from the first request of every conversation.
 Avoid putting secrets in the question itself. The window rule cannot identify those.
 
 To stop offering all tools for this model, set `tools = false` in its entry. Run `ask -l`
@@ -387,6 +396,7 @@ short`, `cancelled` or `failed`.
 | What | When | To whom |
 | --- | --- | --- |
 | The question, with the text that was piped in | Someone asks a model that is not on this computer | The server in `address`, over `https`, or without encryption to `10.0.2.2` |
+| The [assistant name](../../reference/assistant/assistant-file.md), including a name chosen by the user | With each question from Kokoro or `ask` | The same |
 | Local date, time to the minute and time zone abbreviation | Kokoro asks with the clock set, with or without tools | The same |
 | What the server calls the model, and that `llmd` asks, with its version | With each question | The same |
 | `effort`, `temperature`, `top_p` and `top_k`, if the entry has them | With each question | The same |

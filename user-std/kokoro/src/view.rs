@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use kami::keys::{DOWN, ESCAPE, F2, RETURN, SPACE, UP};
 use kami::prelude::*;
-use sumi_ai::RULES;
+use sumi_ai::{RULES, assistant_name};
 
 use crate::apps::What;
 use crate::window::{Face, Found, Text as Its};
@@ -93,7 +93,7 @@ pub fn view(window: &Window, env: &kami::Environment) -> View {
         width: width.saturating_sub(2 * u32::from(EDGE)),
     };
     window.laid_out([width, height, size.text, size.mono, size.gap]);
-    let who = window.has_menu().then(|| crate::panel::who(window));
+    let who = window.has_menu().then(|| crate::panel::who(window, size).0);
     let frame = 2 * u32::from(EDGE) + size.button_rows(who.iter().len() as u32) + size.field();
     // The rows leave a little of the conversation in view. The first one is no app.
     let most = (height.saturating_sub(frame) / ROW).saturating_sub(3);
@@ -355,7 +355,7 @@ fn talk(window: &Window, face: &Face, size: Size, free: u32) -> View {
         all.push(text("You", &said.question, TEXTS + 2 * at));
         all.extend(trail::steps(window, at, said));
         if !said.answer.text.is_empty() {
-            all.push(text("Kokoro", &said.answer, TEXTS + 2 * at + 1));
+            all.push(text(assistant_name(), &said.answer, TEXTS + 2 * at + 1));
         }
         all.extend(trail::below(window, at, said));
         let slip = face.slip.as_ref().filter(|slip| slip.is_at(at, face.runs));
@@ -383,8 +383,7 @@ fn text(window: &Window, who: &str, its: &Its, key: u64) -> View {
             window,
         ));
     }
-    // A paragraph is at least four lines wide, whatever is in it. That is more than both names, so
-    // the texts begin at the same place. What is left of the width goes to the text.
+    // Keep both names in the same column. A long name can wrap there.
     let text = Column::new(all).grow(u8::MAX);
     Row::new((paragraph(who, window), text)).grow(0)
 }
@@ -414,7 +413,7 @@ pub(crate) fn goes(window: &Window, face: &Face) -> Vec<View> {
          chooses at random and does not show, so that no text can know them:",
         window,
     ));
-    all.push(paragraph(RULES.text(), window));
+    all.push(paragraph(RULES.display(), window));
     all
 }
 

@@ -35,6 +35,33 @@ mod tools;
 mod window;
 mod words;
 
+/// The name is fixed at startup. Run each choice in a fresh copy of the test
+/// process so that other tests can still exercise the default.
+#[test]
+fn the_chosen_assistant_name() {
+    const CHILD: &str = "KOKORO_TEST_NAME";
+    if let Ok(name) = std::env::var(CHILD) {
+        assert!(sumi_ai::set_assistant_name(&name));
+        apps::the_named_launcher_row(&name);
+        panel::the_named_panel_and_window(&name);
+        online::the_name_is_private_even_after_new();
+        return;
+    }
+
+    for name in ["Kiko", "K7QD CODE", &"W".repeat(24)] {
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::the_chosen_assistant_name"])
+            .env(CHILD, name)
+            .output()
+            .unwrap();
+        assert!(
+            run.status.success() && String::from_utf8_lossy(&run.stdout).contains("1 passed"),
+            "{name}: {run:?}"
+        );
+    }
+    assert_eq!(sumi_ai::assistant_name(), sumi_ai::NAME);
+}
+
 /// What came of a search that an app has done.
 type Answer = Result<Found, Refused>;
 

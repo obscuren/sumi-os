@@ -186,7 +186,7 @@ pub(crate) fn reason(host: &str, why: &Why) -> String {
         Why::Elsewhere(_) => {
             format!(
                 "{host} suggested another website. {} did not follow the redirect.",
-                crate::NAME
+                crate::assistant_name()
             )
         }
         Why::Certificate(_) => format!("The certificate of {host} was refused."),

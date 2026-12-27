@@ -513,7 +513,9 @@ one. You can type all of that at once, without looking: `te` and Enter opens a t
 mark another row, and a click on an app opens it. F2 makes the marked app a favourite, or ends that. The
 Sumi menu shows the favourites, until you log out.
 
-The top row, `Ask Kokoro “…”`, asks the assistant instead. **Down** goes there at once from the best app. If no app fits, your words are a question too.
+The top row, `Ask Kokoro “…”` by default, asks the assistant. It uses
+[the name you chose](users/assistant/asking-a-model.md#choose-a-name-for-the-assistant)
+if you changed it. **Down** goes there at once from the best app. If no app fits, your words are a question too.
 [What goes along with a question](users/assistant/asking-a-model.md#the-window-of-kokoro) shows
 before you send it. The right side of a row says what it is. `Your own app` is one from `~/applications`.
 

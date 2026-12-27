@@ -8,6 +8,9 @@ status: current
 verified_at: "5db263e4ff995ab872ca090e46eb4b2dc67bae9e"
 order: 10
 sources:
+  - user-std/assistant-settings/
+  - user-std/sumi-exchange/src/assistant.rs
+  - user-std/tools/tests/ask_name.rs
   - user-std/tools/src/ask.rs
   - user-std/tools/src/ask/
   - user-std/tools/src/bin/ask.rs
@@ -67,6 +70,9 @@ not try again by itself.
 ## What the model gets
 
 ### The first text
+
+`ask` uses the [configured assistant name](assistant-file.md) where this
+example uses the default `Kokoro`. Even `ask -c` checks the setting again.
 
 A system text goes before everything else. Its beginning is `itself` of `sumi-ai`:
 
@@ -142,7 +148,7 @@ it.
   file](#the-last-conversation) has. So the server can use again what it has read of the
   earlier turns.
 - **A new one** comes with every `ask` without `-c` that has a piped text beside words. With
-  `-c` it comes if the old one is in anything that goes along: your words, a piped text or an
+  `-c` it comes if the old one occurs in the assistant name, your words, a piped text or an
   answer. It counts in large and small letters, and with anything between them that is no
   letter and no digit. Then all goes with the new one.
 - **Not shown.** `ask` never prints it. If the model writes it, the answer has `…` in its
@@ -218,6 +224,10 @@ earlier questions that go along, and it is first in the order here:
 ```text
 ask: asking NAME on PLACE, with 2 earlier questions and N bytes of piped text
 ```
+
+With a custom assistant name the last item is `your assistant’s name`.
+On its own this adds `, with your assistant’s name`. With other items
+`ask` joins all of them with ` and `. The notice omits the name itself.
 
 With `-c` one of these can stand before it, or one of the first two and then one of the last two:
 

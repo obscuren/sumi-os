@@ -7,7 +7,7 @@ const QUERY: &str = "call search Amsterdam";
 const SLOW: &str = "call fetch https://page.example/slow";
 const PRIVATE: &str = "call fetch https://page.example/b";
 const SEND: (i32, i32) = (55, 132);
-const DECLINE: (i32, i32) = (106, 132);
+pub(super) const DECLINE: (i32, i32) = (106, 132);
 const CHECK: &str = "\
 grep '^GET /html/?q=Amsterdam HTTP/1.1' /tmp/web/1 && \
 grep '^Host: html.duckduckgo.com' /tmp/web/1 && \
