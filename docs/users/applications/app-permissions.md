@@ -5,7 +5,7 @@ audience: users
 subsystem: applications
 topic: app-permissions
 status: current
-verified_at: "7b6089816d59d4a351db4679db2cdcb0628aade7"
+verified_at: "4c46af8597d52ff25c2b6bd7838562b94c9488e0"
 order: 40
 sources:
   - user-std/tools/src/security.rs

@@ -5,7 +5,7 @@ audience: internals
 subsystem: desktop
 topic: reading-a-window
 status: current
-verified_at: "0cc3b224ab69d3f6591c5fb4b23a6ff5ecbc5b13"
+verified_at: "4c46af8597d52ff25c2b6bd7838562b94c9488e0"
 order: 10
 sources:
   - user-std/appd/src/reads.rs
