@@ -5,7 +5,7 @@ audience: developers
 subsystem: kami
 topic: describing-your-window
 status: current
-verified_at: "f7ae2f83f1e5114161fd4fd43a6733e74188b58c"
+verified_at: "ff4feb79b7b60a6645c9cbc81a2c0f719061cc78"
 order: 20
 sources:
   - user-std/kami/src/describe.rs

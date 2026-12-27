@@ -5,7 +5,7 @@ audience: developers
 subsystem: kami
 topic: text-and-fields
 status: current
-verified_at: "72c06d98600b8e70e88f9f47e1fe89d4dc8943d1"
+verified_at: "ff4feb79b7b60a6645c9cbc81a2c0f719061cc78"
 order: 26
 sources:
   - user-std/kami/src/view.rs

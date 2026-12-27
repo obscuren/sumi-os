@@ -5,7 +5,7 @@ audience: internals
 subsystem: desktop
 topic: reading-a-window
 status: current
-verified_at: "3de6bf32f641878c76959f2ab4ca3f39ed7fd073"
+verified_at: "ff4feb79b7b60a6645c9cbc81a2c0f719061cc78"
 order: 10
 sources:
   - user-std/appd/src/recipes/bundle.rs
