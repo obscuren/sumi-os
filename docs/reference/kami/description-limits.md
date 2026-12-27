@@ -5,7 +5,7 @@ audience: reference
 subsystem: kami
 topic: description-limits
 status: current
-verified_at: "5832fb7e2f4d63340f3cf5bb6d46dc69b7b3b959"
+verified_at: "bde9cda15a7764c49296c4cea20c35f76bb07115"
 order: 10
 sources:
   - crates/sumi-style/src/lib.rs
