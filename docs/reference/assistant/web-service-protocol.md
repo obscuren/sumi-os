@@ -5,7 +5,7 @@ audience: reference
 subsystem: assistant
 topic: web-service-protocol
 status: current
-verified_at: "280a92be7fdc3301f64c82da685a34de6763c110"
+verified_at: "0a5b93010bc2aa835dfffa3fc7f71bc6cd76221a"
 order: 40
 sources:
   - crates/sumi-proto/src/web.rs
