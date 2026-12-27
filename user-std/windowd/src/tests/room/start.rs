@@ -2910,3 +2910,58 @@ fn the_sheet_that_the_bar_asks_for_does_not_wait_for_the_switcher() {
     s.turn();
     assert_eq!(s.heard(), [(ID, A)]);
 }
+/// The wait for keys can end before the switcher answers. Asking for the open
+/// sheet still overrules that choice, and a later one still counts.
+#[test]
+fn asking_for_the_open_sheet_overrules_a_late_switcher_answer() {
+    for seat_changed in [false, true] {
+        let mut s = Stage::new();
+        s.bind_switcher();
+        s.super_space();
+        s.turn();
+        s.key(TAB, mods::SUPER);
+        s.event(KEY, 0xe3, 0, 0);
+        assert!(s.w.d.controls.keys.awaits_answer());
+        s.letters(&[A]);
+        if seat_changed {
+            s.seat(false);
+        } else {
+            s.wait(2000);
+        }
+        assert!(!s.w.d.controls.keys.awaits_answer());
+        s.w.d.request_start(&s.w.l, s.now).unwrap();
+        if seat_changed {
+            s.seat(true);
+        } else {
+            // Losing A to the timeout still calls for a pause.
+            s.letters(&[ENTER]);
+        }
+        assert_eq!(s.activate(SWITCHER, 1), Err(UNAVAILABLE));
+        assert!(s.sheet_has_keys());
+        s.pause();
+        s.letters(&[B]);
+        s.key(TAB, mods::SUPER);
+        s.event(KEY, 0xe3, 0, 0);
+        s.letters(&[C]);
+        s.activate(SWITCHER, 2).unwrap();
+        s.turn();
+        assert_eq!(s.heard(), [(ID, B), (2, C)]);
+    }
+}
+/// Asking again is no reason to drop letters for the same sheet or restart its wait.
+#[test]
+fn asking_for_the_open_sheet_keeps_its_letters_and_deadline() {
+    let mut s = Stage::new();
+    s.draws = false;
+    s.super_space();
+    s.letters(&[A]);
+    let end = s.w.d.kept_deadline();
+    s.wait(100);
+    s.w.d.request_start(&s.w.l, s.now).unwrap();
+    assert_eq!(s.w.d.kept_deadline(), end);
+    s.letters(&[B]);
+    s.draw();
+    s.turn();
+    s.turn();
+    assert_eq!(s.heard(), [(ID, A), (ID, B)]);
+}

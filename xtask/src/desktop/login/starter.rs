@@ -57,7 +57,7 @@ fn drafts_command(capture: &Path) -> Vec<qemu::Step<'_>> {
     ]);
     steps
 }
-/// The same from the runner, before it can have drawn.
+/// The runner holds these keys until it can draw.
 fn runs_terminal() -> [qemu::Step<'static>; 6] {
     [
         qemu::Step::Batch(&["meta_l-spc", "s", "u", "z", "ret"]),
@@ -176,6 +176,33 @@ fn with_kokoro<'a>(processes: &'a str, capture: &'a Path) -> Vec<qemu::Step<'a>>
 }
 fn without_kokoro(capture: &Path) -> Vec<qemu::Step<'_>> {
     let mut steps = starts_terminal(capture);
+    // The fallback launcher has no sheet. If it misses the start of
+    // the name, Return must not run a shorter name or the default (D7e).
+    // A terminal from sign-in can still draw, so look for a *first* frame.
+    steps.extend([
+        Forbid {
+            tag: "windowd",
+            text: "client frame 1 pid ",
+        },
+        qemu::Step::Batch(&["meta_l-spc", "s", "u", "z", "ret"]),
+        Within(20),
+        told("keys dropped"),
+        Within(20),
+        launcher_pixel(capture, false, LISTED),
+        Pause(REST),
+        Type("suz"),
+        Pause(900),
+        qemu::Step::Allow {
+            tag: "windowd",
+            text: "client frame 1 pid ",
+        },
+        Monitor("sendkey ret"),
+        told("client frame 1 pid "),
+        Pause(REST),
+        Type("exit\n"),
+        told("retired launch"),
+        Pause(REST),
+    ]);
     steps.extend(drafts_command(capture));
     steps.extend(opens_launcher(capture));
     steps
@@ -332,9 +359,26 @@ mod tests {
 
     #[test]
     fn without_kokoro_the_launcher_does_all() {
-        let steps = without_kokoro(Path::new("a.ppm"));
+        let mut steps = without_kokoro(Path::new("a.ppm"));
+        steps.retain(|step| !matches!(step, Within(_)));
+        // A separate opening gets a name and Return in the shortcut's
+        // batch. Waiting for the list first would hide an input race.
+        assert!(steps.contains(&qemu::Step::Batch(&["meta_l-spc", "s", "u", "z", "ret"])));
         let program = [LAUNCHER_FRAME, TERMINAL, GONE];
-        needs(steps, &[&program[..], &program, &[LAUNCHER_FRAME]].concat());
+        let dropped = "10.0  windowd  keys dropped";
+        let lines = [
+            &program[..],
+            &[dropped, TERMINAL, GONE],
+            &program,
+            &[LAUNCHER_FRAME],
+        ]
+        .concat();
+        let mut partial = lines.clone();
+        partial.insert(program.len(), TERMINAL);
+        partial.push(LAST);
+        let error = qemu::replay(&steps, &[], &partial).unwrap_err();
+        assert!(error.contains("client frame 1 pid"), "{error}");
+        needs(steps, &lines);
     }
 
     /// Every other check is of the desktop that a person has.

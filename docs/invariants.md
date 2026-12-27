@@ -1517,7 +1517,9 @@ one, and brings the sheet forward if it is an ordinary window.
   answer of the switcher is another choice. Escape closes the sheet while it waits. A window
   that opens by itself, or that its program brings forward, is no choice. It comes below the
   sheet and gets no keys. The bar can bring a window forward only after a click on it with no key
-  typed since.
+  typed since. When the bar asks for the open sheet again, a switcher answer still
+  counted as due cannot take the keys from it. This holds even if the wait ended
+  after two seconds or when the desktop gave up the seat.
 - **A press that is owed.** If nobody has the key, the press is kept for 10 seconds for the
   next program that binds it, sheet or launcher. Keys are dropped until then, or until Escape or
   another choice. After the 10 seconds the window in front has the keys again, once there was a
@@ -1774,12 +1776,16 @@ Also `repeat_cannot_cross_a_temporary_desktop_switch`,
 `the_end_of_an_owed_press_leaves_the_switcher_its_letters`,
 `nothing_waits_for_the_sheet_after_too_many_keys`,
 `the_sheet_that_the_bar_asks_for_does_not_wait_for_the_switcher`,
+`asking_for_the_open_sheet_overrules_a_late_switcher_answer`,
+`asking_for_the_open_sheet_keeps_its_letters_and_deadline`,
 `escape_after_a_choice_without_an_answer` and the random walk
 `no_key_after_super_space_reaches_a_window_that_was_not_chosen`. In `outbox.rs`,
 `a_program_that_stops_for_a_moment_outlives_an_impatient_person`. On 25 December 2026
 `desktop --headless` passed on x86 and ARM with steps for a part of it: a sheet that drew nothing
 for 3 seconds lost its place, the press that waited was shown by the next sheet, and the lock closed
-one. `appd` takes the sheet for Kokoro and sends `LOCKED` for it (D7j). That has run in no boot yet.
+one. `appd` takes the sheet for Kokoro and sends `LOCKED` for it (D7j). On 27 December 2026
+`starter-check` locked and unlocked a desktop with Kokoro still closed on x86 and ARM.
+The switcher timing cases above run on the host.
 
 **D7t. A window's place is that of the full desktop, and room at the top is borrowed.**
 `windowd` can keep room at the top of the desktop (`Desk::reserve_top`). It asks for a

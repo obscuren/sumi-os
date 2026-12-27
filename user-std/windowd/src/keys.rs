@@ -436,7 +436,7 @@ impl Keys {
     }
     /// The answers that are due do not count, but they stay counted. So none of them is
     /// taken for the one to a later choice.
-    fn overrule(&mut self) {
+    pub(super) fn overrule(&mut self) {
         for due in &mut self.due {
             due.overruled = true;
         }

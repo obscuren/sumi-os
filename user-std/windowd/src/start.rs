@@ -424,7 +424,9 @@ impl Desk {
             None => self.bring_sheet(l, now, Choice::SheetOfBar),
             // The keys were for the switcher's choice.
             Some(id) if self.controls.keys.awaits_answer() => self.choose(Choice::Sheet(id), now),
-            Some(_) => {}
+            // A timeout or seat change ends the wait, but the switcher can still
+            // answer. Refuse it without disturbing keys already for the sheet.
+            Some(_) => self.controls.keys.overrule(),
         }
     }
     /// Once in a turn. Gives a press that is owed to who has bound the key, and
