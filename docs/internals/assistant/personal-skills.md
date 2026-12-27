@@ -5,7 +5,7 @@ audience: internals
 subsystem: assistant
 topic: personal-skills
 status: current
-verified_at: "6ba2f550994770e45380e6ed74b612586dab4f3c"
+verified_at: "c2ff0f40394ac78debc22aae995473ac20c34f75"
 order: 40
 sources:
   - user-std/kokoro/src/tests/panel/personal.rs

@@ -5,7 +5,7 @@ audience: administration
 subsystem: assistant
 topic: setting-up-models
 status: current
-verified_at: "3fd31a480d54587e52626c28f16f4aba9916512a"
+verified_at: "c2ff0f40394ac78debc22aae995473ac20c34f75"
 order: 10
 sources:
   - user-std/appd/src/driver/recipes.rs
