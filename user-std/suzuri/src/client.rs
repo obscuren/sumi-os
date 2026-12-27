@@ -246,6 +246,12 @@ impl Clipboard {
                     part,
                 }));
             }
+            // A terminal has no elements to mark. Only Point expects an answer.
+            Point(serial, ..) => {
+                self.say(&Pointed(serial, Vec::new()));
+                return Ok(None);
+            }
+            Light(..) => return Ok(None),
             Preview(on) => p.preview(on && enabled),
             FetchSelection(serial, id) => {
                 let m = if enabled {

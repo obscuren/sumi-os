@@ -5,20 +5,32 @@ audience: reference
 subsystem: kami
 topic: description-limits
 status: current
-verified_at: "3de6bf32f641878c76959f2ab4ca3f39ed7fd073"
+verified_at: "e5d561aeb6d1bc8b6613311935a7d46a5f3ecddf"
 order: 10
 sources:
+  - crates/sumi-style/src/lib.rs
+  - user-std/sumi-ui/src/texts.rs
+  - user-std/kami/src/runtime.rs
   - user-std/sumi-exchange/src/semantics.rs
   - user-std/sumi-exchange/src/semantics/parts.rs
   - user-std/sumi-exchange/src/wire.rs
   - user-std/sumi-exchange/src/open.rs
   - user-std/sumi-ui/src/semantics.rs
+  - user-std/sumi-ui/src/marks.rs
+  - user-std/sumi-ui/src/tests/table/marks.rs
+  - user-std/sumi-ui/src/table.rs
   - user-std/sumi-ui/src/command.rs
+  - user-std/sumi-ui/src/chips.rs
   - user-std/sumi-ui/src/edit.rs
   - user-std/sumi-ui/src/flow.rs
   - user-std/sumi-ui/src/semantics/tests/field.rs
   - user-std/sumi-ui/src/semantics/tests/flow.rs
   - user-std/kami/src/describe.rs
+  - user-std/kami/src/lib.rs
+  - user-std/kami/src/runtime/pointing.rs
+  - user-std/kami/src/runtime/pointing/tests.rs
+  - user-std/kami/src/runtime/reading.rs
+  - user-std/kami/src/runtime/reading/tests.rs
   - user-std/kami/src/runtime/describing.rs
   - user-std/kami/src/runtime/describing/tests.rs
   - user-std/kami/src/runtime/finding.rs
@@ -26,7 +38,13 @@ sources:
   - user-std/sumi-exchange/src/find/engine.rs
   - user-std/sumi-exchange/src/find/parts.rs
   - user-std/appd/src/driver/desktop/clients.rs
+  - user-std/appd/src/reads.rs
+  - user-std/appd/src/driver/desktop.rs
+  - user-std/appd/src/driver.rs
+  - user-std/appd/src/guest.rs
   - user-std/suzuri/src/describe.rs
+  - user-std/suzuri/src/client.rs
+  - user-std/suzuri/src/tests/selection/told.rs
   - user-std/sumi-term/src/screen/select.rs
 ---
 
@@ -221,6 +239,59 @@ does, `appd` makes `NoAnswer` of it.
 
 The app searches for 4 milliseconds at a time, and at most one row longer. It keeps the parts of one answer for 2
 seconds. For the first part `appd` waits 3 seconds, and 1 more for the others.
+
+## Numbered marks
+
+These are internal `SX01` messages. **The current desktop broker
+normally ends the sending app if it receives one.** Unsaved work can be
+lost. The broker ignores them while locked or preparing to end the
+session. Kami's reader sends none of them to this broker. A valid
+`point` on a connected reader gets `NotDescribed` locally and `light`
+has no effect. Kami implements the reader and
+app endpoints for [pointing at an element](../../internals/kami/describing-windows.md#how-kami-points-at-an-order).
+The messages carry no access right. Marks are absent from `Snapshot`.
+
+| Tag and message | Fields | Result |
+| --- | --- | --- |
+| 53 `Point` | `serial: u64`, `window: u64`, list of `Mark` | Replace all marks of this window. An empty list clears it |
+| 54 `Pointed` | `serial: u64`, list of `u16` | The accepted numbers. Missing numbers have no reason code |
+| 55 `Light` | `window: u64`, `number: u16`, `bring: bool` | Highlight that mark, or clear the highlight with 0. Only `true` requests scrolling. No reply |
+
+Both lists have a one-byte count and at most 64 entries. Serial and
+window numbers must be nonzero. A `Mark` has a nonzero `number: u16`
+and a `Spot` with a nonzero element number (`node: u64`) and an optional
+row key (`key: Option<u64>`). A present key can be zero. The presence
+flag and `bring` each take one byte, 0 or 1. Integer fields are little
+endian. A number in `Pointed` must be nonzero.
+
+For a row, name its list or table and use the app's key. For a control,
+omit the key. Private elements and their descendants, passwords, containers,
+headers and individual parts of a drawing are ineligible. A repeated
+number goes to the first eligible target. A table row requires a unique
+reachable key and a public column. Suzuri returns an empty list and
+ignores `Light`. A target can exist outside the view. The number uses
+12 px bold type in a 17 px high box, in logical pixels. The foreground
+is `title_text`, the box and frame use `seal`. A number and frame that
+cannot fit safely wait for room. A row must have room for the full width
+of all its numbers in view. They scroll up and down with the row.
+Marking a whole table, list or field requires room outside the control.
+A public field, a chip in it and the chip's removal button have separate
+element numbers. A mark for the chip or button may use space in the
+field clear of its contents or a nearby margin outside it.
+
+An absent or closing window returns `ReadFailed(Gone)`. A layout failure
+on replacement clears the old marks and returns `ReadFailed(NotDescribed)`.
+Without a current configuration, replacement leaves no marks. Clearing
+needs no layout. A document change invalidates all earlier target numbers
+except the fixed root, which cannot be marked.
+
+`Reader::point` reports `Bad` locally for an oversized list or a zero
+window, node or mark number. A reply with an unrequested or repeated
+number also gives `Bad`. Up to eight requests awaiting replies, including
+the one in progress, share the reader queue. A ninth gives `Busy`.
+`Reader::light` ignores window zero and keeps up to eight pending
+highlights separately. For each window it retains the latest highlight
+and the latest scroll request, dropping the oldest highlight on overflow.
 
 ## A terminal
 

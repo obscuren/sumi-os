@@ -54,13 +54,21 @@ impl<'a> RichSelection<'a> {
     }
 }
 
-/// Whether a message is about the reading of windows. It comes over the same channel, and that is all:
-/// a copy or a drag goes on as if it had not come.
+/// Window descriptions, searches and marks share the clipboard channel.
+/// Their messages leave any pending copy, paste or drag alone.
 pub fn about_windows(m: &sumi_exchange::wire::Message) -> bool {
     use sumi_exchange::wire::Message::*;
     matches!(
         m,
-        Describe(..) | Find(..) | WindowRows(..) | ReadPart(..) | SeekPart(..) | ReadFailed(..)
+        Describe(..)
+            | Find(..)
+            | WindowRows(..)
+            | ReadPart(..)
+            | SeekPart(..)
+            | ReadFailed(..)
+            | Point(..)
+            | Pointed(..)
+            | Light(..)
     )
 }
 
@@ -99,13 +107,13 @@ mod state {
         preview: bool,
     }
 
-    /// Whether a program may send this for the reading of windows.
+    /// Recognise messages from a reader or an app it asked.
+    /// Only the broker can authorise or forward a request.
     pub(super) fn sends_reading(m: &Message) -> Result<()> {
         use Message::*;
         match m {
-            Described(..) | Found(..) | ReadFailed(..) | Windows(..) | Read(..) | Seek(..) => {
-                Ok(())
-            }
+            Described(..) | Found(..) | ReadFailed(..) | Windows(..) | Read(..) | Seek(..)
+            | Point(..) | Pointed(..) | Light(..) => Ok(()),
             _ => Err(Error::Invalid),
         }
     }
@@ -391,7 +399,7 @@ mod guest {
         pub fn enable_finding(&self) -> Result<()> {
             channel::send(self.handle(), &Message::Finds)
         }
-        /// Send what belongs to the reading of windows, and nothing else.
+        /// Send a window read, search or pointing message.
         pub fn send_reading(&self, m: &Message) -> Result<()> {
             state::sends_reading(m)?;
             channel::send(self.handle(), m)
@@ -712,6 +720,9 @@ mod tests {
             Find(9, 7, 0, query()),
             SeekPart(9, vec![1]),
             ReadFailed(9, ReadError::Gone),
+            Point(9, 7, vec![]),
+            Pointed(9, vec![]),
+            Light(7, 1, true),
         ] {
             assert!(about_windows(&m));
             assert_eq!(s.receive(m, Some(1), |_| panic!()), Ok((Event::Idle, None)));
@@ -738,7 +749,14 @@ mod tests {
         let late = |s: &mut state::State, m| {
             s.receive_exchange(m, None, 200, |_| panic!(), |_, _| panic!())
         };
-        assert_eq!(late(&mut s, Describe(9, 7, 0)), Ok((Event::Idle, None)));
+        for m in [
+            Describe(9, 7, 0),
+            Point(9, 7, vec![]),
+            Pointed(9, vec![1]),
+            Light(7, 1, true),
+        ] {
+            assert_eq!(late(&mut s, m), Ok((Event::Idle, None)));
+        }
         assert_eq!(late(&mut s, DragCancelled(2)), Ok((Event::DragEnded, None)));
     }
     #[test]
@@ -751,6 +769,10 @@ mod tests {
             Read(9, 7, 0),
             Found(9, vec![1]),
             Seek(9, 7, 0, query()),
+            // The reader sends Point and Light. The app replies with Pointed.
+            Point(9, 7, vec![]),
+            Pointed(9, vec![]),
+            Light(7, 1, true),
         ] {
             assert_eq!(state::sends_reading(&m), Ok(()), "{m:?}");
         }

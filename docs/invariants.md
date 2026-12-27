@@ -1974,6 +1974,7 @@ A copy from a `Paragraph` offers the selected bytes of the text that the app
 gave. In a private part nothing of it can be selected, and so nothing copied.
 Inspection and invocation are independent rights. The protected picker
 controls publication even for an authorised Save invocation.
+
 The box names the file that is written, and no other. If an ordinary app proposes a name that is taken by a file that can be
 read and has at most 96 KiB, the box asks whether to replace it. A folder, a file that cannot be read and a larger one
 are refused without a box. For a sealed app a taken name gets a number, "a 2.csv" to "a 99.csv", which `appd` finds
@@ -1990,6 +1991,18 @@ name is tried, since the person agreed to the one in the box.
 `a_name_taken_meanwhile_is_not_written`, `what_the_box_showed_is_what_is_written`,
 `nothing_is_written_after_a_lock_or_a_cancel` and `no_proof_no_question`. **tested** on the host. Step 9 of `kokoro-check` checks that the protected box names a new file,
 that an existing file or folder is preserved and that a name taken during confirmation is left alone.
+
+**A numbered mark can only point.** Kami draws a frame and number on a
+public element or row. It cannot mark a password, a private element or
+anything inside a private part. A mark never enters a description, changes
+the command revision, selects a row or invokes a handler. Only an explicit
+request to bring a mark into view may scroll. Dropping the target or
+changing the document removes the mark. An app can draw its own numbers,
+so no mark proves consent. The current broker grants no right to point.
+See `sumi-ui/src/marks.rs` and `kami/src/runtime/pointing.rs` under
+`user-std`. Host checks include `pointing_changes_neither_data_nor_revision`,
+`a_mark_on_a_private_part_is_refused`, `no_handler_of_the_app_runs` and
+`another_document_has_no_marks`.
 
 The proof of a press for a copy, a cut, a paste or a paste of the primary
 selection outlives the next press. It stays what it was: one real press in this

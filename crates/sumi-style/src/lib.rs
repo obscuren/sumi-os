@@ -54,7 +54,8 @@ pub const INK_DIM: Rgb = Rgb(0x55, 0x54, 0x50);
 pub const SELECTION: Rgb = Rgb(0x4A, 0x4A, 0x47);
 /// Text on [`SELECTION`].
 pub const SELECTION_TEXT: Rgb = Rgb(0xEC, 0xEB, 0xE6);
-/// The one accent: active title bar mark, the Sumi button, the logo. Never for errors.
+/// The one accent: active title bar mark, the Sumi button, the logo, and the marks at what the assistant
+/// points at. Never for errors.
 pub const SEAL: Rgb = Rgb(0xB8, 0x43, 0x2E);
 /// "ok" status word in windows (on [`FACE`] and [`PAPER`]). Spec #3F6B2E, darkened for contrast.
 pub const STATUS_OK: Rgb = Rgb(0x37, 0x5D, 0x28);
@@ -193,6 +194,7 @@ mod tests {
             ("ink on a marked label", INK, TITLE_INACTIVE, 4.5),
             ("ink_dim on paper", INK_DIM, PAPER, 4.5),
             ("title_active_text", TITLE_ACTIVE_TEXT, TITLE_ACTIVE, 4.5),
+            ("mark number on seal", TITLE_ACTIVE_TEXT, SEAL, 4.5),
             (
                 "title_inactive_text",
                 TITLE_INACTIVE_TEXT,

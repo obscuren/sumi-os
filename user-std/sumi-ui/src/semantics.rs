@@ -96,6 +96,14 @@ impl Default for Names {
     }
 }
 impl Names {
+    /// Begin another document in the same window. Forget the previous
+    /// targets, including their columns, without recycling their numbers.
+    /// The window keeps its revision history and the root keeps number 1.
+    pub fn forget_elements(&mut self) {
+        self.told.clear();
+        self.columns.clear();
+    }
+
     /// The element that has this number. A private part, a row and a part of a drawing are none, as
     /// nothing can be done with them. For a column see [`column`](Self::column).
     ///

@@ -5,7 +5,7 @@ audience: developers
 subsystem: kami
 topic: reading-windows
 status: current
-verified_at: "3de6bf32f641878c76959f2ab4ca3f39ed7fd073"
+verified_at: "e5d561aeb6d1bc8b6613311935a7d46a5f3ecddf"
 order: 22
 sources:
   - user-std/appd/src/recipes/bundle.rs
@@ -19,6 +19,10 @@ sources:
   - user-std/sumi-exchange/src/find/engine.rs
   - user-std/sumi-exchange/src/find/tests/walks.rs
   - user-std/appd/src/reads.rs
+  - user-std/appd/src/driver/desktop/clients.rs
+  - user-std/appd/src/driver/desktop.rs
+  - user-std/appd/src/driver.rs
+  - user-std/appd/src/guest.rs
   - user-std/appd/src/system.rs
   - user-std/kokoro/src/main.rs
   - user-std/kokoro/src/shown.rs
@@ -42,6 +46,15 @@ window](describing-your-window.md). To include optional advice, see
 The desktop reads those from the installed bundle separately.
 Adding a recipe changes neither your description nor your access
 to other windows.
+
+**Keep using `windows`, `read` and `find` for these tasks.** The
+`Reader::point` and `Reader::light` methods are internal to Kokoro.
+With today's broker, Kami declines pointing locally. A valid request
+on the connected reader gets `NotDescribed` and a highlight does nothing.
+**Do not send either message directly.** The broker normally ends the
+sending app and unsaved work can be lost. It ignores these messages
+while locked or preparing to end the session. See the
+[framework limits](../../reference/kami/description-limits.md#numbered-marks).
 
 ## Requirements
 

@@ -2262,6 +2262,7 @@ fn a_reader_a_paste_and_a_description_leave_each_other_alone() {
         for _ in 0..3 {
             let desktop = reading::Desktop {
                 session: 1,
+                pointing: false,
                 send: &send,
                 unread: &|| false,
             };

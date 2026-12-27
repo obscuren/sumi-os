@@ -30,7 +30,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-pub use sumi_exchange::wire::{ReadError, WindowRow};
+pub use sumi_exchange::wire::{Mark, ReadError, WindowRow};
 pub use sumi_gfx::{Canvas, Color, Format, Rect, appearance::Snapshot as Environment};
 use sumi_gfx::{appearance::Appearance, text::Text as Fonts};
 use sumi_ui::Tone;
@@ -391,9 +391,21 @@ impl Scene {
         self.generation = Arc::new(());
         self.cancel();
         self.history.clear();
+        // A delayed request can still name a row of the old document. Its key may be reused.
+        self.point(&[]);
+        self.names.forget_elements();
         self.dirty.set(true)
     }
+    /// Marks at things that a description of the window has named, see [`Tree::point`].
+    fn point(&mut self, marks: &[Mark]) -> Vec<u16> {
+        self.tree.point(&self.names, marks)
+    }
+    #[cfg(any(test, target_os = "sumi"))]
+    fn light(&mut self, number: u16, bring: bool) {
+        self.tree.light(number, bring)
+    }
     pub fn close(&mut self) {
+        self.point(&[]);
         self.clear_passwords();
         self.closed = true;
         self.cancel();

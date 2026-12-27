@@ -5,6 +5,11 @@ use sumi_gfx::{
     text::{Face, Line, Text},
 };
 impl Node {
+    /// The focus outline surrounds the choice and its label, even when
+    /// the area that takes a click extends farther across the row.
+    pub(super) fn choice_focus_width(&self, label: u32, gap: u32) -> u32 {
+        self.rect.w.min(label + layout::MARKED + 4 * gap)
+    }
     /// The children that can be seen, and maybe some between them that cannot.
     pub(super) fn shown(&self) -> &[Id] {
         &self.children[self.in_view.clone()]
@@ -115,6 +120,7 @@ impl Tree {
         let view = n.list_rows_in_view();
         let old = std::mem::replace(&mut n.rows, rows);
         n.follow_rows(&old, view);
+        self.follow_marks();
         self.invalidate(id);
         Ok(())
     }
@@ -196,6 +202,7 @@ impl Tree {
         let rgb = Color::rgb;
         let mut shown = Vec::new();
         self.shown(self.root, &mut shown);
+        let numbers = self.numbers(&shown, s, scale)?;
         let gap = i32::from(theme.spacing);
         c.fill(self.viewport, rgb(theme.face));
         let on_ground = |id: Id| {
@@ -204,6 +211,8 @@ impl Tree {
         };
         for &id in &shown {
             let n = &self.nodes[&id];
+            let number = numbers.iter().find(|its| its.on == id);
+            let inside = number.filter(|its| its.area.is_none());
             let face = n.face();
             // Borrow for each text, as `custom` runs in between.
             let line = |str: &str| self.texts.borrow_mut().line(face, str);
@@ -298,7 +307,7 @@ impl Tree {
                             ink,
                         )?;
                         // As much as it asks for, wherever it stands. A click counts in all of `r`.
-                        frame.w = r.w.min(w + layout::MARKED + 4 * gap as u32);
+                        frame.w = n.choice_focus_width(w, gap as u32);
                         frame.h = r.h.min(height + 2 * layout::ABOVE_CHOICE);
                         frame.x += s.locale.leading(r.w, frame.w, 0) as i32;
                         frame.y += (r.h - frame.h) as i32 / 2
@@ -410,6 +419,12 @@ impl Tree {
                     Kind::Button | Kind::MenuItem | Kind::Label => {
                         let w = width(&n.label)? as u32;
                         let mut x = n.text_x(w, s.locale.rtl());
+                        if n.kind == Kind::Label
+                            && number.is_some_and(|its| its.outside_frame.is_none())
+                        {
+                            let pad = marks::WIDE_FRAME as i32;
+                            x += if s.locale.rtl() { -pad } else { pad };
+                        }
                         if n.kind != Kind::Label {
                             let down = n.latched || self.is_pressed(id) && active;
                             let r = if n.default_button {
@@ -432,7 +447,17 @@ impl Tree {
                                 }
                             }
                             let arrow = if n.arrow { layout::ARROW } else { 0 };
-                            x = r.x + r.w.saturating_sub(w + arrow) as i32 / 2 + i32::from(down);
+                            x = r.x + r.w.saturating_sub(w + arrow) as i32 / 2;
+                            // Only the painted name moves, and only as far as the number needs.
+                            if let Some(its) = inside {
+                                let b = its.place;
+                                x = if s.locale.rtl() {
+                                    x.max(b.x + b.w as i32 + gap)
+                                } else {
+                                    x.min(b.x - gap - (w + arrow) as i32 - 1)
+                                };
+                            }
+                            x += i32::from(down);
                             if n.arrow {
                                 let (x, y) = (x + w as i32 + 8, r.y + r.h as i32 / 2 - 1);
                                 for row in 0..4 {
@@ -539,11 +564,14 @@ impl Tree {
                                 frame = place
                             }
                             let above = n.above_row(gap as u32) as i32;
-                            let room = r.w.saturating_sub(5 * gap as u32) * u32::from(scale);
+                            let inside = r.w.saturating_sub(5 * gap as u32);
+                            let room = Rect::new(place.x + 5 * gap / 2, place.y, inside, place.h);
+                            let room = self.beside_numbers((id, *key), s, scale, place, room)?;
+                            let wide = room.w * u32::from(scale);
                             let mut texts = self.texts.borrow_mut();
-                            if let Some(label) = texts.fitting(face, label, room)? {
+                            if let Some(label) = texts.fitting(face, label, wide)? {
                                 let line = texts.draw(face, &label)?;
-                                let at = (place.x + 5 * gap / 2, place.y + above);
+                                let at = (room.x, place.y + above);
                                 text.draw(c, at, &line, color).map_err(|_| Error::Text)?
                             }
                         }
@@ -558,17 +586,24 @@ impl Tree {
                                     rgb(if focused { theme.title } else { theme.inactive }),
                                 )
                             }
-                            draw(
-                                c,
-                                label,
-                                place.x + gap,
-                                place.y + gap,
-                                if selected && focused {
-                                    rgb(theme.title_text)
-                                } else {
-                                    ink
-                                },
-                            )?;
+                            let color = if selected && focused {
+                                rgb(theme.title_text)
+                            } else {
+                                ink
+                            };
+                            let inside = place.w.saturating_sub(2 * gap as u32);
+                            let all = Rect::new(place.x + gap, place.y, inside, place.h);
+                            let room = self.beside_numbers((id, *key), s, scale, place, all)?;
+                            // Without a number it ends at the edge of the list, wherever that is.
+                            if room == all {
+                                draw(c, label, all.x, place.y + gap, color)?;
+                                continue;
+                            }
+                            let wide = room.w * u32::from(scale);
+                            let label = self.texts.borrow_mut().fitting(face, label, wide)?;
+                            if let Some(label) = label {
+                                draw(c, &label, room.x, place.y + gap, color)?
+                            }
                         }
                         c.outline(r, dark)
                     }
@@ -587,6 +622,17 @@ impl Tree {
                     Kind::Dialog => c.bevel(r, light, dark),
                     _ => {}
                 }
+                if n.kind == Kind::List && self.has_marks() {
+                    for (_, row, place) in n.rows_in_place() {
+                        self.paint_row_marks(c, text, s, (id, row.0), place)?
+                    }
+                }
+                if number.is_some_and(|its| its.outside_frame.is_none()) {
+                    self.paint_frame(c, s, (id, None), r);
+                }
+                if let Some(its) = inside {
+                    self.paint_numbers(c, text, s, (id, None), its.place)?
+                }
                 let whole = match n.kind {
                     Kind::Table => self.focused_column().is_none(),
                     Kind::Paragraph => false,
@@ -599,6 +645,21 @@ impl Tree {
                 }
                 Ok(())
             })?;
+        }
+        // These are on what is around their elements, so that has to be there first.
+        for its in &numbers {
+            if let Some(area) = its.outside_frame {
+                c.with_clip(area, |c| {
+                    self.paint_frame(c, s, (its.on, None), self.outer_frame(its.on))
+                })
+            }
+        }
+        for its in &numbers {
+            if let Some(area) = its.area {
+                c.with_clip(area, |c| {
+                    self.paint_numbers(c, text, s, (its.on, None), its.place)
+                })?
+            }
         }
         // The frame of an area goes on top of what is in it, and that of a text is outside of it.
         if active

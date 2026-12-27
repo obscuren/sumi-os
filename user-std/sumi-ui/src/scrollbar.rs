@@ -98,7 +98,7 @@ fn next_line(
         (after > first).then(|| view.1 - (top + after * line))
     }
 }
-fn span(r: Rect) -> (i64, i64) {
+pub(super) fn span(r: Rect) -> (i64, i64) {
     (r.y.into(), i64::from(r.y) + i64::from(r.h))
 }
 impl Tree {
@@ -228,6 +228,20 @@ impl Tree {
             most = most.min(next_line(place, within, view, far > 0).unwrap_or(most))
         }
         most.max(1) * far.signum()
+    }
+    /// Bring a row of a list into view, whichever is chosen.
+    pub(super) fn show_list_row(&mut self, id: Id, key: Id) {
+        let n = &self.nodes[&id];
+        let Some(at) = n.rows.iter().position(|row| row.0 == key) else {
+            return;
+        };
+        let to = table::into_view(n.scroll, at as u32, 1, n.list_rows_in_view());
+        self.scroll_to(id, to.min(n.last_first_row()));
+        let mut rows = self.nodes[&id].rows_in_place();
+        if let Some((.., place)) = rows.find(|(_, row, _)| row.0 == key) {
+            drop(rows);
+            self.show_around(id, span(place), false)
+        }
     }
     fn scroll_to(&mut self, id: Id, to: u32) -> bool {
         let n = self.nodes.get_mut(&id).unwrap();
@@ -466,13 +480,14 @@ impl Tree {
         }
     }
     /// The same for what is between two heights in this element.
-    pub(super) fn bring_into_view(
-        &mut self,
-        id: Id,
-        (mut top, mut end): (i64, i64),
-        follows: bool,
-    ) {
-        if self.needs_layout || !self.active(id) {
+    pub(super) fn bring_into_view(&mut self, id: Id, place: (i64, i64), follows: bool) {
+        if self.active(id) {
+            self.show_around(id, place, follows)
+        }
+    }
+    /// The same also if no input reaches the element.
+    pub(super) fn show_around(&mut self, id: Id, (mut top, mut end): (i64, i64), follows: bool) {
+        if self.needs_layout {
             return;
         }
         let mut cursor = self.nodes[&id].parent;

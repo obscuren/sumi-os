@@ -5,11 +5,13 @@ audience: internals
 subsystem: kami
 topic: describing-windows
 status: current
-verified_at: "3de6bf32f641878c76959f2ab4ca3f39ed7fd073"
+verified_at: "e5d561aeb6d1bc8b6613311935a7d46a5f3ecddf"
 order: 20
 sources:
+  - crates/sumi-style/src/lib.rs
   - user-std/kami/src/describe.rs
   - user-std/kami/src/describe/tests.rs
+  - user-std/kami/src/lib.rs
   - user-std/kami/src/menu.rs
   - user-std/kami/src/runtime.rs
   - user-std/kami/src/runtime/auxiliary.rs
@@ -19,13 +21,19 @@ sources:
   - user-std/kami/src/runtime/describing/tests.rs
   - user-std/kami/src/runtime/finding.rs
   - user-std/kami/src/runtime/finding/tests.rs
+  - user-std/kami/src/runtime/pointing.rs
+  - user-std/kami/src/runtime/pointing/tests.rs
   - user-std/sumi-exchange/src/find/tests.rs
   - user-std/kami/src/runtime/draw.rs
   - user-std/kami/src/runtime/reading.rs
+  - user-std/kami/src/runtime/reading/tests.rs
   - user-std/kami/src/runtime/strip.rs
   - user-std/kami/src/runtime/strip/tests.rs
   - user-std/kami/tests/views.rs
   - user-std/sumi-ui/src/scrollbar.rs
+  - user-std/sumi-ui/src/marks.rs
+  - user-std/sumi-ui/src/paint.rs
+  - user-std/sumi-ui/src/tests/table/marks.rs
   - user-std/sumi-ui/src/semantics.rs
   - user-std/sumi-ui/src/semantics/search.rs
   - user-std/sumi-ui/src/semantics/tests/field.rs
@@ -34,6 +42,7 @@ sources:
   - user-std/sumi-ui/src/table.rs
   - user-std/sumi-ui/src/command.rs
   - user-std/sumi-ui/src/lib.rs
+  - user-std/sumi-ui/src/chips.rs
   - user-std/sumi-ui/src/edit.rs
   - user-std/sumi-ui/src/flow.rs
   - user-std/sumi-ui/src/texts.rs
@@ -50,9 +59,15 @@ sources:
   - user-std/sumi/src/clipboard.rs
   - user-std/appd/src/exchange.rs
   - user-std/appd/src/driver/desktop/clients.rs
+  - user-std/appd/src/reads.rs
+  - user-std/appd/src/driver/desktop.rs
+  - user-std/appd/src/driver.rs
+  - user-std/appd/src/guest.rs
   - user-std/sumi-window/src/strip.rs
   - user-std/windowd/src/layers.rs
   - user-std/suzuri/src/describe.rs
+  - user-std/suzuri/src/client.rs
+  - user-std/suzuri/src/tests/selection/told.rs
   - user-std/suzuri/src/lib.rs
 ---
 
@@ -162,7 +177,10 @@ has ids for its elements already. They are not used, because they count: if the 
 So `Names` gives numbers of its own, and only to elements that are told.
 
 - The root always has 1. The others get the next free number when they are first listed.
-- An element keeps its number as long as every description lists it.
+- Within one document, an element keeps its number as long as every
+  description lists it. `Scene::change_document` calls `Names::forget_elements`.
+  This drops the old element and column mappings and keeps the counter.
+  Even a table with the same app id in the next document gets a fresh number.
 - No number is given twice, so an old number never means another element. After about four
   billion there are none left, and the window has no description any more. It works on.
 
@@ -577,6 +595,92 @@ This is a local lookup. A key alone cannot tell a reader whether a
 row still exists, whether it is unique outside this page or whether
 the reader may access the window. See [D7u](../../invariants.md)
 and the [tests for visible and selected rows](../../../user-std/sumi-ui/src/semantics/tests/table.rs).
+
+### How Kami points at an order
+
+Suppose the Orders table has element number 7 and order 4711 is now
+the second result. The request to draw **2** carries the pair
+`Spot { node: 7, key: Some(4711) }`. Position 2 in a table might
+already hold a different order. A whole control uses `key: None`.
+The visible number belongs to the answer, the element number to the
+window description and the key to the app.
+
+**The two ends are implemented separately.** The current desktop broker
+does not forward these messages. Its normal response to an unknown
+request is to retire the sender, which kills its job and can lose unsaved
+work. While locked or preparing to end the session it ignores the request.
+The reader checks `Desktop::pointing` before sending. With today's broker
+that flag is false. Kami returns `NotDescribed` for pointing and drops
+highlights locally, so later reads can still go through. The
+[message limits](../../reference/kami/description-limits.md#numbered-marks)
+describe what the framework tests exercise on a scripted connection.
+
+1. On the reader side, `Reader::point` queues the whole list for that
+   window. The reply must contain only requested numbers, each at most
+   once. Missing numbers carry no reason. Finding a number in the reply
+   tells the reader that a target exists. It says nothing about whether
+   that target is in view.
+2. On the app side, `runtime::pointing` refreshes the window before
+   applying a new list. `Tree::point` resolves 7 through `Names`, checks
+   the element and its parents for privacy and looks up 4711. A password,
+   a private part, a column or a row with no public columns gets no mark.
+   The answer goes out immediately. Painting can wait for the next frame.
+   A window without Kami elements, such as Suzuri, returns an empty list.
+3. `Marks` lives alongside the controls. As a result, rebuilding the view
+   keeps **2** on order 4711. Sorting can move the order. Scrolling can
+   move it out of sight. Removing the row drops the mark permanently,
+   even if the app later uses 4711 again. A new document drops both
+   the marks and the old element numbers. A delayed request for 7
+   then fails even after the next description.
+4. `Light` makes the frame thicker. Only an explicit request to bring
+   the target into view scrolls the table and any surrounding areas.
+   It leaves focus and selection alone. An empty list, closure of the
+   window or loss of the desktop connection clears the marks. An empty
+   list works even when the window cannot be laid out.
+
+**The cost of identifying a row.** The first lookup can build an index
+of all reachable row keys. Selection uses the first match. Pointing
+declines a repeated key. A change of version requires a fresh check
+across the reachable rows, even if the marked row kept its position.
+Otherwise another order could take its place while the original moved
+out of sight. A copy with the same version has the same keys. Kami can
+check the old position first, except when the rows extend past the
+scrolling limit and a sort can change which keys are reachable.
+All marks in the table share the index. This keeps ordinary
+scrolling proportional to the rows in view and at most 64 marks, even
+in a table of 50,000 rows. See `marks_do_not_walk_a_long_table` in the
+[row tests](../../../user-std/sumi-ui/src/tests/table/marks.rs).
+
+**Keeping words readable.** The frame and number box use the seal colour.
+The number uses the bold face at 12 px in a box 17 px high. The default
+theme's light title ink (`#ECEBE6`) serves as white, following the
+[desktop palette](../../superpowers/specs/2026-12-06-desktop-design.md).
+The renderer fits a row's text between its numbers and the far edge
+of the widest frame. Even at minimum spacing a highlight leaves the
+letters alone. A long cell can end with an ellipsis. Numbers scroll
+vertically with their row. If a parent cuts off a digit at either side,
+the marks wait for room and the text uses its usual width.
+
+Around controls Kami looks for clear space, including above and below.
+Only a simple button with enough padding or a label with room around
+its letters can take an inset frame. The frame around a whole table
+stays outside it, clear of any row numbers. Likewise the frame around
+a field leaves the caret visible. A chip inside the field does not
+obstruct its outer frame. To mark the chip or its removal button, Kami
+looks for room beside the chip, above or below it, or just outside the
+field. The frame stays clear of the field border, bar and typing area.
+The button's frame stays inside the chip's own outline.
+A checkbox or radio button keeps the
+full width of its focus outline clear even before it takes focus.
+When the number and frame cannot fit
+safely, the pair waits until there is room. None of these
+choices changes the layout or the places that take clicks.
+
+Under [D7h](../../invariants.md), marks never enter the description,
+change its revision or run an app command. The app owns the pixels
+and could draw a similar frame itself. A mark supplies no proof of
+input or permission. See the [runtime tests](../../../user-std/kami/src/runtime/pointing/tests.rs)
+for the checks on handler calls, document changes and the revision.
 
 ### Texts
 

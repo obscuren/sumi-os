@@ -1,6 +1,7 @@
 use super::{scrolling::*, *};
 use crate::table::*;
 use std::cell::{Cell, OnceCell, RefCell};
+mod marks;
 
 const NAME: Id = 1;
 const TOTAL: Id = 2;

@@ -402,6 +402,8 @@ impl Tree {
         self.before_text = self.focus.and(keys.before_text);
         self.column = old.column;
         self.pictures = old.pictures.clone();
+        self.marks = old.marks.clone();
+        self.follow_marks();
         self.pressed = old.pressed.filter(|press| self.holds(press));
         let goes_on = |id: Id| self.active(id) && self.nodes[&id].selected.is_some();
         self.marking = old

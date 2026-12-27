@@ -1,5 +1,6 @@
 //! How an app asks the desktop which windows are there, what is in one of them, and which rows of a
-//! table in it are these. `describing` and `finding` have the other side of it: what an app answers.
+//! table in it are these, and how it points at something there. `describing`, `finding` and `pointing` have
+//! the other side of it: what an app answers.
 //!
 //! **One request is under way at a time**, and the others wait in line. The app's callbacks are only
 //! called from the run loop, one in each round, so that one that asks again at once can't keep the
@@ -12,6 +13,7 @@ use std::{cell::RefCell, collections::VecDeque, result::Result as StdResult};
 use sumi_exchange::{
     find::{self, Found, Query, Refused},
     semantics::{Assembler, Snapshot},
+    wire::{MARKS, Mark},
 };
 #[cfg(any(test, target_os = "sumi"))]
 use sumi_exchange::{semantics::Surface, wire::Message};
@@ -38,6 +40,8 @@ type Told = Box<dyn FnOnce()>;
 #[derive(Clone, Copy)]
 pub(super) struct Desktop<'a> {
     pub session: u64,
+    /// The broker must explicitly support pointing before either message can go out.
+    pub pointing: bool,
     /// Whether the message went out.
     pub send: &'a dyn Fn(&Message) -> bool,
     /// Something lies in the channel.
@@ -55,8 +59,8 @@ pub(super) struct Desktop<'a> {
 /// seconds at most, also if the request had to wait for others. A search ([`find`](Self::find)) takes 5
 /// seconds at most, and what is asked after it can have to wait that much longer. Else it takes longer
 /// only while the app keeps its UI thread busy, or is ready to end and waits for the other apps. If the
-/// app's main window closes before that, the callback is dropped and not called. At most 8 requests can wait,
-/// the one under way included. The next one gets [`ReadError::Busy`].
+/// app's main window closes before that, the callback is dropped and not called. At most 8 requests that
+/// expect answers can wait, the one under way included. The next one gets [`ReadError::Busy`].
 ///
 /// If there is no answer, a person wants to know why. For example:
 ///
@@ -140,6 +144,16 @@ enum Wish {
         set: Option<find::Assembler>,
         done: Done<find::Answer>,
     },
+    Marks {
+        window: u64,
+        marks: Vec<Mark>,
+        done: Done<Vec<u16>>,
+    },
+    Light {
+        window: u64,
+        number: u16,
+        bring: bool,
+    },
 }
 impl Wish {
     fn refused(self, why: ReadError) -> Told {
@@ -147,7 +161,12 @@ impl Wish {
             Self::List(done) => Box::new(move || done(Err(why))),
             Self::Window { done, .. } => Box::new(move || done(Err(why))),
             Self::Rows { done, .. } => Box::new(move || done(Err(why))),
+            Self::Marks { done, .. } => Box::new(move || done(Err(why))),
+            Self::Light { .. } => Box::new(|| ()),
         }
+    }
+    fn has_answer(&self) -> bool {
+        !matches!(self, Self::Light { .. })
     }
 }
 
@@ -219,14 +238,7 @@ impl Reader {
         done: impl FnOnce(StdResult<StdResult<Found, Refused>, ReadError>) + 'static,
     ) {
         if query.check().is_err() {
-            let told = Box::new(move || done(Ok(Err(Refused::NoColumn(0)))));
-            let mut line = self.0.borrow_mut();
-            if !line.closed {
-                return line.ready.push_back(told);
-            }
-            // Dropping it runs code of the app, see `ask`.
-            drop(line);
-            return drop(told);
+            return self.tell(Box::new(move || done(Ok(Err(Refused::NoColumn(0))))));
         }
         self.ask(Wish::Rows {
             window: window.window,
@@ -236,6 +248,70 @@ impl Reader {
             done: Box::new(done),
         })
     }
+    /// Internal to Kokoro. Without broker support a valid request gives
+    /// [`ReadError::NotDescribed`] locally. No message goes out. Bypassing
+    /// this check can cause the broker to end the app, losing unsaved work.
+    ///
+    /// Replace the numbered marks in this window. An empty list clears them all. A mark names
+    /// an element from the last [`read`](Self::read) and optionally a row key. It follows that
+    /// row through scrolling and sorting. Marks never authorize an action. An app can draw its own.
+    ///
+    /// The callback gets the accepted numbers without reasons for omissions. A terminal has
+    /// no such elements and accepts none. More than 64 marks or a zero window, element or
+    /// mark number give [`ReadError::Bad`] locally.
+    pub fn point(
+        &self,
+        window: &WindowRow,
+        marks: Vec<Mark>,
+        done: impl FnOnce(StdResult<Vec<u16>, ReadError>) + 'static,
+    ) {
+        let wrong = window.window == 0
+            || marks.len() > MARKS
+            || marks.iter().any(|m| m.number == 0 || m.spot.node == 0);
+        let wish = Wish::Marks {
+            window: window.window,
+            marks,
+            done: Box::new(done),
+        };
+        if wrong {
+            return self.tell(wish.refused(ReadError::Bad));
+        }
+        self.ask(wish)
+    }
+    /// Internal to Kokoro. Without broker support nothing goes out.
+    /// A direct send can cause the broker to end the app, as for [`point`](Self::point).
+    ///
+    /// Highlight one mark, or clear the highlight with 0. With `bring`, scroll to the mark.
+    /// This follows the preceding [`point`](Self::point) and expects no reply. For each window
+    /// the queue keeps the last highlight and the last request to scroll. It drops the oldest
+    /// of these messages if more than eight would wait.
+    pub fn light(&self, window: &WindowRow, number: u16, bring: bool) {
+        let window = window.window;
+        if window == 0 {
+            return;
+        }
+        // Leaving a mark just after pressing it should still scroll to it.
+        let superseded = |r: &Request| {
+            matches!(r.wish, Wish::Light { window: same, bring: scrolls, .. }
+                if same == window && (bring || !scrolls))
+        };
+        self.0.borrow_mut().requests.retain(|r| !superseded(r));
+        self.ask(Wish::Light {
+            window,
+            number,
+            bring,
+        })
+    }
+    /// An answer that needs no question to the desktop.
+    fn tell(&self, told: Told) {
+        let mut line = self.0.borrow_mut();
+        if !line.closed {
+            return line.ready.push_back(told);
+        }
+        // Dropping it runs code of the app, see `ask`.
+        drop(line);
+        drop(told)
+    }
     fn ask(&self, wish: Wish) {
         let mut line = self.0.borrow_mut();
         if line.closed {
@@ -243,8 +319,16 @@ impl Reader {
             drop(line);
             return drop(wish);
         }
-        if line.requests.len() == WAITING {
-            return line.ready.push_back(wish.refused(ReadError::Busy));
+        // Those that nobody waits for take no place from the others.
+        let same = |r: &&Request| r.wish.has_answer() == wish.has_answer();
+        if line.requests.iter().filter(same).count() == WAITING {
+            if wish.has_answer() {
+                return line.ready.push_back(wish.refused(ReadError::Busy));
+            }
+            // Nobody would hear that a light is refused, and the last one is where the person points now.
+            if let Some(oldest) = line.requests.iter().position(|r| !r.wish.has_answer()) {
+                line.requests.remove(oldest);
+            }
         }
         line.serial += 1;
         let serial = line.serial;
@@ -281,6 +365,7 @@ impl Reader {
         let (WindowRows(serial, _)
         | ReadPart(serial, _)
         | SeekPart(serial, _)
+        | Pointed(serial, _)
         | ReadFailed(serial, _)) = &message
         else {
             return;
@@ -349,6 +434,11 @@ impl Reader {
                 }
                 Err(_) => Box::new(move || done(Err(ReadError::Bad))),
             },
+            (Wish::Marks { marks, done, .. }, Pointed(_, numbers)) => {
+                let mut asked: BTreeSet<u16> = marks.iter().map(|mark| mark.number).collect();
+                let fits = numbers.iter().all(|number| asked.remove(number));
+                Box::new(move || done(fits.then_some(numbers).ok_or(ReadError::Bad)))
+            }
             (wish, _) => wish.refused(ReadError::Bad),
         };
         line.ready.push_back(told)
@@ -393,6 +483,19 @@ impl Line {
             }
         }
         while let Some(request) = self.requests.front_mut() {
+            // An unknown message can cause the broker to end this app.
+            // Refuse locally, leaving subsequent reads in the queue.
+            if desktop.is_some_and(|d| !d.pointing)
+                && matches!(request.wish, Wish::Marks { .. } | Wish::Light { .. })
+            {
+                if let Some(request) = self.requests.pop_front()
+                    && request.wish.has_answer()
+                {
+                    self.ready
+                        .push_back(request.wish.refused(ReadError::NotDescribed));
+                }
+                continue;
+            }
             let waits = match desktop {
                 None => false,
                 // The first one has waited longest. If the app was busy, the answer can lie there.
@@ -403,6 +506,11 @@ impl Line {
                 Some(_) if request.asked => true,
                 Some(desktop) => request.send(desktop),
             };
+            // A highlight never waits for a reply or schedules a callback, even on failure.
+            if !request.wish.has_answer() {
+                self.requests.pop_front();
+                continue;
+            }
             if waits {
                 return;
             }
@@ -455,6 +563,14 @@ impl Request {
                 set.get_or_insert_default();
                 Message::Seek(self.serial, *window, *part, query.clone())
             }
+            Wish::Marks { window, marks, .. } => {
+                Message::Point(self.serial, *window, marks.clone())
+            }
+            Wish::Light {
+                window,
+                number,
+                bring,
+            } => Message::Light(*window, *number, *bring),
         };
         self.asked = (desktop.send)(&message);
         self.asked

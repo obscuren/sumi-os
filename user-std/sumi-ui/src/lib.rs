@@ -13,6 +13,7 @@ pub mod command;
 mod edit;
 mod flow;
 mod layout;
+mod marks;
 mod paint;
 mod pictures;
 mod rich;
@@ -533,6 +534,7 @@ pub struct Tree {
     modal: Option<Id>,
     dirty: Option<Rect>,
     pictures: pictures::Pictures,
+    marks: marks::Marks,
     viewport: Rect,
     needs_layout: bool,
     snapshot: Option<(u64, u64, u8)>,
@@ -590,6 +592,7 @@ impl Tree {
             modal: None,
             dirty: None,
             pictures: Default::default(),
+            marks: Default::default(),
             viewport: EMPTY,
             needs_layout: true,
             snapshot: None,
@@ -717,6 +720,7 @@ impl Tree {
                 self.marking = None
             }
         }
+        self.follow_marks();
         self.invalidate(p);
         Ok(())
     }

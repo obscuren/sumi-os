@@ -32,6 +32,11 @@ impl Surface {
         }
     }
 
+    /// Nobody points at anything in it any more.
+    pub(super) fn unmark(&mut self) {
+        self.scene.point(&[]);
+    }
+
     /// For somebody who asks what is in this window.
     pub(super) fn target(&mut self, session: u64) -> describing::Target<'_> {
         let shown = describing::Shown::new(self.config.as_ref(), self.visibility, self.more);

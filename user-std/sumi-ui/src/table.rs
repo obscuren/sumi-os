@@ -95,7 +95,8 @@ impl Version {
 ///   ones that are out of sight, and when an assistant searches the table for all of them. It should be quick, so what takes long to find out, such as the
 ///   size of a folder, comes later as a change.
 /// - `key` is called for the rows on screen too, and once for every row when the table first has to
-///   find one: if something is selected or clicked, or the rows on screen moved. It is also called
+///   find one: if something is selected or clicked, the rows on screen moved or a reader points
+///   at a row. A new version with marked rows checks their keys again. It is also called
 ///   for each row between the two ends when a person selects with Shift, and for rows beside the
 ///   view when other `Rows` come. So it should only look the key up, and not make any texts.
 /// - If two rows have the same key, a click on either is for the first of them.
@@ -317,6 +318,11 @@ pub(super) struct Shown {
     pub more: u64,
     pub thing: Option<Thing>,
 }
+/// Selection uses the first match. A mark needs exactly one.
+pub(super) struct Index {
+    first: HashMap<Id, usize>,
+    repeated: BTreeSet<Id>,
+}
 pub(super) struct Table {
     pub columns: Vec<Column>,
     pub rows: Rc<dyn Rows>,
@@ -327,7 +333,7 @@ pub(super) struct Table {
     pub count: usize,
     /// The first place of each key, made when it is first needed. The version can stay when the
     /// places change, so this belongs to these very rows.
-    pub index: Rc<OnceCell<HashMap<Id, usize>>>,
+    pub index: Rc<OnceCell<Index>>,
     /// The rows that were last on screen, with their places in `rows`.
     pub seen: Vec<(usize, Id)>,
     /// How high a line was when the view was last placed.
@@ -373,14 +379,35 @@ impl Table {
     pub fn len(&self) -> usize {
         self.count.min(ROWS)
     }
+    fn positions(&self) -> &Index {
+        self.index.get_or_init(|| {
+            let mut first = HashMap::with_capacity(self.len());
+            let mut repeated = BTreeSet::new();
+            for at in (0..self.len()).rev() {
+                let key = self.rows.key(at);
+                if first.insert(key, at).is_some() {
+                    repeated.insert(key);
+                }
+            }
+            Index { first, repeated }
+        })
+    }
     /// The place of a row, or `None` if it is gone.
     pub fn find(&self, key: Id) -> Option<usize> {
-        let index = self.index.get_or_init(|| {
-            // The first of two with the same key comes last, and stays.
-            let all = (0..self.len()).rev();
-            all.map(|at| (self.rows.key(at), at)).collect()
-        });
-        index.get(&key).copied()
+        self.positions().first.get(&key).copied()
+    }
+    /// Use the previous place only for a set of keys already checked.
+    pub fn marked_at(&self, key: Id, was: Option<usize>) -> Option<usize> {
+        self.told().next()?;
+        if self.index.get().is_none()
+            && let Some(at) = was
+            && at < self.len()
+            && self.rows.key(at) == key
+        {
+            return Some(at);
+        }
+        let at = self.find(key)?;
+        (!self.positions().repeated.contains(&key)).then_some(at)
     }
     /// Where a row is now that was at `was` in the rows before. It did not move if that place has
     /// its key, also if another row has the same one.
@@ -394,7 +421,7 @@ impl Table {
     /// counted anew with each change, by the nearest row that is left.
     fn gap_after(&self, old: &Self) -> Option<usize> {
         // Whoever selected the lead had to find it, so the old table knows its place.
-        let place = |key: &Id| old.index.get()?.get(key).copied();
+        let place = |key: &Id| old.index.get()?.first.get(key).copied();
         let from = match old.picked.lead.and_then(|key| Some((key, place(&key)?))) {
             Some((key, at)) => self.find(key).is_none().then_some(at),
             None => old.gap,
@@ -670,6 +697,7 @@ impl Tree {
         n.table = Some(Box::new(t));
         // The bar can be moved again before the next layout.
         n.overflow = n.rows_over();
+        self.follow_marks();
         self.invalidate(id);
         Ok(())
     }
@@ -677,6 +705,7 @@ impl Tree {
         for id in &self.tables {
             self.nodes.get_mut(id).unwrap().read_rows()
         }
+        self.check_marked_rows();
     }
     /// What is selected in a table, without the rows that are gone.
     pub fn picked(&self, id: Id) -> Option<Picked> {
@@ -859,15 +888,25 @@ impl Tree {
         at.is_some()
     }
     fn bring(&mut self, id: Id, at: usize, key: Id, beside: bool) {
+        self.want_row(id, at, key, beside);
+        self.reveal(id);
+        self.invalidate(id)
+    }
+    /// Bring a row into view, whichever is the lead, also if the table is disabled.
+    pub(super) fn show_row(&mut self, id: Id, at: usize, key: Id) {
+        self.want_row(id, at, key, false);
+        let place = scrollbar::span(self.nodes[&id].row_place(at));
+        self.show_around(id, place, false);
+        self.invalidate(id)
+    }
+    fn want_row(&mut self, id: Id, at: usize, key: Id, beside: bool) {
         let n = self.nodes.get_mut(&id).unwrap();
         n.table.as_mut().unwrap().wanted = Some((key, beside));
         if !self.needs_layout {
             // The areas around it move now, so they have to know where the row will be.
             let (view, line) = (n.body().h, n.line_height);
             n.scroll = row_into_view(n.scroll, at, line, view, beside).min(n.overflow);
-            self.reveal(id)
         }
-        self.invalidate(id)
     }
     /// What is at a point of a table. The scroll bar and the space below the last row are nothing.
     /// Ask this before [`press`](Self::press): a press on a scroll bar can move the rows, and then
@@ -978,8 +1017,10 @@ impl Tree {
                 };
                 for ((column, cell), &(x, w)) in t.columns.iter().zip(&row.cells).zip(&t.places) {
                     let room = inner(Rect::new(x, place.y, w, place.h));
+                    let room = self.beside_numbers((n.id, row.key), s, c.scale(), place, room)?;
                     self.draw_cell(c, text, cell, room, column.end, ink)?;
                 }
+                self.paint_row_marks(c, text, s, (n.id, row.key), place)?;
                 // The keys start from it, also where it is not selected.
                 if focused && t.picked.lead == Some(row.key) {
                     c.outline(place, if selected { ink } else { rgb(theme.outline) })

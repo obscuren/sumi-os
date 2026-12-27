@@ -57,6 +57,17 @@ impl<'a> Target<'a> {
             shown,
         }
     }
+    /// An open window by number, even when hidden or preparing to close.
+    pub fn named(
+        windows: impl IntoIterator<Item = Self>,
+        window: u64,
+    ) -> StdResult<Self, ReadError> {
+        let mut windows = windows.into_iter();
+        windows
+            .find(|target| target.surface.window == window)
+            .filter(|target| !target.scene.closed)
+            .ok_or(ReadError::Gone)
+    }
     /// The window with this number and its size, if it may be told now. That goes for each part, as what has
     /// left the desktop is not told any further. `ending` is as in [`Describing::answer`].
     pub fn find(
@@ -64,21 +75,25 @@ impl<'a> Target<'a> {
         window: u64,
         ending: bool,
     ) -> StdResult<(Self, (u32, u32, u8)), ReadError> {
-        let mut windows = windows.into_iter();
-        let target = windows
-            .find(|target| target.surface.window == window)
-            .filter(|target| !ending && !target.scene.closed)
-            .ok_or(ReadError::Gone)?;
+        if ending {
+            return Err(ReadError::Gone);
+        }
+        let target = Self::named(windows, window)?;
         let size = target.shown.size.filter(|_| target.shown.on_desk);
         let size = size.ok_or(ReadError::NotNow)?;
         Ok((target, size))
     }
     /// The desktop can ask before the first layout, or right after a new size. What this makes is still to be
     /// painted.
-    pub fn up_to_date(self, (w, h, scale): (u32, u32, u8)) -> StdResult<&'a mut Scene, ReadError> {
+    pub fn up_to_date(mut self, size: (u32, u32, u8)) -> StdResult<&'a mut Scene, ReadError> {
+        self.refresh(size)?;
+        Ok(self.scene)
+    }
+    /// Keep the scene available for removing old marks even if layout fails.
+    pub fn refresh(&mut self, (w, h, scale): (u32, u32, u8)) -> StdResult<(), ReadError> {
         let made = self.scene.update(w, h, scale);
         self.scene.redraw = made.map_err(|_| ReadError::NotDescribed)?;
-        Ok(self.scene)
+        Ok(())
     }
 }
 /// `Message::Describe`, and what a `Message::Find` has besides its question.

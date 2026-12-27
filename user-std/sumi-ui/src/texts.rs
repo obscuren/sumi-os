@@ -134,6 +134,9 @@ pub(super) struct Texts {
     ui: Known,
     /// In bold letters.
     title: Known,
+    /// Marks have a fixed size even when the controls use larger text.
+    /// Share a line across measurement and painting within one picture.
+    numbers: BTreeMap<u16, Rc<Line>>,
     mono: Known,
     /// The lines in two faces that the last paint used, and while painting those of the one before.
     mixed: BTreeMap<Key, Rc<Line>>,
@@ -254,6 +257,7 @@ impl Texts {
         self.mixed_before = mem::take(&mut self.mixed)
     }
     pub fn end_paint(&mut self) {
+        self.numbers.clear();
         for known in [&mut self.ui, &mut self.title, &mut self.mono] {
             known.before.clear()
         }
@@ -265,6 +269,22 @@ impl Texts {
         let (line, new) = self.laid_out(face, text)?;
         self.measured = self.measured.saturating_add(new.into());
         Ok(line)
+    }
+    /// The digits on a seal. A measurement alone draws nothing.
+    pub fn number(&mut self, number: u16, draw: bool) -> Result<Rc<Line>, Error> {
+        let line = match self.numbers.entry(number) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                let line = text::layout(&number.to_string(), Face::Title, 12, self.style.scale)
+                    .map_err(|_| Error::Text)?;
+                self.measured = self.measured.saturating_add(1);
+                entry.insert(Rc::new(line))
+            }
+        };
+        if draw {
+            self.drawn.push(number.to_string().into());
+        }
+        Ok(line.clone())
     }
     /// Returns also whether nothing was known of the text.
     fn laid_out(&mut self, face: Face, text: &str) -> Result<(Rc<Line>, bool), Error> {

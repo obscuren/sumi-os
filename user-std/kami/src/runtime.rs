@@ -21,6 +21,8 @@ pub use exporting::ExportRequest;
 pub(crate) mod line;
 #[cfg(any(test, target_os = "sumi"))]
 mod lost;
+#[cfg(any(test, target_os = "sumi"))]
+mod pointing;
 pub(crate) mod sheet;
 use line::Line;
 use sheet::Sheet;
@@ -1321,6 +1323,13 @@ mod guest {
                 let _ = desktop.send_reading(&answer);
             }
         }
+        /// Without the desktop nobody can take the marks away.
+        fn unmark(&mut self, main: &mut Scene) {
+            main.point(&[]);
+            for root in self.roots.values_mut() {
+                root.surface.unmark()
+            }
+        }
         /// The next slice of a search in one of the windows. Call this only if no window has input.
         fn search(&mut self, main: Target<'_>, ending: bool) {
             // It has events that were not looked at. They come first, and one can say that it is hidden.
@@ -1348,6 +1357,8 @@ mod guest {
             let unread = || desktop.is_some_and(|d| wait_one(d.handle(), SIG_READABLE, 0).is_ok());
             let desktop = desktop.is_some().then_some(reading::Desktop {
                 session: self.session,
+                // This broker has no way to announce pointing yet.
+                pointing: false,
                 send: &send,
                 unread: &unread,
             });
@@ -1581,11 +1592,31 @@ mod guest {
                             let windows = std::iter::once(main).chain(more);
                             self.finding.ask(asked, query, windows, ending, clock_get())
                         }
+                        // The next turn of the loop makes the picture, also if the app does nothing.
+                        Some(Message::Point(serial, window, marks)) => {
+                            let session = self.session;
+                            let more = self.roots.values_mut().map(|r| r.surface.target(session));
+                            let windows = std::iter::once(main).chain(more);
+                            let answer = pointing::point(serial, window, &marks, windows, ending);
+                            if let Some(desktop) = &self.clipboard.desktop {
+                                // Without room for it the desktop gives up, as in `describe`.
+                                let _ = desktop.send_reading(&answer);
+                            }
+                        }
+                        Some(Message::Light(window, number, bring)) => {
+                            let session = self.session;
+                            let more = self.roots.values_mut().map(|r| r.surface.target(session));
+                            let windows = std::iter::once(main).chain(more);
+                            pointing::light(window, number, bring, windows, ending)
+                        }
                         Some(message) => self.reader.receive(message),
                         None => {}
                     }
                     if !self.arm_clipboard() {
                         self.clipboard.lost(scene, clock_get())
+                    }
+                    if self.clipboard.desktop.is_none() {
+                        self.unmark(scene)
                     }
                 }
                 APPLICATION => {

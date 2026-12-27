@@ -3,7 +3,7 @@
 use super::{
     Error, Peer, Result,
     find::Query,
-    semantics::{PART, Request, Snapshot, Surface, Synthetic},
+    semantics::{PART, Request, Snapshot, Spot, Surface, Synthetic},
 };
 use std::fmt;
 use sumi_proto::window::admission::{Binding, Evidence, Purpose};
@@ -74,6 +74,14 @@ pub enum Message {
     ReadPart(u64, Vec<u8>),
     /// There is no list, or no description. From an app or from the broker.
     ReadFailed(u64, ReadError),
+    /// Replace all marks on a window. An empty list clears them. This carries the serial,
+    /// [`WindowRow::window`] and up to [`MARKS`] marks. Forwarding requires broker support.
+    Point(u64, u64, Vec<Mark>),
+    /// Reply with the serial and only the numbers that were placed. Omit reasons for missing marks.
+    Pointed(u64, Vec<u16>),
+    /// Highlight one mark. The fields give the window, mark number (0 clears the highlight)
+    /// and whether to scroll it into view. Sent like `Point`, with no reply.
+    Light(u64, u16, bool),
     /// This endpoint answers `Find`. Without it the broker never sends one.
     Finds,
     /// Which rows of a table are these? Serial, the window's id in `windowd`, and which part of the answer is
@@ -109,6 +117,11 @@ impl fmt::Debug for Message {
             Find(n, window, part, q) => return write!(f, "Find({n}, {window}, {part}, {q:?})"),
             Seek(n, window, part, q) => return write!(f, "Seek({n}, {window}, {part}, {q:?})"),
             ReadFailed(n, why) => return write!(f, "ReadFailed({n}, {why:?})"),
+            Point(n, window, marks) => {
+                return write!(f, "Point({n}, {window}, {} marks)", marks.len());
+            }
+            Pointed(n, numbers) => return write!(f, "Pointed({n}, {} numbers)", numbers.len()),
+            Light(window, mark, bring) => return write!(f, "Light({window}, {mark}, {bring})"),
             _ => {
                 let tag = self.encode().ok().and_then(|b| b.get(4).copied());
                 return write!(f, "Message {}", tag.unwrap_or(0));
@@ -117,6 +130,21 @@ impl fmt::Debug for Message {
         write!(f, "{name}({serial}, {len} bytes)")
     }
 }
+/// A numbered mark on an element or one of its rows.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub struct Mark {
+    /// The nonzero number shown to the person.
+    pub number: u16,
+    pub spot: Spot,
+}
+// The element and row key belong to the window and must stay out of logs.
+impl fmt::Debug for Mark {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Mark({})", self.number)
+    }
+}
+/// Maximum number of marks on one window.
+pub const MARKS: usize = 64;
 /// One window in the list that a reader gets. The title and the name are texts of the app.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct WindowRow {
@@ -238,6 +266,62 @@ fn write_row(b: &mut Vec<u8>, row: &WindowRow) -> Result<()> {
     b.extend(row.generation.to_le_bytes());
     Ok(())
 }
+/// How many marks or numbers come next.
+fn read_mark_count(b: &mut &[u8]) -> Result<u8> {
+    let [count] = get(b)?;
+    if usize::from(count) > MARKS {
+        return Err(Error::TooLarge);
+    }
+    Ok(count)
+}
+fn write_mark_count(b: &mut Vec<u8>, count: usize) -> Result<()> {
+    if count > MARKS {
+        return Err(Error::TooLarge);
+    }
+    b.push(count as u8);
+    Ok(())
+}
+/// The number of a mark, which is never 0.
+fn read_mark_number(b: &mut &[u8]) -> Result<u16> {
+    match u16::from_le_bytes(get(b)?) {
+        0 => Err(Error::Invalid),
+        n => Ok(n),
+    }
+}
+fn write_mark_number(b: &mut Vec<u8>, n: u16) -> Result<()> {
+    if n == 0 {
+        return Err(Error::Invalid);
+    }
+    b.extend(n.to_le_bytes());
+    Ok(())
+}
+fn read_mark(b: &mut &[u8]) -> Result<Mark> {
+    let mark = read_mark_number(b)?;
+    let node = number(b)?;
+    // A row key can be zero. Only the presence byte distinguishes a row from its element.
+    let key = match get(b)? {
+        [0] => None,
+        [1] => Some(u64::from_le_bytes(get(b)?)),
+        _ => return Err(Error::Invalid),
+    };
+    Ok(Mark {
+        number: mark,
+        spot: Spot { node, key },
+    })
+}
+fn write_mark(b: &mut Vec<u8>, mark: &Mark) -> Result<()> {
+    let Spot { node, key } = mark.spot;
+    if node == 0 {
+        return Err(Error::Invalid);
+    }
+    write_mark_number(b, mark.number)?;
+    b.extend(node.to_le_bytes());
+    b.push(key.is_some() as u8);
+    if let Some(key) = key {
+        b.extend(key.to_le_bytes())
+    }
+    Ok(())
+}
 fn request(b: &mut &[u8]) -> Result<Request> {
     let surface = Surface {
         session: number(b)?,
@@ -328,7 +412,10 @@ impl Message {
             Read(..) => 50,
             ReadPart(..) => 51,
             ReadFailed(..) => 52,
-            // Assistant round 3 reserves 53–55 for pointing and 56–58 for Ask Kokoro.
+            Point(..) => 53,
+            Pointed(..) => 54,
+            Light(..) => 55,
+            // Assistant round 3 reserves 56–58 for Ask Kokoro.
             // Round 4 reserves 59–69 for actions. Search uses 70–74 and leaves 75 free.
             Finds => 70,
             Find(..) => 71,
@@ -413,6 +500,35 @@ impl Message {
                 }
                 b.extend(n.to_le_bytes());
                 b.push(*why as u8);
+            }
+            Point(n, window, marks) => {
+                if *n == 0 || *window == 0 {
+                    return Err(Error::Invalid);
+                }
+                b.extend(n.to_le_bytes());
+                b.extend(window.to_le_bytes());
+                write_mark_count(&mut b, marks.len())?;
+                for mark in marks {
+                    write_mark(&mut b, mark)?
+                }
+            }
+            Pointed(n, numbers) => {
+                if *n == 0 {
+                    return Err(Error::Invalid);
+                }
+                b.extend(n.to_le_bytes());
+                write_mark_count(&mut b, numbers.len())?;
+                for number in numbers {
+                    write_mark_number(&mut b, *number)?
+                }
+            }
+            Light(window, mark, bring) => {
+                if *window == 0 {
+                    return Err(Error::Invalid);
+                }
+                b.extend(window.to_le_bytes());
+                b.extend(mark.to_le_bytes());
+                b.push(*bring as u8);
             }
             Input(q) | RichInput(q) | MoveInput(q) | DragCopy(q) | DragMove(q) => {
                 b.extend(&q.encode(Binding::default())[52..])
@@ -550,6 +666,25 @@ impl Message {
                 let [why] = get(&mut b)?;
                 let why = ReadError::ALL.into_iter().find(|e| *e as u8 == why);
                 ReadFailed(id, why.ok_or(Error::Invalid)?)
+            }
+            53 => {
+                let (id, window) = (number(&mut b)?, number(&mut b)?);
+                let marks = (0..read_mark_count(&mut b)?).map(|_| read_mark(&mut b));
+                Point(id, window, marks.collect::<Result<_>>()?)
+            }
+            54 => {
+                let id = number(&mut b)?;
+                let numbers = (0..read_mark_count(&mut b)?).map(|_| read_mark_number(&mut b));
+                Pointed(id, numbers.collect::<Result<_>>()?)
+            }
+            55 => {
+                let window = number(&mut b)?;
+                let mark = u16::from_le_bytes(get(&mut b)?);
+                let [bring] = get(&mut b)?;
+                if bring > 1 {
+                    return Err(Error::Invalid);
+                }
+                Light(window, mark, bring == 1)
             }
             70 => Finds,
             71 | 73 => {
@@ -729,6 +864,131 @@ mod tests {
         b[flags] |= 8;
         assert_eq!(Message::decode(&b), Err(Error::Invalid));
     }
+    fn mark(number: u16) -> Mark {
+        let node = u64::from(number) << 40;
+        let key = number
+            .is_multiple_of(2)
+            .then_some(u64::MAX - u64::from(number));
+        Mark {
+            number,
+            spot: Spot { node, key },
+        }
+    }
+    #[test]
+    fn a_mark_debug_line_says_nothing_about_the_spot() {
+        let mark = mark(2);
+        assert_eq!(format!("{mark:?}"), "Mark(2)");
+        assert_eq!(format!("{mark:#?}"), "Mark(2)");
+    }
+    #[test]
+    fn the_new_messages_round_trip() {
+        let all: Vec<u16> = (1..=64).collect();
+        let rows = all
+            .iter()
+            .map(|&number| Mark {
+                number,
+                spot: Spot {
+                    node: u64::MAX,
+                    key: Some(u64::from(number - 1)),
+                },
+            })
+            .collect();
+        for (tag, msg) in [
+            (53, Point(1, 2, vec![])),
+            (53, Point(1, 2, vec![mark(7), mark(2), mark(u16::MAX)])),
+            (53, Point(u64::MAX, u64::MAX, rows)),
+            (54, Pointed(1, vec![])),
+            (54, Pointed(1, vec![2, 7])),
+            (54, Pointed(1, all)),
+            (55, Light(2, 7, true)),
+            (55, Light(2, 0, false)),
+        ] {
+            let mut b = msg.encode().unwrap();
+            assert_eq!(b[4], tag);
+            assert_eq!(Message::decode(&b).as_ref(), Ok(&msg));
+            for i in 0..b.len() {
+                assert!(Message::decode(&b[..i]).is_err());
+            }
+            b.push(0);
+            assert!(Message::decode(&b).is_err())
+        }
+        // Pin both forms of the spot, with and without a row key.
+        let b = Point(1, 2, vec![mark(3), mark(4)]).encode().unwrap();
+        let mut bytes = b"SX01\x35".to_vec();
+        bytes.extend([1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 2]);
+        bytes.extend([3, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0]);
+        bytes.extend([4, 0, 0, 0, 0, 0, 0, 4, 0, 0, 1]);
+        bytes.extend((u64::MAX - 4).to_le_bytes());
+        assert_eq!(b, bytes);
+    }
+    #[test]
+    fn malformed_pointing_messages_are_refused() {
+        let no_node = Mark {
+            spot: Spot { node: 0, key: None },
+            ..mark(1)
+        };
+        for wrong in [
+            Point(0, 2, vec![]),
+            Point(1, 0, vec![]),
+            Point(
+                1,
+                2,
+                vec![Mark {
+                    number: 0,
+                    ..mark(1)
+                }],
+            ),
+            Point(1, 2, vec![no_node]),
+            Pointed(0, vec![1]),
+            Pointed(1, vec![0]),
+            Light(0, 1, true),
+        ] {
+            assert_eq!(wrong.encode(), Err(Error::Invalid), "{wrong:?}");
+        }
+        // Corrupt each required number or flag in an otherwise valid message.
+        let b = Point(1, 2, vec![mark(3), mark(4)]).encode().unwrap();
+        let light = Light(2, 7, true).encode().unwrap();
+        let pointed = Pointed(1, vec![2]).encode().unwrap();
+        for (b, at, len, to) in [
+            (&b, 5, 8, 0),
+            (&b, 13, 8, 0),
+            (&b, 22, 2, 0),
+            (&b, 24, 8, 0),
+            (&b, 32, 1, 2),
+            (&pointed, 5, 8, 0),
+            (&pointed, 14, 2, 0),
+            (&light, 5, 8, 0),
+            (&light, 15, 1, 2),
+        ] {
+            let mut b = b.clone();
+            b[at..at + len].fill(to);
+            assert_eq!(Message::decode(&b), Err(Error::Invalid), "{at}");
+        }
+    }
+    #[test]
+    fn sixty_five_marks_are_refused() {
+        let marks = Point(1, 2, (1..=65).map(mark).collect());
+        assert_eq!(marks.encode(), Err(Error::TooLarge));
+        assert_eq!(
+            Pointed(1, (1..=65).collect()).encode(),
+            Err(Error::TooLarge)
+        );
+        // Reject the count both before any entries arrive and with the full payload.
+        for (msg, count, extra) in [
+            (
+                Point(1, 2, (1..=64).map(mark).collect()),
+                21,
+                Point(1, 2, vec![mark(65)]),
+            ),
+            (Pointed(1, (1..=64).collect()), 13, Pointed(1, vec![65])),
+        ] {
+            let mut b = msg.encode().unwrap();
+            b[count] = 65;
+            assert_eq!(Message::decode(&b[..=count]), Err(Error::TooLarge));
+            b.extend(&extra.encode().unwrap()[count + 1..]);
+            assert_eq!(Message::decode(&b), Err(Error::TooLarge));
+        }
+    }
     #[test]
     fn a_debug_line_tells_no_content() {
         let row = WindowRow {
@@ -752,6 +1012,9 @@ mod tests {
             (WindowRows(9, vec![row]), "WindowRows(9, 1 rows)"),
             (ReadFailed(9, ReadError::Gone), "ReadFailed(9, Gone)"),
             (Read(9, 7, 2), "Read(9, 7, 2)"),
+            (Point(9, 7, vec![mark(2)]), "Point(9, 7, 1 marks)"),
+            (Pointed(9, vec![3]), "Pointed(9, 1 numbers)"),
+            (Light(7, 3, true), "Light(7, 3, true)"),
             (Document(text()), "Message 10"),
             (Describes, "Message 45"),
         ] {
@@ -837,8 +1100,8 @@ mod tests {
         ] {
             assert!(wrong.encode().is_err(), "{wrong:?}");
         }
-        // Those of rounds 3 and 4, and the one that stays free.
-        for tag in (53..=69).chain(75..=77) {
+        // Ask Kokoro and actions stay reserved. Search still ends at 74.
+        for tag in (56..=69).chain(75..=77) {
             assert_eq!(
                 Message::decode(&[b'S', b'X', b'0', b'1', tag]),
                 Err(Error::Invalid)

@@ -101,7 +101,7 @@ fn behind_text(cross: bool) -> u32 {
 fn chip_height(line: u32) -> u32 {
     (CHIP_HEIGHT_PX as u32).max(line + 4)
 }
-fn within_edge(r: Rect) -> Rect {
+pub(super) fn within_edge(r: Rect) -> Rect {
     Rect::new(
         r.x.saturating_add(1),
         r.y.saturating_add(1),

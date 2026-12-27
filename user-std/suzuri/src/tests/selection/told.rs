@@ -571,3 +571,14 @@ fn the_loop_tells_what_the_desktop_last_said() {
         assert_eq!(code.matches(part).count(), 1, "{part}");
     }
 }
+/// What a terminal shows has no elements to which a mark could go, and the desktop waits for an answer. No test
+/// on the host runs the loop, so this reads it.
+#[test]
+fn a_terminal_says_that_it_has_no_marks() {
+    let text = include_str!("../../client.rs");
+    let code: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Both arms return before the clipboard can retry anything.
+    let arms = "Point(serial, ..) => { self.say(&Pointed(serial, Vec::new())); return Ok(None); } \
+                Light(..) => return Ok(None),";
+    assert_eq!(code.matches(arms).count(), 1);
+}
