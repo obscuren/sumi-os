@@ -1297,6 +1297,134 @@ fn packed_rows_are_the_same_rows() {
 }
 
 #[test]
+fn only_the_page_looks_up_keys_in_the_original_rows() {
+    let t = shop();
+    for keep in [false, true] {
+        let sorted = Query {
+            first: PAGE,
+            keep,
+            ..largest(TOTAL)
+        };
+        let filtered = Query {
+            skip: 3,
+            first: 2,
+            keep,
+            ..filter(CUSTOMER, Test::Is, text("West Print"))
+        };
+        for q in [sorted, filtered] {
+            let mut engine = Engine::new(q.clone(), &t, &place(&t)).unwrap();
+            while !engine.step(&t, 1).unwrap() {}
+            let mut calls = Vec::new();
+            let (f, keys) = engine.end_with_keys(|at| {
+                calls.push(at);
+                Some(1040 + at as u64)
+            });
+            let page = f.page(&q);
+            assert_eq!(calls.len(), page.len());
+            if q.sort.is_some() {
+                assert_eq!(calls.len(), usize::from(PAGE));
+                assert_eq!(calls[..3], [3_671, 4, 11]);
+            } else {
+                assert_eq!(calls, [16, 21]);
+            }
+            assert_eq!(keys.as_slice().len(), page.len());
+            for (key, row) in keys.as_slice().iter().zip(page) {
+                assert_eq!(key.unwrap().to_string(), row[ORDER].text);
+            }
+            assert_eq!(f.kept, keep);
+            assert_eq!(f, ask(&t, &q).unwrap());
+        }
+    }
+}
+
+#[test]
+fn losing_the_kept_copy_preserves_only_the_requested_page_keys() {
+    let t = table((0..=ROWS as u64).map(|id| (id, "North", None)));
+    let q = Query {
+        first: 3,
+        skip: 5,
+        keep: true,
+        ..largest(ORDER)
+    };
+    let mut engine = Engine::new(q.clone(), &t, &place(&t)).unwrap();
+    while !engine.step(&t, 1000).unwrap() {}
+    let (found, keys) = engine.end_with_keys(|at| Some(at as u64));
+    found.answers(&q).unwrap();
+    assert!(found.complete && !found.kept);
+    assert_eq!(found.rows.len(), 3);
+    let expected = [5, 6, 7].map(|skip| Some((ROWS - skip) as u64));
+    assert_eq!(keys.as_slice(), expected);
+}
+
+#[test]
+fn missing_and_ambiguous_keys_leave_holes_in_the_page() {
+    let t = table([(1, "West Print", Some(100)); 7]);
+    let mut engine = Engine::new(all(), &t, &place(&t)).unwrap();
+    while !engine.step(&t, 2).unwrap() {}
+    let keys = [
+        Some(0),
+        Some(3),
+        None,
+        Some(4711),
+        Some(3),
+        Some(3),
+        Some(u64::MAX),
+    ];
+    let (found, page) = engine.end_with_keys(|at| keys[at]);
+    assert_eq!(
+        page.as_slice(),
+        [Some(0), None, None, Some(4711), None, None, Some(u64::MAX)]
+    );
+    assert!(!format!("{page:?}").contains("4711"));
+    // Nothing identifying the two rows is added to the old answer.
+    let wire = parts(&Ok(found)).unwrap();
+    assert_eq!(wire, parts(&ask(&t, &all())).unwrap());
+}
+
+#[test]
+fn a_table_without_public_columns_never_asks_for_keys() {
+    let t = Table {
+        columns: vec![],
+        rows: vec![vec![], vec![]],
+    };
+    let mut engine = Engine::new(all(), &t, &place(&t)).unwrap();
+    while !engine.step(&t, 1).unwrap() {}
+    let (found, keys) = engine.end_with_keys(|_| panic!("no public cells"));
+    assert!(keys.as_slice().is_empty());
+    assert!(found.check().is_err());
+}
+
+#[test]
+fn a_group_a_total_and_an_incomplete_search_have_no_row_keys() {
+    let t = shop();
+    for q in [
+        Query {
+            group: Some((id(CUSTOMER), Some(id(TOTAL)))),
+            ..all()
+        },
+        Query { first: 0, ..all() },
+        Query {
+            skip: 5_000,
+            ..all()
+        },
+        all(),
+        largest(TOTAL),
+    ] {
+        let mut engine = Engine::new(q.clone(), &t, &place(&t)).unwrap();
+        let partial = q.group.is_none() && q.first > 0 && q.skip == 0;
+        if partial {
+            assert!(!engine.step(&t, 5).unwrap());
+        } else {
+            while !engine.step(&t, 200).unwrap() {}
+        }
+        let (f, keys) = engine.end_with_keys(|_| panic!("no row to resolve"));
+        assert_eq!(f.complete, !partial);
+        assert!(keys.as_slice().is_empty());
+        f.answers(&q).unwrap();
+    }
+}
+
+#[test]
 fn packed_rows_come_beside_the_page() {
     let t = shop();
     let page = |q: &Query| {

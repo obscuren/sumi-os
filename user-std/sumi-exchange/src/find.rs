@@ -19,7 +19,7 @@ mod packed;
 mod parts;
 #[cfg(test)]
 mod tests;
-pub use engine::Engine;
+pub use engine::{Engine, PageKeys};
 pub use packed::Packed;
 pub use parts::{Assembler, PARTS, ROOM, parts};
 /// How many rows can be kept, how many groups there can be, and how far down a sorted list a page can end.

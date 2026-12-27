@@ -4,7 +4,7 @@
 //! never mixes two versions of them. A private column is not in it, so nobody can ask for that.
 use super::*;
 use crate::{
-    table::{CELL, Column, Rows, Version},
+    table::{CELL, Column, ROWS, Rows, Version},
     texts::clean,
 };
 use std::{cell::RefCell, rc::Rc, result};
@@ -29,6 +29,21 @@ impl Searched {
         let (table, key) = names.column(column)?;
         let at = self.columns.iter().position(|c| c.key == key)?;
         (table == self.id).then_some(at)
+    }
+
+    /// The lasting key at a source position in this search. Use the same
+    /// rows that supplied the cells, even if the table has since been sorted.
+    /// A search can reach past the last row that a person can scroll to.
+    /// Such a row has no target on screen.
+    ///
+    /// Check [`Tree::still`] before using the result. A key alone says
+    /// nothing about whether the table is still present or public.
+    pub fn row_key(&self, at: usize) -> Option<Id> {
+        (!self.columns.is_empty()
+            && at < ROWS
+            && at < self.rows.len()
+            && self.rows.version() == self.version)
+            .then(|| self.rows.key(at))
     }
 }
 impl find::Rows for Searched {

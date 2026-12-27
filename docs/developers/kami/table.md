@@ -571,7 +571,8 @@ A table of 50,000 rows is as quick to scroll as one of 5,000. It reads only what
   table has to look for the selected rows again, and asks for the keys of all rows.
 - **A change copies your list,** because the table still has the old one. So put changes that come
   soon after each other into one, and keep long texts in an `Rc<str>`.
-- More than 1,048,576 rows cannot be reached. Of those only the number is told.
+- People can scroll to the first 1,048,576 rows. A [search](#let-an-assistant-search-all-rows)
+  can still read later rows. Mark sensitive columns or the whole table private.
 
 Steps take longer with more rows only when the table gets new rows or another order, or when very
 many rows are selected. [Costs](../../internals/kami/rows-and-clicks.md#costs) has the times.
@@ -634,8 +635,8 @@ const TOTAL: u64 = 2;
 
 struct Bills {
     version: Version,
-    /// The customer, and the total in cents, if it is known by now.
-    list: Vec<(String, Option<i64>)>,
+    /// Order number, customer and total in cents if known.
+    list: Vec<(u64, String, Option<i64>)>,
 }
 impl Rows for Bills {
     fn len(&self) -> usize {
@@ -645,17 +646,17 @@ impl Rows for Bills {
         self.version
     }
     fn key(&self, at: usize) -> u64 {
-        at as u64 + 1
+        self.list[at].0
     }
     fn row(&self, at: usize) -> RowData {
-        let (customer, cents) = &self.list[at];
+        let (_, customer, cents) = &self.list[at];
         let total = cents.map(|c| format!("€ {}.{:02}", c / 100, c % 100));
         RowData::default()
             .cell(CUSTOMER, customer)
             .cell(TOTAL, total.unwrap_or("open".into()))
     }
     fn amount(&self, at: usize, column: u64) -> Option<i64> {
-        self.list[at].1.filter(|_| column == TOTAL)
+        self.list[at].2.filter(|_| column == TOTAL)
     }
 }
 fn columns() -> Vec<TableColumn> {
@@ -666,8 +667,28 @@ fn columns() -> Vec<TableColumn> {
     };
     vec![TableColumn::new(CUSTOMER, "Customer"), total]
 }
+
+fn main() {
+    let mut bills = Bills {
+        version: Version::new(),
+        list: vec![
+            (1045, "West Print".into(), Some(498_000)),
+            (4711, "West Print".into(), Some(498_000)),
+        ],
+    };
+    assert_eq!(bills.key(0), 1045);
+    bills.list.reverse();
+    assert_eq!(bills.key(0), 4711);
+    let columns = columns();
+    assert_eq!(bills.amount(0, columns[0].key), None);
+    assert_eq!(bills.amount(0, columns[1].key), Some(498_000));
+}
 ```
 
+- **Keep the order number with the row when you sort.** Both orders
+  show the same customer and total. Each keeps its own key even when
+  its place changes. Choose unique keys that are safe to share with
+  a reader of the window.
 - **An amount is a whole number of the smallest unit.** With `digits: 2` the value 131000 is 1,310.00. A
   number of pieces has `digits: 0` and the unit `""`.
 - `digits` is at most 6. The unit has at most 8 letters, so write "EUR" and not "€". With anything else it is as

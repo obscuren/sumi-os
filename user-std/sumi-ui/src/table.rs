@@ -21,7 +21,8 @@ use sumi_gfx::{
 
 /// How many columns a table has at most.
 pub const COLUMNS: usize = 16;
-/// How many rows of a table can be reached. Of more, only the number is told.
+/// How many rows a person can scroll to. Later rows count towards the
+/// total in a window description. A table search can still read them.
 pub const ROWS: usize = 1 << 20;
 /// How many bytes of a cell and of a column's name are used.
 pub(super) const CELL: usize = 1024;

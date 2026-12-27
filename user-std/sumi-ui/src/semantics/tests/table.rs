@@ -775,6 +775,132 @@ fn a_search_sees_what_the_window_tells() {
     assert_eq!(set(wide, first), Ok(()));
 }
 #[test]
+fn a_search_uses_the_keys_of_the_rows_it_started_with() {
+    let rows = Sold::new(1_040..6_040);
+    let mut t = window(rows.clone(), &[1_042, 4_711]);
+    t.focus(2).unwrap();
+    let mut names = Names::default();
+    let before = told(&t, &mut names);
+    let number = table(&before).id;
+    let search = t.searched(&names, number).unwrap();
+    let Subject::Items { items, .. } = &before.subject else {
+        panic!("no selected orders")
+    };
+    let visible = |key| before.nodes.iter().any(|n| n.key == Some(key));
+    assert!(visible(items[0].key));
+    assert!(!visible(items[1].key));
+    rows.asked.set(0);
+    assert_eq!(search.row_key(2), Some(items[0].key));
+    assert_eq!(search.row_key(3_671), Some(items[1].key));
+    assert_eq!(search.row_key(5_000), None);
+    assert_eq!(search.row_key(usize::MAX), None);
+    assert_eq!(rows.asked.get(), 0);
+    assert_eq!(told(&t, &mut names), before);
+
+    let sorted = Sold::with(rows.keys.iter().rev().copied(), rows.version);
+    t.table(2, columns(), sorted, picked(&[1_042, 4_711]), None)
+        .unwrap();
+    again(&mut t);
+    assert_eq!(t.still(&names, &search), Ok(()));
+    assert_eq!(search.row_key(3_671), Some(4_711));
+    let fresh = t.searched(&names, number).unwrap();
+    assert_eq!(fresh.row_key(1_328), Some(4_711));
+    assert_ne!(fresh.row_key(3_671), Some(4_711));
+}
+#[test]
+fn a_search_with_only_private_columns_has_no_row_targets() {
+    let mut columns = with_costs(true);
+    for column in &mut columns {
+        column.private = true;
+    }
+    let t = costs_window(columns, costs("secret"));
+    let mut names = Names::default();
+    let number = table(&told(&t, &mut names)).id;
+    let search = t.searched(&names, number).unwrap();
+    assert_eq!(search.row_key(0), None);
+}
+#[test]
+fn identical_public_cells_can_belong_to_different_orders() {
+    use sumi_exchange::find::{By, Engine, Query};
+    let columns = || {
+        let mut columns = with_costs(true);
+        columns[0].private = true;
+        columns
+    };
+    let mut orders = costs("private");
+    let rows = &mut Rc::get_mut(&mut orders).unwrap().rows;
+    rows[1].1 = Some(498_000);
+    rows[38].1 = Some(498_000);
+    let mut t = costs_window(columns(), orders.clone());
+    let mut names = Names::default();
+    let before = told(&t, &mut names);
+    let table = table(&before).id;
+    let total = before
+        .nodes
+        .iter()
+        .find(|n| n.role == Role::Header)
+        .unwrap();
+    assert_eq!(total.label, "Total");
+    let query = Query {
+        table,
+        sort: Some((By::Column(total.id), true)),
+        first: 2,
+        ..Query::default()
+    };
+    let search = t.searched(&names, table).unwrap();
+    let column = |id| search.place(&names, id);
+    let mut engine = Engine::new(query.clone(), &search, &column).unwrap();
+    assert!(!engine.step(&search, 1).unwrap());
+
+    // Reorder the view while the search is in progress.
+    let sorted = Rc::new(Costs {
+        version: orders.version,
+        prefix: orders.prefix.clone(),
+        rows: orders.rows.iter().rev().copied().collect(),
+    });
+    t.table(2, columns(), sorted, picked(&[2, 39]), None)
+        .unwrap();
+    again(&mut t);
+    let after_sort = told(&t, &mut names);
+    while !engine.step(&search, 1).unwrap() {}
+    t.still(&names, &search).unwrap();
+    let (found, keys) = engine.end_with_keys(|at| search.row_key(at));
+    found.answers(&query).unwrap();
+    assert_eq!(found.columns.len(), 1);
+    assert_eq!(found.rows[0], found.rows[1]);
+    assert_eq!(keys.as_slice(), [Some(2), Some(39)]);
+    assert_eq!(told(&t, &mut names), after_sort);
+}
+#[test]
+fn rows_past_the_scroll_limit_can_be_searched_but_have_no_target() {
+    use crate::table::ROWS;
+    use sumi_exchange::find::Rows as _;
+    struct Many(Version);
+    impl Rows for Many {
+        fn len(&self) -> usize {
+            ROWS + 1
+        }
+        fn version(&self) -> Version {
+            self.0
+        }
+        fn key(&self, at: usize) -> Id {
+            assert!(at < ROWS);
+            at as Id
+        }
+        fn row(&self, at: usize) -> RowData {
+            RowData::default().cell(ORDER, at.to_string())
+        }
+    }
+    let t = window(Rc::new(Many(Version::new())), &[]);
+    let mut names = Names::default();
+    let number = table(&told(&t, &mut names)).id;
+    let search = t.searched(&names, number).unwrap();
+    assert_eq!(search.cell(ROWS, 0).text, ROWS.to_string());
+    assert_eq!(search.row_key(0), Some(0));
+    assert_eq!(search.row_key(ROWS - 1), Some((ROWS - 1) as Id));
+    assert_eq!(search.row_key(ROWS), None);
+}
+#[test]
 fn a_search_finds_no_table_that_is_not_told() {
     let mut t = tree(
         (300, 200),
@@ -858,8 +984,10 @@ fn rows_that_change_in_place_are_changed() {
     let number = table(&told(&t, &mut names)).id;
     let found = t.searched(&names, number).unwrap();
     assert_eq!(t.still(&names, &found), Ok(()));
+    assert_eq!(found.row_key(0), Some(1));
     rows.0.set(Version::new());
     assert_eq!(t.still(&names, &found), Err(Refused::Changed));
+    assert_eq!(found.row_key(0), None);
 }
 /// The numbers of the columns rise in the order of the cells. A reader has nothing else to put them in that
 /// order, as those out of sight come last.

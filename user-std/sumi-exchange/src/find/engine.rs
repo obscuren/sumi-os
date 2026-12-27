@@ -6,7 +6,7 @@
 use super::*;
 use std::{
     cmp::Reverse,
-    collections::{BinaryHeap, hash_map::RandomState},
+    collections::{BTreeMap, BinaryHeap, hash_map::RandomState},
     hash::BuildHasher,
     result,
 };
@@ -329,6 +329,8 @@ impl Groups {
 struct Taken {
     page: std::ops::Range<usize>,
     given: Vec<Vec<Cell>>,
+    /// Original positions of just the rows in `given`. Groups have an empty page here.
+    sources: Vec<usize>,
     /// All of them, as long as they are wanted and not too many.
     kept: Option<Packed>,
     room: usize,
@@ -337,8 +339,9 @@ impl Taken {
     fn wants(&self, nth: usize) -> bool {
         self.kept.is_some() || self.page.contains(&nth)
     }
-    fn take(&mut self, nth: usize, row: Vec<Cell>) {
+    fn take(&mut self, nth: usize, source: usize, row: Vec<Cell>) {
         if self.page.contains(&nth) {
+            self.sources.push(source);
             self.given.push(row.clone())
         }
         let Some(kept) = &mut self.kept else { return };
@@ -426,6 +429,26 @@ pub struct Engine {
     over: bool,
     refused: Option<Refused>,
 }
+
+/// Row keys for the immediate page of a search in a live table.
+/// Separate from [`Found`] so they never go into the rows kept for another search.
+pub struct PageKeys(Vec<Option<u64>>);
+
+impl PageKeys {
+    /// In [`Found::page`] order. An absent key or one repeated on the page
+    /// leaves an empty slot. An incomplete search, a grouping or a table
+    /// with no public columns gives no keys.
+    pub fn as_slice(&self) -> &[Option<u64>] {
+        &self.0
+    }
+}
+
+impl fmt::Debug for PageKeys {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("PageKeys").field(&self.0.len()).finish()
+    }
+}
+
 impl Engine {
     /// `column` gives the place of a column in [`Rows::columns`] by its number in the question.
     pub fn new(
@@ -506,6 +529,7 @@ impl Engine {
                 // Of groups all are kept.
                 page: if groups.is_some() { 0..0 } else { page },
                 given: Vec::new(),
+                sources: Vec::new(),
                 kept: (q.keep || groups.is_some()).then(|| Packed::new(width)),
                 room: ROOM - HEAD,
             },
@@ -630,7 +654,7 @@ impl Engine {
                 }
             }
         } else if self.taken.wants(nth) {
-            self.taken.take(nth, line.all())
+            self.taken.take(nth, at, line.all())
         }
         Ok(())
     }
@@ -707,7 +731,7 @@ impl Engine {
             }
             None => Line::new(rows, &self.columns, at).all(),
         };
-        self.taken.take(self.read, row);
+        self.taken.take(self.read, at, row);
         if self.groups.is_some() && self.taken.kept.is_none() {
             return Err(Refused::TooManyGroups);
         }
@@ -723,8 +747,35 @@ impl Engine {
         }
         found
     }
-    /// The same, for whoever keeps the rows in its own process: all of them are apart if they are kept, and
-    /// [`Found::rows`] has only the page.
+    /// Like [`end`](Self::end), with the lasting keys of the requested page.
+    /// `key` gets positions in the original rows passed to [`step`](Self::step),
+    /// at most [`PAGE`] times. Look them up in that same snapshot. Return
+    /// `None` if a row cannot be a target. Check uniqueness again in the
+    /// live table before pointing, as a second row may be outside the page.
+    pub fn end_with_keys(mut self, mut key: impl FnMut(usize) -> Option<u64>) -> (Found, PageKeys) {
+        let sources = std::mem::take(&mut self.taken.sources);
+        let refused = self.refused.is_some();
+        let found = self.end();
+        if refused || !found.complete || found.columns.is_empty() {
+            return (found, PageKeys(Vec::new()));
+        }
+        let mut keys = Vec::with_capacity(sources.len());
+        let mut seen = BTreeMap::new();
+        for at in sources {
+            let mut value = key(at);
+            // Clear both occurrences. Remember even an ambiguous key so a
+            // third occurrence cannot become a target.
+            if let Some(old) = value.and_then(|k| seen.insert(k, keys.len())) {
+                keys[old] = None;
+                value = None;
+            }
+            keys.push(value);
+        }
+        (found, PageKeys(keys))
+    }
+
+    /// Like [`end`](Self::end), for a caller that keeps rows in its own
+    /// process. Kept rows come separately and [`Found::rows`] has only the page.
     pub fn end_packed(self) -> (Found, Option<Packed>) {
         // A page that was read is right, also if there was no time for the rest that was to be kept.
         let paged = |order: &Vec<usize>| self.read >= self.taken.page.end.min(order.len());

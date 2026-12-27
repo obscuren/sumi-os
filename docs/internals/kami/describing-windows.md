@@ -542,6 +542,40 @@ keys it keeps to sort rows. If collecting all matches would pass that limit, it 
 retains only the best rows through the end of the requested page. Even that can be too much when
 `skip` is large. Then the search stops as it would at the time limit, without a sorted page or totals.
 
+### Which order did a search find?
+
+Suppose two orders have identical public cells. Both are for West Print
+and both cost €4,980. Sorting by amount brings them to the top. Even
+the entire text of either row cannot tell you which order it is.
+
+1. The app supplies a [lasting key](../../developers/kami/table.md#let-an-assistant-search-all-rows)
+   for each row. A visible row for order 4711 carries its key in the
+   description. If the order fits in the selection description, it carries
+   the same key there even after the person scrolls past it.
+2. A search holds the rows it started with. Suppose those rows start at
+   order 1040 and increase by one. Order 4711 is at source index 3671.
+   If the app reverses all 5,000 rows, the order is now at index 1328.
+   Looking up 3671 in the new view would give the wrong key. A change
+   of order alone preserves the table version.
+3. Inside the app, `Engine::end_with_keys` can resolve the source indices of
+   just the requested page. Give it `|at| search.row_key(at)` with the same
+   `Searched` that supplied the cells. Check `Tree::still` before using the
+   result. A new version, a missing table or a private table invalidates the
+   search. Looking up the key in the original rows reads no cells.
+
+The keys are separate from the answer. A complete ungrouped page can
+have up to 50 entries. An unreachable row or a key repeated on the page
+leaves an empty slot. The next row keeps its place. Groups, totals,
+partial results and tables with no public columns supply no targets.
+Even when a search keeps all matches,
+only its immediate page can have keys. Searching the kept cells later
+cannot recover the keys. The ordinary `SFA1` reply carries no keys.
+
+This is a local lookup. A key alone cannot tell a reader whether a
+row still exists, whether it is unique outside this page or whether
+the reader may access the window. See [D7u](../../invariants.md)
+and the [tests for visible and selected rows](../../../user-std/sumi-ui/src/semantics/tests/table.rs).
+
 ### Texts
 
 Every text comes from the app, or from whoever it got it from. `text` prints it in quotes
