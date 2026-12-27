@@ -106,6 +106,12 @@ pub(in crate::driver) struct Clients {
     reads: Reads,
 }
 impl Clients {
+    pub(in crate::driver) fn can_describe(&self, child: &ChildJob) -> bool {
+        self.clients
+            .get(&child.instance)
+            .is_some_and(|c| c.peer == peer(child) && self.reads.can_describe(c.peer))
+    }
+
     pub(super) fn terminals(&self) -> impl Iterator<Item = Instance> + '_ {
         self.clients
             .iter()

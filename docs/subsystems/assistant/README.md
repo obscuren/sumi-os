@@ -41,8 +41,9 @@ model runs on a server, and an administrator says which servers may be asked.
   it offers eight tools. Open **Skills** under the assistant's name to see which recipes
   the model can read. Each [personal recipe](../../reference/assistant/skill-file.md)
   starts off. The desktop reads its file so the person can review
-  the exact text before choosing **Turn on**. A recipe gives instructions
-  and grants no rights. See
+  the exact text before choosing **Turn on**. [App recipes](../../reference/assistant/skill-file.md#app-bundles)
+  travel as quoted data after a successful look into a labelled window.
+  A recipe grants no rights. See
   [the model checks](../../engineering/assistant/model-checks.md) for the guest runs.
   A new QEMU run disk enables tools for its `mac` model. On an older disk,
   check the model's `tools` setting. The page for

@@ -98,6 +98,8 @@ pub struct ChildJob {
     /// The runner and its whole job end with this instance.
     pub commands: Option<crate::driver::commands::Channel>,
     pub skills: Option<crate::driver::recipes::Channel>,
+    /// Optional untrusted recipes bound to this installation at launch.
+    pub recipes: Option<appd::recipes::Bundle>,
     // Dropped before the app's job and process handle.
     _ending: Ending,
     pub bookmark: Option<[u8; 32]>,
@@ -512,6 +514,7 @@ impl ChildJob {
         let this = Self {
             commands,
             skills,
+            recipes: None,
             _ending: Ending {
                 process: proc,
                 pid: p.pid,

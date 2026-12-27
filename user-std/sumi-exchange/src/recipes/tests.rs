@@ -1,12 +1,14 @@
 use super::*;
 
 #[test]
-fn the_only_argument_is_a_single_recipe_name() {
+fn each_source_has_exactly_its_own_bounded_arguments() {
     let longest = "a".repeat(64);
     for request in [
         Request::List,
         Request::Read("a-b2"),
         Request::Read(&longest),
+        Request::AppList(1, u64::MAX),
+        Request::AppRead(u64::MAX, 1, &longest),
     ] {
         let mut bytes = request.encode().unwrap();
         assert!(bytes.len() <= REQUEST_MAX);
@@ -34,13 +36,33 @@ fn the_only_argument_is_a_single_recipe_name() {
         &"a".repeat(65),
     ] {
         assert!(Request::Read(bad).encode().is_none());
+        assert!(Request::AppRead(1, 2, bad).encode().is_none());
         let mut forged = b"SKR1".to_vec();
         forged.push(bad.len() as u8);
         forged.extend_from_slice(bad.as_bytes());
         assert!(Request::decode(&forged).is_none());
+        let mut app = b"SAR1".to_vec();
+        app.extend_from_slice(&[1; 16]);
+        app.extend_from_slice(&forged[4..]);
+        assert!(Request::decode(&app).is_none());
     }
     assert!(Request::decode(b"SKR1\x01\xff").is_none());
     assert!(Request::decode(b"SKL2").is_none());
+}
+
+#[test]
+fn an_app_recipe_needs_a_generation_and_a_window() {
+    for (g, w) in [(0_u64, 1_u64), (1, 0), (0, 0)] {
+        assert!(Request::AppList(g, w).encode().is_none());
+        assert!(Request::AppRead(g, w, "x").encode().is_none());
+        let mut forged = b"SAL1".to_vec();
+        forged.extend_from_slice(&g.to_le_bytes());
+        forged.extend_from_slice(&w.to_le_bytes());
+        assert!(Request::decode(&forged).is_none());
+        forged[..4].copy_from_slice(b"SAR1");
+        forged.extend_from_slice(b"\x01x");
+        assert!(Request::decode(&forged).is_none());
+    }
 }
 
 #[test]

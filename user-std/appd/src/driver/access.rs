@@ -297,6 +297,11 @@ impl Driver {
                 bookmark = Some(id);
             }
         }
+        let recipes = if let Some(root) = root.as_ref().filter(|_| window.is_some()) {
+            self.pin_recipes(raw(root), &entry, &subject, until)
+        } else {
+            None
+        };
         let mut child = ChildJob::interactive(
             self.parent,
             program,
@@ -314,6 +319,7 @@ impl Driver {
             },
         )?;
         child.scratch = Some(scratch);
+        child.recipes = recipes;
         child.watch(raw(&self.port), true)?;
         if let (Some(d), Some(end)) = (&mut self.desktop, exchange) {
             d.clients.attach_application(&child, raw(&self.port), end)?;

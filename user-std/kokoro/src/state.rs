@@ -181,6 +181,8 @@ pub struct Kokoro {
     pub(crate) online: Online,
     /// Sealed recipes and the personal approvals of this process.
     skills: Skills,
+    /// Fixed desktop capability. The app recipes themselves belong to a single question.
+    app_skills: bool,
     /// After withdrawal the old turns stay on screen. Even their answers
     /// could quote the file, so no part of this conversation can go again.
     needs_new: bool,
@@ -298,6 +300,9 @@ enum How {
 impl Drop for Asked {
     /// Whoever leaves the question ends it. If the answer is over already, this does nothing.
     fn drop(&mut self) {
+        if let How::Tools(search) = &self.how {
+            search.cancel_app_read();
+        }
         self.stop.stop();
     }
 }
@@ -313,6 +318,26 @@ impl Kokoro {
 
     pub(crate) fn skills(&self) -> &Skills {
         &self.skills
+    }
+
+    pub(crate) fn enable_app_skills(&mut self) {
+        if self.tickets == 0 {
+            self.app_skills = true;
+        }
+    }
+
+    /// An explicit visit to Skills can ask the broker about the current label.
+    /// This does not issue names or add anything to a future model request.
+    pub(crate) fn app_recipe_windows(&self) -> Vec<WindowRow> {
+        self.shown
+            .iter()
+            .filter(|shown| {
+                self.app_skills && shown.tools.is_some() && shown.windows.no_list.is_none()
+            })
+            .flat_map(|shown| shown.windows.nameable())
+            .filter(|row| crate::app_skills::eligible(row))
+            .cloned()
+            .collect()
     }
 
     pub(crate) fn can_use_skills(&self) -> bool {
@@ -408,6 +433,7 @@ impl Kokoro {
     pub fn behind(&mut self) {
         self.in_front = false;
         if let Some((search, turn)) = self.search() {
+            search.cancel_app_read();
             search.shows_wait(false, &mut turn.steps);
         }
     }
@@ -551,6 +577,7 @@ impl Kokoro {
             // Only the reviewed catalogue belongs to the process. The read budget,
             // shared data and web approvals belong to the question or conversation.
             skills: std::mem::take(&mut self.skills),
+            app_skills: self.app_skills,
             open: self.open,
             in_front: self.in_front,
             // What still comes for the old one must not fit the new one.
@@ -739,6 +766,11 @@ impl Kokoro {
             return Vec::new();
         }
         let available = steps::offered(web, commands, &self.skills);
+        let available = if self.app_skills {
+            available.with_app_skills()
+        } else {
+            available
+        };
         if self.available != available
             && let Some(shown) = &mut self.shown
             && let (Some(tools), Ok(model)) = (&mut shown.tools, &shown.model)
@@ -1028,6 +1060,27 @@ impl Kokoro {
             return Vec::new();
         }
         self.ran(|search, _, steps| search.command_answer(answer, steps))
+    }
+
+    pub(crate) fn app_stop(&self, ticket: Ticket) -> Option<Stop> {
+        let Step::Asked(asked) = &self.step else {
+            return None;
+        };
+        let How::Tools(search) = &asked.how else {
+            return None;
+        };
+        if asked.ticket != ticket {
+            return None;
+        }
+        search.app_stop().cloned()
+    }
+
+    /// Answer a bundle lookup. Losing focus while the broker works discards the reply.
+    pub fn app_skills(&mut self, ticket: Ticket, files: Vec<sumi_ai::AppSkill>) -> Vec<Act> {
+        if self.app_stop(ticket).is_none() {
+            return Vec::new();
+        }
+        self.ran(|search, front, steps| search.app_skills(files, front, steps))
     }
 
     /// The desktop has answered the step that runs, and `takes` has the answer.
@@ -1457,10 +1510,15 @@ impl Kokoro {
                 files,
                 self.available,
             );
-            let Some((search, next)) = begun else {
+            let Some((mut search, next)) = begun else {
                 self.say([NO_CODE.into(), NOTHING_SENT.into()]);
                 return Vec::new();
             };
+            if self.available.has_app_skills()
+                && let Some(seed) = (self.random.0)()
+            {
+                search.app_catalogue = Some(crate::app_skills::Catalogue::new(seed, &self.skills));
+            }
             (How::Tools(Box::new(search)), next)
         } else {
             let hiding = Hiding::new(Some(code.clone()));

@@ -36,7 +36,7 @@ pub(super) fn walk() -> Vec<Act> {
         pause(REST),
         key("sendkey end"),
         key("sendkey ret"),
-        heard("; Skills open"),
+        heard("; Skills open; App skills available"),
         pause(2 * REST),
         See("skills", vec![Colour(SMALL.point((10, 200)), SHEET)]),
         key("sendkey esc"),
@@ -76,7 +76,7 @@ mod tests {
             "1.2  llmfake  answered a call, 8 tools, 0 results",
             "1.3  llmfake  answered a result, 8 tools, 1 results",
             "1.4  llmfake  an answer is over after 1 step",
-            "1.45  llmfake  kept what Kokoro shows; Skills open",
+            "1.45  llmfake  kept what Kokoro shows; Skills open; App skills available",
             "1.5  windowd  size=500x400 serial=1",
             "1.6  windowd  retired launch 8",
         ];

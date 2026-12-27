@@ -1,6 +1,6 @@
 ---
 title: SKILL.md for Kokoro
-description: Folder and file names, byte limits, approval lifetime and model access for system and personal skills.
+description: File names, byte limits, approval lifetime and model access for system, personal and app skills.
 audience: reference
 subsystem: assistant
 topic: skill-file
@@ -8,6 +8,15 @@ status: current
 verified_at: "c2ff0f40394ac78debc22aae995473ac20c34f75"
 order: 16
 sources:
+  - apps/Shop/skills/order-note/SKILL.md
+  - xtask/src/sdk/package.rs
+  - user-std/appd/src/recipes/bundle.rs
+  - user-std/appd/src/driver/access.rs
+  - user-std/kokoro/src/app_skills.rs
+  - user-std/kokoro/src/tests/app_skills.rs
+  - frameworks/ai/src/tools.rs
+  - frameworks/ai/src/seen.rs
+  - frameworks/ai/src/looking.rs
   - user-std/kokoro/src/tests/panel/personal.rs
   - frameworks/ai/src/conversation.rs
   - frameworks/ai/src/input.rs
@@ -41,6 +50,7 @@ The [terminal command](ask-command.md) offers no tools.
 | --- | --- | --- |
 | `/sys/share/skills/<name>/SKILL.md` | Kokoro reads the sealed catalogue at startup | On with a valid catalogue and a model that supports tools |
 | `~/.config/sumi/skills/<name>/SKILL.md` | The session broker (`appd`) reads the signed-in user's file for the sealed assistant | Off until [review and approval](../../users/assistant/asking-a-model.md#use-a-personal-skill) |
+| `<bundle>.app/skills/<name>/SKILL.md` | `appd` checks the installed bundle of the running application | Available as outside text after a successful `look` into that window |
 
 ## Syntax and limits
 
@@ -65,11 +75,13 @@ Use a short heading.
 
 Use ordinary visible text. The parser rejects a file if filtering
 controls or hidden characters would change it. Tabs in the body and
-LF are allowed. A file containing model control signs such as
-`<tool_call>` is invalid. The personal parser also rejects function
+LF are allowed. A system or personal file containing model control
+signs such as `<tool_call>` is invalid. The personal parser also rejects function
 and parameter signs such as `<function=skill>` and encoded tool signs
 such as `\u{3c}tool_call>`. See the [sign checks](../../../frameworks/ai/src/conversation.rs)
 and [file parser](../../../frameworks/ai/src/skills.rs).
+App recipes use the same syntax and byte limits. The assistant neutralises
+tool signs and quotes the text before sending it.
 
 ## Personal folder lookup
 
@@ -86,6 +98,19 @@ off. **Refresh** repeats discovery.
 See [the private channel](../../internals/assistant/personal-skills.md#the-private-messages)
 for the read and timeout behavior.
 
+## App bundles
+
+The [packager](../../../xtask/src/sdk/package.rs) accepts an optional
+`skills/` beside `app.toml`. Use up to 24 folders with valid names and
+one regular file named `SKILL.md` per folder. Links, extra files and
+oversized files fail packaging. The assistant checks the file contents
+separately. See the [Print Shop example](../../../apps/Shop/skills/order-note/SKILL.md).
+
+At launch the desktop records the identity and digest of each available
+recipe in that installed copy. A changed or replaced file cannot supply
+new steps to that instance. Close the app and reopen it after an update.
+A failed check or an unavailable catalogue leaves the app usable.
+
 ## Which text the model receives
 
 The combined catalogue has room for 24 different names. A personal
@@ -93,11 +118,20 @@ recipe cannot replace a system recipe. If the system catalogue is
 malformed, Kokoro discards that catalogue as a unit. The desktop
 assistant can still use its other tools.
 
-With tools enabled, each request includes the names and descriptions
-of the enabled recipes. A successful `skill(name)` call returns the
-source, name and instructions. The limit of two successful reads per
-question includes both sources and all batches of calls. An unknown
-name cannot cause a file lookup.
+With tools enabled, each request includes names and descriptions from
+the system and approved personal catalogue. Remaining places go to app
+recipes in lookup order. The first request and the window list include
+no app recipes. A successful `look` can include quoted names and
+descriptions for that window. The window contents come first. Only
+complete recipe lines that fit in the result supply IDs.
+The model calls `skill(name)` with the
+generated ID shown in the result. The ID lasts for one question and
+cannot replace a system or personal name.
+
+A successful call returns the requested steps, quoted as outside text
+for an app. The normal tool result limit can cut off long quoted lines.
+Two successful reads per question cover all sources and batches of calls.
+An unknown name cannot cause a file lookup.
 
 ## Approval lifetime
 

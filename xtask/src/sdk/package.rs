@@ -179,6 +179,7 @@ pub(super) fn collect(
     executable(guest, &bytes)?;
     let mut files = vec![("app.toml".into(), source), (app.executable, bytes)];
     resources(project, app.icon.as_deref(), &mut files)?;
+    files.extend(crate::image::skills::bundle(project)?);
     files[2..].sort_by(|a, b| a.0.cmp(&b.0));
     Ok(files)
 }
@@ -248,6 +249,7 @@ fn replaceable(dest: &Path, name: &str, source: &[u8]) -> Result<bool, String> {
     }
     // Apply the same resource limits and reject links before removing an old tree.
     resources(dest, old.icon.as_deref(), &mut Vec::new())?;
+    crate::image::skills::bundle(dest)?;
     for path in [dest.to_owned(), dest.join("bin")] {
         if !path.symlink_metadata().is_ok_and(|m| m.is_dir()) {
             return Err("invalid bundle directory".into());
@@ -257,7 +259,7 @@ fn replaceable(dest: &Path, name: &str, source: &[u8]) -> Result<bool, String> {
             let file = entry.file_name();
             let kind = entry.file_type().map_err(|e| e.to_string())?;
             let valid = if path == dest {
-                kind.is_dir() && (file == "resources" || file == "bin")
+                kind.is_dir() && (file == "resources" || file == "bin" || file == "skills")
                     || kind.is_file()
                         && (file == "app.toml"
                             || old.icon.as_ref().is_some_and(|icon| file == icon.as_str()))
@@ -369,6 +371,36 @@ icon="resources/icon.svg"
             .unwrap();
         assert!(resources(&tmp.0, None, &mut Vec::new()).is_err());
     }
+    #[test]
+    fn bundle_skills_follow_the_checked_project_and_never_replace_other_files() {
+        let tmp = Stage::new(&std::env::temp_dir()).unwrap();
+        let root = &tmp.0;
+        let bin = root.join("notes");
+        let out = root.join("out");
+        let run = || publish(root, "notes", &bin, &out, Guest::X86);
+        fs::write(&bin, pie()).unwrap();
+        fs::write(root.join("app.toml"), SOURCE).unwrap();
+        fs::create_dir(root.join("resources")).unwrap();
+        fs::write(root.join("resources/icon.svg"), "icon").unwrap();
+        let dir = "skills/summarize";
+        fs::create_dir_all(root.join(dir)).unwrap();
+        let file = format!("{dir}/SKILL.md");
+        let recipe = "---\nname: summarize\ndescription: Help with notes.\n---\nCount words.\n";
+        fs::write(root.join(&file), recipe).unwrap();
+        let app = run().unwrap();
+        assert_eq!(fs::read_to_string(app.join(&file)).unwrap(), recipe);
+        fs::write(root.join(&file), recipe.replace("words", "lines")).unwrap();
+        run().unwrap();
+        assert_eq!(
+            fs::read_to_string(app.join(&file)).unwrap(),
+            recipe.replace("words", "lines")
+        );
+        let unrelated = app.join(dir).join("draft");
+        fs::write(&unrelated, "keep").unwrap();
+        assert!(run().is_err());
+        assert_eq!(fs::read_to_string(&unrelated).unwrap(), "keep");
+    }
+
     #[test]
     fn only_validated_files_are_published() {
         let tmp = Stage::new(&std::env::temp_dir()).unwrap();

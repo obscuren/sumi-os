@@ -3568,7 +3568,7 @@ fn a_box_stays_as_it_was_clicked_while_kokoro_looks() {
 
 const MAIN: &str = include_str!("../main.rs");
 const RECIPES: &str = include_str!("../recipes.rs");
-const SOURCES: [&str; 13] = [
+const SOURCES: [&str; 17] = [
     MAIN,
     include_str!("../lib.rs"),
     include_str!("../shown.rs"),
@@ -3582,6 +3582,10 @@ const SOURCES: [&str; 13] = [
     include_str!("../slip.rs"),
     include_str!("../online.rs"),
     RECIPES,
+    include_str!("../app_skills.rs"),
+    include_str!("../personal.rs"),
+    include_str!("../view/skills.rs"),
+    include_str!("../window/personal.rs"),
 ];
 
 /// A source without its comments.

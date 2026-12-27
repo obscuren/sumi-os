@@ -310,6 +310,12 @@ must fit appd's 8 MiB launch limit. Rebuilding replaces the previous
 output for the same application only after validation. If you change
 the application ID, move the old output aside first.
 
+To supply advice for Kokoro, put an optional
+[`skills/<name>/SKILL.md`](reference/assistant/skill-file.md#app-bundles)
+beside `app.toml` in the project. Each of up to 24 folders holds only
+its recipe. The packager keeps these separate from `resources/`.
+Installing a recipe gives the app no additional permissions.
+
 ### Build a Kami form
 
 Use `MenuBar::item` for the menus in a `MenuBar`. Bind each `Checkbox` to a
@@ -886,7 +892,9 @@ page](users/assistant/asking-a-model.md#the-window-of-kokoro) says how to use it
 Open **Skills** under the assistant's name to see the recipes that
 came with Sumi and [review a personal recipe](users/assistant/asking-a-model.md#use-a-personal-skill).
 The desktop reads the file on the user's behalf. Kokoro cannot browse
-the user's home.
+the user's home. An **App** recipe can reach the model only after it
+looks inside that app's window. Remove the window before asking to
+exclude the recipe too.
 
 **This is new.** On 25 December 2026 `kokoro-check` passed on x86 and aarch64, in QEMU: it came down as one line, was
 moved to a window, and went back to the top when that was closed. A question was asked in the panel, its edge was dragged up while the
@@ -963,7 +971,7 @@ They use separate disks and never load `conf/accounts.local`.
 |---|---|
 | `cargo xtask applications-check --arch aarch64` | Eight boots at 8 GiB covering installation, exchange, consent, two accounts, catalogue overflow, replacement, policy write failure, a window that gets no memory for a bigger picture (the test app `Full`), and logout under a desktop volume quota. Repeat with `x86_64` |
 | `cargo xtask elements-check` | Print Shop, a test app of Kami, used by keys alone and by mouse alone at 1280x800 and 1920x1200. [How it works and what it shows](engineering/kami/element-checks.md) |
-| `cargo xtask kokoro-check` | Kokoro, the assistant, with a fake model that keeps each question. It opens Kokoro, which reads the terminal's window, also when it comes back to the front, and shows that this asks nothing. Then it asks a question in the panel, closes the panel while the answer runs, and finds the answer when it opens again. It also types `te` and Enter at once after Super+Space, which has to open a terminal. The model lists windows and looks into one that is covered. The check continues with table results, CSV offers, web approvals, calculations, system and personal skills and the chosen name. [Follow the guest check](engineering/assistant/model-checks.md#kokoro-check) |
+| `cargo xtask kokoro-check` | Kokoro, the assistant, with a fake model that keeps each question. It opens Kokoro, which reads the terminal's window, also when it comes back to the front, and shows that this asks nothing. Then it asks a question in the panel, closes the panel while the answer runs, and finds the answer when it opens again. It also types `te` and Enter at once after Super+Space, which has to open a terminal. The model lists windows and looks into one that is covered. The check continues with table results, CSV offers, web approvals, calculations, system, app and personal skills, and the chosen name. [Follow the guest check](engineering/assistant/model-checks.md#kokoro-check) |
 | `cargo xtask starter-check` | Three boots with a login: with Kokoro, which waits closed, opens with Super+Space, starts a terminal, and is ended with `tell` so that the launcher comes. Closing the launcher starts a new Kokoro, and that one, which nobody opened, does not hold up the log-out. Then without `Kokoro.app`, where a command from the launcher has to be a line in a terminal that has not run; and with a Kokoro that hangs, so that the launcher has to come in its place. The first boot leaves `processes.png` with the output of `ps -a`, which has the memory of Kokoro. All three passed on x86 and aarch64 on 26 December 2026 |
 | `cargo xtask open-check --arch aarch64` | Two boots of one disposable disk. They type the commands of [the install guide](users/applications/install-apps.md) that install and replace an app, for everybody and for the user alone, and the one that removes it for everybody. They also cover `open` with a choice between two apps, an older home, what `open`, `tell` and `security` refuse, and a lock during a permission question. Repeat with `x86_64` |
 | `cargo xtask desktop --login --headless` | Authentication, real shell, two users, five text logins, console link, reboot and restore |

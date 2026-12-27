@@ -8,7 +8,7 @@ pub mod client;
 pub const MAX: usize = 24;
 pub const FILE_MAX: usize = 8192 + 256;
 const NAME_MAX: usize = 64;
-pub const REQUEST_MAX: usize = 5 + NAME_MAX;
+pub const REQUEST_MAX: usize = 4 + 16 + 1 + NAME_MAX;
 pub const REPLY_MAX: usize = 6 + FILE_MAX;
 const _: () = assert!(5 + MAX * (1 + NAME_MAX) <= REPLY_MAX);
 
@@ -45,27 +45,62 @@ fn take_name<'a>(b: &mut &'a [u8]) -> Option<&'a str> {
 pub enum Request<'a> {
     List,
     Read(&'a str),
+    /// Window generation and launch number, both from a checked window row.
+    AppList(u64, u64),
+    AppRead(u64, u64, &'a str),
 }
 
 impl<'a> Request<'a> {
-    pub fn encode(self) -> Option<Vec<u8>> {
+    pub fn target(self) -> Option<(u64, u64)> {
         match self {
-            Self::List => Some(b"SKL1".to_vec()),
-            Self::Read(name) => {
-                let mut b = b"SKR1".to_vec();
-                put_name(&mut b, name)?;
-                Some(b)
-            }
+            Self::List | Self::Read(_) => None,
+            Self::AppList(g, w) | Self::AppRead(g, w, _) => Some((g, w)),
         }
     }
 
-    pub fn decode(b: &'a [u8]) -> Option<Self> {
-        if b == b"SKL1" {
-            return Some(Self::List);
+    pub fn encode(self) -> Option<Vec<u8>> {
+        let tag = match self {
+            Self::List => b"SKL1",
+            Self::Read(_) => b"SKR1",
+            Self::AppList(..) => b"SAL1",
+            Self::AppRead(..) => b"SAR1",
+        };
+        let mut b = tag.to_vec();
+        if let Some((g, w)) = self.target() {
+            if g == 0 || w == 0 {
+                return None;
+            }
+            b.extend_from_slice(&g.to_le_bytes());
+            b.extend_from_slice(&w.to_le_bytes());
         }
-        let mut rest = b.strip_prefix(b"SKR1")?;
-        let name = take_name(&mut rest)?;
-        rest.is_empty().then_some(Self::Read(name))
+        if let Self::Read(name) | Self::AppRead(_, _, name) = self {
+            put_name(&mut b, name)?;
+        }
+        Some(b)
+    }
+
+    pub fn decode(b: &'a [u8]) -> Option<Self> {
+        let (tag, mut rest) = b.split_first_chunk::<4>()?;
+        let request = match tag {
+            b"SKL1" => Self::List,
+            b"SKR1" => Self::Read(take_name(&mut rest)?),
+            b"SAL1" | b"SAR1" => {
+                let (g, after) = rest.split_first_chunk::<8>()?;
+                let (w, after) = after.split_first_chunk::<8>()?;
+                let (g, w) = (u64::from_le_bytes(*g), u64::from_le_bytes(*w));
+                if g == 0 || w == 0 {
+                    return None;
+                }
+                rest = after;
+                if tag == b"SAL1" {
+                    Self::AppList(g, w)
+                } else {
+                    Self::AppRead(g, w, take_name(&mut rest)?)
+                }
+            }
+            _ => return None,
+        };
+        rest.is_empty().then_some(request)
     }
 }
 

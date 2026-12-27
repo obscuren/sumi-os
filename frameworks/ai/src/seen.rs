@@ -13,8 +13,8 @@ use sumi_exchange::wire::ReadError;
 use sumi_proto::llm::seen;
 
 use crate::context::{BEGIN, END, short};
-use crate::looking::{RESULT, cut};
-use crate::{Code, Names, Outcome, Target};
+use crate::looking::{CUT, RESULT, cut};
+use crate::{AppSkill, Code, Names, Outcome, Skills, Target};
 
 /// So many rows of a table are told.
 const ROWS: usize = 20;
@@ -52,16 +52,50 @@ pub fn look(
     names: &mut Names,
     code: &Code,
 ) -> String {
+    look_with_skills(app, title, window, what, names, code, &[])
+}
+
+/// A [look] with quoted app recipe names and summaries for this window.
+/// Generate unique IDs per question, counting them with the trusted
+/// catalogue towards [Skills::MAX]. Check [AppSkill::was_listed] on the
+/// final result before accepting a request for an ID.
+#[must_use]
+pub fn look_with_skills(
+    app: &str,
+    title: &str,
+    window: usize,
+    what: &Snapshot,
+    names: &mut Names,
+    code: &Code,
+    entries: &[(&str, &AppSkill)],
+) -> String {
     let (app, title) = (short(app).0, short(title).0);
-    let mut write = |what: &Snapshot| {
-        let text = inside(&app, &title, window, what, names);
-        [&code.write(BEGIN), &text, code.write(END).trim_end()].concat()
-    };
-    let mut text = write(what);
-    if text.len() > RESULT && what.check().is_ok() {
-        text = write(&in_view(what));
+    let begin = code.write(BEGIN);
+    let end = code.write(END);
+    let end = end.trim_end();
+    let room = RESULT - begin.len() - end.len();
+    let mut body = inside(&app, &title, window, what, names);
+    if body.len() > room && what.check().is_ok() {
+        body = inside(&app, &title, window, &in_view(what), names);
     }
-    cut(&text, RESULT)
+    // Fit the window first and reserve the line that says the recipe
+    // list was cut. Looking can still shorten the whole result to fit
+    // the remaining budget for the question.
+    if !entries.is_empty()
+        && entries.len() <= Skills::MAX
+        && body.len() + CUT.len() + 1 <= room
+        && what.check().is_ok()
+    {
+        for (alias, skill) in entries {
+            if let Some(line) = skill.listing(alias, code) {
+                body.push_str(&line);
+                if body.len() > room {
+                    break;
+                }
+            }
+        }
+    }
+    cut(&[&begin, &body, end].concat(), RESULT)
 }
 
 /// Why there is nothing to tell of a window, as the outcome of a look. None of it is the model's mistake: it

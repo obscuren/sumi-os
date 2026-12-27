@@ -2,9 +2,11 @@
 //! the page that was on screen. Only a fresh read of that same file can add
 //! it to the conversation, and each later model request checks again.
 use super::{Cell, Rc, RefCell, Skills, State, Window};
-use kami::Background;
+use kami::{Background, WindowRow};
 use std::collections::BTreeMap;
-use sumi_ai::{PersonalSkill, Stop};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use sumi_ai::{AppSkill, PersonalSkill, Stop};
 
 /// Keep an invalid entry visible as Off, without trusting any part of its file.
 pub(crate) type Entries = BTreeMap<String, Option<PersonalSkill>>;
@@ -23,8 +25,48 @@ pub(crate) enum Page {
 pub(super) struct Browser {
     pub(super) active: Cell<bool>,
     page: State<Page>,
+    apps: State<Option<Rc<AppRows>>>,
     ticket: Cell<u64>,
     reading: RefCell<Option<Stop>>,
+}
+
+/// Display only. Keep neither the files nor any model-facing identifiers.
+#[derive(Default, PartialEq)]
+pub(crate) struct AppRows {
+    pub entries: Vec<(String, String)>,
+    pub incomplete: bool,
+}
+
+pub(crate) struct ReadApps {
+    windows: Arc<[WindowRow]>,
+    stop: Stop,
+}
+
+impl ReadApps {
+    pub(crate) fn run(self, mut list: impl FnMut(u64, u64, &Stop) -> Vec<AppSkill>) -> AppRows {
+        let start = Instant::now();
+        let mut rows = AppRows::default();
+        // Start calls for at most a second. Each list has its own one-second
+        // deadline, so even the last call cannot hold up discovery indefinitely.
+        for (i, row) in self.windows.iter().enumerate() {
+            if self.stop.stopped()
+                || start.elapsed() >= Duration::from_secs(1)
+                || i == Skills::MAX
+                || rows.entries.len() == Skills::MAX
+            {
+                rows.incomplete = true;
+                break;
+            }
+            let files = list(row.generation, row.window, &self.stop);
+            let room = Skills::MAX - rows.entries.len();
+            rows.incomplete |= files.len() > room;
+            let app = crate::steps::app_of(row);
+            for file in files.into_iter().take(room) {
+                rows.entries.push((file.name().to_owned(), app.clone()));
+            }
+        }
+        rows
+    }
 }
 
 pub(crate) struct Read {
@@ -75,6 +117,7 @@ impl Window {
             stop.stop();
         }
         browser.ticket.set(browser.ticket.get() + 1);
+        browser.apps.set(None);
         self.0.version.update(|v| *v += 1);
         browser.page.update(|state| *state = page);
     }
@@ -101,14 +144,60 @@ impl Window {
         }
     }
 
-    /// Take one pending list or file check for Kami's background thread.
+    /// Personal files always go first. A failed app job cannot invalidate a
+    /// personal approval or delay showing its Review button.
     #[must_use]
     pub fn personal_job(&self) -> Option<Background> {
-        let (request, complete) = self.personal_request()?;
+        if let Some((request, complete)) = self.personal_request() {
+            return Some(Background::new(
+                move || request.run(crate::personal::list, crate::personal::read),
+                move |result| complete(result.flatten()),
+            ));
+        }
+        let (request, complete) = self.app_request()?;
         Some(Background::new(
-            move || request.run(crate::personal::list, crate::personal::read),
-            move |result| complete(result.flatten()),
+            move || request.run(crate::app_skills::list),
+            complete,
         ))
+    }
+
+    pub(crate) fn app_rows(&self) -> Option<Rc<AppRows>> {
+        self.0.personal.apps.get()
+    }
+
+    pub(crate) fn app_request(&self) -> Option<(ReadApps, impl FnOnce(Option<AppRows>) + 'static)> {
+        let browser = &self.0.personal;
+        if !matches!(self.skills_page(), Page::List(..))
+            || browser.reading.borrow().is_some()
+            || self.app_rows().is_some()
+        {
+            return None;
+        }
+        let windows = self.0.kokoro.borrow().app_recipe_windows();
+        if windows.is_empty() {
+            return None;
+        }
+        let windows: Arc<[WindowRow]> = windows.into();
+        let stop = Stop::new();
+        browser.reading.replace(Some(stop.clone()));
+        let request = ReadApps {
+            windows: windows.clone(),
+            stop,
+        };
+        let ticket = browser.ticket.get();
+        let window = self.clone();
+        Some((request, move |result: Option<AppRows>| {
+            let browser = &window.0.personal;
+            if browser.ticket.get() == ticket {
+                browser.reading.take();
+                let same = window.0.kokoro.borrow().app_recipe_windows() == windows.as_ref();
+                // Change only the trailing rows. A simultaneous press on
+                // Review still refers to the same personal snapshot.
+                browser
+                    .apps
+                    .set(Some(Rc::new(result.filter(|_| same).unwrap_or_default())));
+            }
+        }))
     }
 
     pub(crate) fn personal_request(
@@ -250,6 +339,9 @@ impl Window {
             Page::List(_, _) if self.skills().personal().next().is_some() => Some("Personal on"),
             Page::List(files, _) if files.values().any(Option::is_some) => {
                 Some("Personal available")
+            }
+            Page::List(..) if self.app_rows().is_some_and(|apps| !apps.entries.is_empty()) => {
+                Some("App skills available")
             }
             Page::Closed
                 if self

@@ -16,6 +16,7 @@ use crate::state::Source;
 use crate::{Act, Doing, Goes, Kokoro, Part, Ticket, Wants};
 
 mod any_order;
+mod app_skills;
 mod apps;
 mod clock;
 mod commands;
@@ -290,6 +291,7 @@ impl Desk {
                     self.kokoro.web_answer(ticket, answer)
                 }
                 Wants::Windows => self.kokoro.windows(ticket, self.rows.clone()),
+                Wants::AppSkills { .. } => self.kokoro.app_skills(ticket, Vec::new()),
                 Wants::Inside(row) => self.answer_read(ticket, &row),
                 Wants::Found(row, query) => {
                     let found = self.finds(&row, &query);

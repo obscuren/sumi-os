@@ -8,6 +8,9 @@ status: current
 verified_at: "c2ff0f40394ac78debc22aae995473ac20c34f75"
 order: 10
 sources:
+  - user-std/appd/src/recipes/bundle.rs
+  - user-std/appd/src/driver/access.rs
+  - xtask/src/sdk/shop/kokoro/bundle.rs
   - user-std/sumi-exchange/src/recipes.rs
   - user-std/appd/src/driver/recipes.rs
   - user-std/appd/src/recipes.rs
@@ -255,6 +258,23 @@ the enabled list. Never build a path from model arguments.
 3. Keep the evidence for D7j and AI6 in the Full review. Check rejection
    of a copy of the assistant and a request from another user. Recheck
    disclosure, cancellation and revocation when changing the window.
+
+## Check an app recipe change
+
+The [private channel](../../internals/assistant/personal-skills.md#the-private-messages)
+uses a generation and window number for app requests. A change to either
+selector requires checking both endpoints. Keep the model protocol
+independent. Only a completed `look` result can introduce an app recipe
+ID. The model never chooses a path or installation.
+
+1. Run the [bundle, broker, assistant and guest checks](../../engineering/assistant/model-checks.md#check-an-app-recipe).
+   Include a stale lease, changed file and lock while reading.
+2. Check the first request, tool definitions and window list for any
+   app recipe text. In later requests check the summary and steps
+   separately, including a hostile example and a clipped result.
+3. Compare the user's **Show** view with what was sent. Check that
+   app rows and recipe details stay out of Kami descriptions.
+   Refuse a web request and check that the model cannot reverse it.
 
 ## Web messages
 

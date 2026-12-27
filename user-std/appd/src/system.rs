@@ -53,7 +53,7 @@ pub struct Rights {
     pub saves: bool,
     /// Ask for one isolated pipeline over kept rows.
     pub commands: bool,
-    /// Ask the session broker for the signed-in user's personal recipes.
+    /// Ask the broker for personal recipes and, with reads_windows, app recipes.
     pub skills: bool,
     /// What its view keeps of `appd`'s own.
     pub view: &'static [&'static str],

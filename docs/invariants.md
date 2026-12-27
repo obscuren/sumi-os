@@ -2441,6 +2441,12 @@ instance, uses the session's account and accepts a folder name only.
 Another app, another login or a caller-supplied path cannot select a file.
 Approval to use the recipe belongs to Kokoro (AI6).
 
+On that same channel, an app recipe requires `reads_windows` too.
+The only selector is a live window pair and, for a read, a single
+name in the running installation's launch catalogue. The broker owns
+the application directory handle. Neither the model nor Kokoro gets
+one. The two sources use distinct [messages](internals/assistant/personal-skills.md#the-private-messages).
+
 Among window apps started by `ChildJob::sealed`, only the one with the sheet right gets
 the desktop's `TZ` rule (`SystemApp::window_zone`, `only_the_sheet_gets_the_zone`).
 That is Kokoro, including when it opens as a window. This gives it no access to the
@@ -2866,6 +2872,13 @@ Kokoro got the list, when it opened and each time it came back to the front (D7u
 in `appd::system::APPS` has `reads_windows` (D7j). That is Kokoro alone. Every other program gets
 `Denied`, whatever is on the screen, and lives on. `appd` asks `ChildJob::system` for that before it
 does anything else for the request, and never a name, an id or a path.
+
+An app recipe lookup (D7j) is separate from the window description.
+Before and after reading, the broker checks the reader's focus through
+`windowd`, the target's live lease and generation, its installation,
+owner and description support, and a non-minimised window on this
+desktop. It checks for cancellation, lock and logout again after the
+last window query. This lookup asks no running app for an answer.
 
 - **In front, each time.** `windowd` says whether the main window of the reader is the active one: when
   it gives the list (D7m), before an app is asked, and before each part of a description or of an answer goes out. Another
@@ -6768,12 +6781,12 @@ press, of the labels and of the look after Enter holds here too.
 
 - **A skill is advice.** Reviewed Sumi recipes in the sealed image form
   the fixed system catalogue at startup. Personal recipes start off.
-  Only enabled recipes contribute names and summaries to the instructions.
-  With none, Kokoro offers no `skill`. Otherwise `skill(name)` returns only
-  a listed recipe's steps. The limits cover both sources together.
+  Only enabled system and personal recipes contribute names and summaries
+  to the instructions. Kokoro offers `skill` with a catalogue or an app
+  recipe channel. The limits cover all three sources together.
   At most 24 names, 160 bytes per summary, 8 KiB per body and two successful
   reads per question, including calls in a batch. Kokoro chooses a
-  conversation code absent from the skill arguments, summaries and steps
+  conversation code absent from trusted skill arguments, summaries and steps
   (`a_listed_skill_stays_callable_when_the_first_code_would_hide_its_text`).
   Reading public system
   instructions gives no right to read a window, approve a file or send
@@ -6795,6 +6808,17 @@ press, of the labels and of the look after Enter holds here too.
   `changes_stop_a_continuation_even_between_busy_attempts`,
   `private_summaries_and_steps_stay_out_of_window_descriptions_even_after_expiry`
   and `personal_summaries_need_a_press_each_time_even_after_new`.
+
+  **An app cannot supply trusted instructions.** Opening Skills can
+  list bundle recipes locally for eligible windows in the label.
+  Neither the first request nor `windows` includes that list. A successful
+  `look` can carry the app's quoted name and summary with an ID assigned
+  by Kokoro. Only an ID actually included in a result sent for this
+  question can select an app recipe. Recheck the window and the entire
+  file. Return the steps as quoted outside text. Keep app recipe rows
+  and step details private in Kami. No recipe can approve an operation
+  or restore web permission. Test `a_guess_in_the_same_batch_does_not_count_as_having_seen_the_summary`
+  and `a_recipe_cannot_save_act_send_to_the_web_or_reverse_a_refusal`.
 
 - **Before Enter no window is read for it.** The label counts the windows that the model can look into, and
   the list of them, each with a box, is one press away. On a

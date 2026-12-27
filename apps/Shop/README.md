@@ -8,6 +8,12 @@ page says with a text that a person has read. [`cargo xtask
 elements-check`](../../docs/engineering/kami/element-checks.md) uses each page in a guest. The app is
 in no image that a user gets.
 
+The SDK bundles [order-note](skills/order-note/SKILL.md) with the app.
+In `cargo xtask kokoro-check` the test model looks into Orders, reads the
+recipe by its assigned ID and receives the steps as quoted app text.
+The [guest check](../../docs/engineering/assistant/model-checks.md#kokoro-check)
+compares each request. The recipe is separate from the Kami description.
+
 | Page | What it tries out |
 | --- | --- |
 | Orders | A table of 5,000 rows that sorts, with several rows selected, a splitter with details and a status bar |

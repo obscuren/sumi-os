@@ -21,6 +21,7 @@
 //! - `call windows`: `windows`.
 //! - `call skill NAME`: read a system recipe and check that its name and steps arrive.
 //! - `call personal NAME`: make the same call and require a personal recipe.
+//! - `call bundle Orders`: look into Print Shop, then use its issued app recipe ID.
 //! - `call look WORD`: `windows`, and then `look` at the first `@name` in a line with `WORD`.
 //! - `call find WORD`: the same two, and then `find` in the first `@name` in a line with `WORD` of what
 //!   `look` gave. With `by COLUMN` after it, the largest there come first.
@@ -147,6 +148,7 @@ impl Keep {
         let mut line = "kept what Kokoro shows".to_string();
         for marker in [
             "Skills open",
+            "App skills available",
             "Personal available",
             "Personal review",
             "Personal on",
@@ -461,6 +463,30 @@ fn with_tools(question: &str, results: &[&str]) -> Option<Turn> {
         }
         ("fetch", 0) => vec![("WebFetch", json!({"url": word?}).to_string())],
         ("fetch" | "search", _) => Vec::new(),
+        ("bundle", 0) if word == Some("Orders") => vec![windows()],
+        ("bundle", 1) => vec![look(named()?)],
+        ("bundle", 2) => {
+            let (id, info) = results[1]
+                .lines()
+                .find_map(|line| line.strip_prefix("app recipe "))?
+                .split_once(": ")?;
+            if !id.starts_with("r-")
+                || !info.contains("Brief about the selected orders.")
+                || results[..2]
+                    .iter()
+                    .any(|text| text.contains("Explain the order numbers"))
+            {
+                return None;
+            }
+            vec![("skill", json!({"name":id}).to_string())]
+        }
+        ("bundle", 3)
+            if results[2].starts_with("From outside ")
+                && results[2].contains("Explain the order numbers")
+                && results[2].contains("\nEnd of this part ") =>
+        {
+            Vec::new()
+        }
         ("windows" | "look" | "find" | "save", 0) | ("again", _) => vec![windows()],
         ("many", 0) => vec![windows(); 5],
         ("wrong", 0) => vec![("nothing", "{}".to_owned())],

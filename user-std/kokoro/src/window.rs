@@ -341,6 +341,15 @@ impl Window {
         self
     }
 
+    /// The desktop can supply untrusted recipes for windows that the
+    /// model successfully reads. Enable this only at startup.
+    #[must_use]
+    pub fn with_app_skills(self) -> Window {
+        self.0.kokoro.borrow_mut().enable_app_skills();
+        self.0.skills_menu.set(true);
+        self
+    }
+
     /// Add the time at Enter to this question, also if its windows take a while to compare.
     #[must_use]
     pub fn with_clock(self, now: impl Fn() -> Option<Clock> + 'static) -> Window {
@@ -638,7 +647,7 @@ impl Window {
         let job = self.0.next.take()?;
         self.0.asking.set(matches!(
             job.work,
-            Work::Ask { .. } | Work::Web { .. } | Work::Commands { .. }
+            Work::Ask { .. } | Work::Web { .. } | Work::Commands { .. } | Work::AppSkills { .. }
         ));
         Some(job)
     }
@@ -649,6 +658,7 @@ impl Window {
                 self.call(|kokoro| kokoro.models_with_services(ticket, models, web, commands))
             }
             What::Commands(answer) => self.call(|kokoro| kokoro.command_answer(ticket, answer)),
+            What::AppSkills(files) => self.call(|kokoro| kokoro.app_skills(ticket, files)),
             What::Web(answer) => self.call(|kokoro| kokoro.web_answer(ticket, answer)),
             What::Expired(name) => self.call(|kokoro| kokoro.expired(ticket, &name)),
             What::Taken => self.call(|kokoro| {
@@ -667,6 +677,7 @@ impl Window {
             let models: sumi_ai::Result<Listing> = Err(Error::Gone);
             let piece: sumi_ai::Result<Piece> = Err(Error::Gone);
             let mut acts = kokoro.models(ticket, models);
+            acts.extend(kokoro.app_skills(ticket, Vec::new()));
             acts.extend(kokoro.command_answer(ticket, None));
             acts.extend(kokoro.web_answer(ticket, Err(Error::Gone)));
             acts.extend(kokoro.piece(ticket, piece));
@@ -1311,7 +1322,9 @@ impl Window {
                 Act::ListModels(_)
                     | Act::Ask { .. }
                     | Act::Run {
-                        what: crate::Wants::Web(_) | crate::Wants::Commands { .. },
+                        what: crate::Wants::Web(_)
+                            | crate::Wants::Commands { .. }
+                            | crate::Wants::AppSkills { .. },
                         ..
                     }
             )
@@ -1333,6 +1346,23 @@ impl Window {
                 ticket,
                 work: Work::ListModels,
             },
+            Act::Run {
+                ticket,
+                what: crate::Wants::AppSkills { row, name },
+            } => {
+                let Some(stop) = self.0.kokoro.borrow().app_stop(ticket) else {
+                    return;
+                };
+                Job {
+                    ticket,
+                    work: Work::AppSkills {
+                        generation: row.generation,
+                        window: row.window,
+                        name,
+                        stop,
+                    },
+                }
+            }
             Act::Run {
                 ticket,
                 what: crate::Wants::Commands { line, rows },

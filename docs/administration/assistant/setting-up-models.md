@@ -8,6 +8,9 @@ status: current
 verified_at: "c2ff0f40394ac78debc22aae995473ac20c34f75"
 order: 10
 sources:
+  - user-std/appd/src/recipes/bundle.rs
+  - user-std/kokoro/src/app_skills.rs
+  - frameworks/ai/src/tools.rs
   - user-std/appd/src/driver/recipes.rs
   - user-std/kokoro/src/window/personal.rs
   - user-std/assistant-settings/
@@ -315,6 +318,12 @@ home out of Kokoro's filesystem view. A recipe grants no permissions.
 If you change servers, tell users to check **Skills** again. A new
 conversation keeps their enabled recipes.
 
+An installed app can include [recipes](../../reference/assistant/skill-file.md#app-bundles).
+They travel as quoted app data. A user can exclude the window before
+asking. Closing the app prevents further lookups of its recipes.
+The desktop checks the running copy on behalf of Kokoro. Keep the
+application directories out of Kokoro's filesystem view.
+
 **With tools, more can leave this computer, and a question can become several requests.** The program sends what each call
 gave back to the same server, with the next question. In Kokoro's window the model can look into every window that the
 person left in the label. Only the names of minimised windows and windows on other desktops can go.
@@ -407,7 +416,8 @@ short`, `cancelled` or `failed`.
 | --- | --- | --- |
 | The question, with the text that was piped in | Someone asks a model that is not on this computer | The server in `address`, over `https`, or without encryption to `10.0.2.2` |
 | The [assistant name](../../reference/assistant/assistant-file.md), including a name chosen by the user | With each question from Kokoro or `ask` | The same |
-| Names and descriptions of enabled recipes, including personal ones | With every Kokoro request to a model using tools | The same |
+| Names and descriptions of system and approved personal recipes | With every Kokoro request to a model using tools | The same |
+| App recipe ID, quoted name and description | After `look` succeeds for that included window | The same |
 | Steps of the requested recipe | A successful `skill` call, up to two per question | The same |
 | Local date, time to the minute and time zone abbreviation | Kokoro asks with the clock set, with or without tools | The same |
 | What the server calls the model, and that `llmd` asks, with its version | With each question | The same |

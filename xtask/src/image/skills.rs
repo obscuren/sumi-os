@@ -1,5 +1,6 @@
 //! Only the recipes named in the reviewed list enter the sealed image. Ignore
 //! other files in a checkout, including any other files in a recipe folder.
+//! App bundles have a separate, optional directory of untrusted recipes.
 
 use std::fs;
 use std::io::Read;
@@ -41,6 +42,50 @@ fn read(path: &Path, max: u64) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+fn valid_name(name: &str) -> bool {
+    name.len() <= NAME_MAX
+        && name.split('-').all(|word| {
+            !word.is_empty()
+                && word
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        })
+}
+
+/// Check the same narrow layout on input and before replacing an older
+/// bundle. Never include a neighbouring draft or remove an unrelated file.
+pub(crate) fn bundle(project: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let root = project.join("skills");
+    match root.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Ok(meta) if meta.is_dir() => (),
+        _ => return Err(format!("{}: expected a directory", root.display())),
+    }
+    let mut files = Vec::new();
+    for folder in fs::read_dir(&root).map_err(|e| e.to_string())? {
+        let folder = folder.map_err(|e| e.to_string())?;
+        let name = folder
+            .file_name()
+            .into_string()
+            .map_err(|_| "invalid skill folder")?;
+        if files.len() == MAX || !valid_name(&name) {
+            return Err(format!(
+                "expected up to {MAX} app skill folders with valid names"
+            ));
+        }
+        directory(&folder.path())?;
+        let mut entries = fs::read_dir(folder.path()).map_err(|e| e.to_string())?;
+        let file = entries.next().transpose().map_err(|e| e.to_string())?;
+        if file.is_none_or(|file| file.file_name() != "SKILL.md") || entries.next().is_some() {
+            return Err(format!("skills/{name} must contain only SKILL.md"));
+        }
+        let path = format!("skills/{name}/SKILL.md");
+        let bytes = read(&project.join(&path), FILE_MAX)?;
+        files.push((path, bytes));
+    }
+    Ok(files)
+}
+
 pub(super) fn files(root: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
     directory(&root.join("share"))?;
     directory(&root.join("share/skills"))?;
@@ -52,16 +97,7 @@ pub(super) fn files(root: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
     let mut files = Vec::new();
     let mut last = "";
     for name in list.lines() {
-        if files.len() == MAX
-            || name <= last
-            || name.len() > NAME_MAX
-            || !name.split('-').all(|word| {
-                !word.is_empty()
-                    && word
-                        .bytes()
-                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-            })
-        {
+        if files.len() == MAX || name <= last || !valid_name(name) {
             return Err(format!(
                 "share/skills.txt:{}: expected up to {MAX} distinct skill names in sorted order",
                 files.len() + 1
@@ -79,6 +115,38 @@ pub(super) fn files(root: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_skills_are_bounded_and_never_follow_links_or_include_drafts() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        assert!(bundle(root).unwrap().is_empty());
+        let skills = root.join("skills");
+        let dir = skills.join("orders");
+        fs::create_dir_all(&dir).unwrap();
+        assert!(bundle(root).is_err());
+        let file = dir.join("SKILL.md");
+        symlink(root.join("private"), &file).unwrap();
+        fs::write(root.join("private"), "private").unwrap();
+        assert!(bundle(root).is_err());
+        fs::remove_file(&file).unwrap();
+        fs::write(&file, vec![b'x'; FILE_MAX as usize + 1]).unwrap();
+        assert!(bundle(root).is_err());
+        fs::write(&file, "ok").unwrap();
+        symlink(&dir, skills.join("copy")).unwrap();
+        assert!(bundle(root).is_err());
+        fs::remove_file(skills.join("copy")).unwrap();
+        fs::write(dir.join("notes"), "draft").unwrap();
+        assert!(bundle(root).is_err());
+        fs::remove_file(dir.join("notes")).unwrap();
+        for n in 1..=MAX {
+            let extra = skills.join(format!("note-{n}"));
+            fs::create_dir(&extra).unwrap();
+            fs::write(extra.join("SKILL.md"), "ok").unwrap();
+            assert_eq!(bundle(root).is_ok(), n < MAX);
+        }
+    }
 
     fn fixture() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();

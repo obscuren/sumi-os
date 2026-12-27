@@ -85,6 +85,12 @@ pub enum Wants {
     Windows,
     /// What is in this one. Tell [`Kokoro::read`](crate::Kokoro::read).
     Inside(WindowRow),
+    /// Ask the broker for the bundle entries after a successful look, or
+    /// recheck one issued entry. The folder name comes from the broker.
+    AppSkills {
+        row: WindowRow,
+        name: Option<String>,
+    },
     /// Which rows of a table in this window are these. Tell [`Kokoro::found`](crate::Kokoro::found).
     Found(WindowRow, Query),
     /// An approved request to the web service. Tell [`Kokoro::web_answer`](crate::Kokoro::web_answer).
@@ -117,9 +123,9 @@ pub struct Step {
     app: Option<String>,
     /// A window list can reveal a title even with no selection.
     listed: bool,
-    /// Keep a personal recipe's name and result private even if its approval
-    /// is withdrawn while this turn is still on screen.
-    pub(crate) personal: bool,
+    /// Keep personal and app recipe details out of window descriptions,
+    /// even if the source is no longer available.
+    pub(crate) private_recipe: bool,
     pub(crate) web: Option<WebStep>,
 }
 
@@ -379,6 +385,7 @@ pub(crate) struct Search {
     requests: usize,
     /// Only successful reads count. All calls of a question share the same limit.
     skills_read: u8,
+    pub(crate) app_catalogue: Option<crate::app_skills::Catalogue>,
     files: Shared,
     /// The file that the last step offers, with the window that its rows came from.
     pub offered: Option<(Offer, Origin)>,
@@ -405,6 +412,10 @@ enum At {
     Front(Vec<WindowRow>, WindowRow),
     /// What is in this window. It is a place in [`Search::known`].
     Inside(usize, WindowRow),
+    /// While the broker checks this window's bundle, keep its original description.
+    Catalogue(usize, Rc<Snapshot>, sumi_ai::Stop),
+    /// Reopen only a folder mapped from a previously issued recipe ID.
+    Recipe(String, sumi_ai::Stop),
     /// These rows of a table.
     Found(Rc<Sought>),
     /// What is in the window of that search now, as the table has changed. The model hears this then.
@@ -442,7 +453,7 @@ impl At {
     fn wants(&self) -> Option<Wants> {
         Some(match self {
             // A command cannot be retried. Its input has left this thread.
-            At::Commands(_) => return None,
+            At::Commands(_) | At::Catalogue(..) | At::Recipe(..) => return None,
             At::Web(what) => Wants::Web(what.clone()),
             At::List => Wants::Windows,
             At::Front(_, row) | At::Inside(_, row) => Wants::Inside(row.clone()),
@@ -513,6 +524,7 @@ impl Search {
             calls: Vec::new(),
             requests: 0,
             skills_read: 0,
+            app_catalogue: None,
             files,
             offered: None,
         };
@@ -556,6 +568,7 @@ impl Search {
     }
 
     pub fn no_more_time(&mut self) {
+        self.cancel_app_read();
         if let Some(stop) = self.command_stop() {
             stop.stop();
         }
@@ -572,6 +585,9 @@ impl Search {
             let Entry::Result(number, text) = entry else {
                 continue;
             };
+            if let Some(apps) = &mut self.app_catalogue {
+                apps.sent(number, text);
+            }
             let at = self.calls.iter().position(|its| *its == number);
             let step = at.and_then(|at| steps.get_mut(at));
             if let Some(step) = step {
@@ -610,7 +626,8 @@ impl Search {
             page: None,
             app: None,
             listed: false,
-            personal: matches!(what, Request::Skill { name } if skills.is_personal(name)),
+            private_recipe: matches!(what, Request::Skill { name } if skills.is_personal(name)
+                || self.app_catalogue.as_ref().is_some_and(|apps| apps.get(name).is_some())),
             web: None,
         });
         self.runs = Some(Runs {
@@ -934,13 +951,29 @@ impl Search {
                 steps,
             );
         }
-        let text = match skills.get(name) {
-            None => Err("There is no enabled skill with that name."),
-            Some(_) if self.skills_read >= 2 => Err("Only two skills can be read per question."),
-            Some(text) => Ok(text),
-        };
-        match text {
-            Ok(text) => {
+        let app = self.app_catalogue.as_ref().and_then(|apps| apps.get(name));
+        let why = match (app, skills.get(name)) {
+            (None, None) => "There is no enabled skill with that name.",
+            _ if self.skills_read >= 2 => "Only two skills can be read per question.",
+            (Some(entry), _) => {
+                let Some(runs) = self.runs.as_mut() else {
+                    return Then::Waits;
+                };
+                let row = self.known[entry.window].clone();
+                if let Some(step) = steps.last_mut() {
+                    step.says = format!(
+                        "{}: checking app skill “{}”",
+                        app_of(&row),
+                        entry.skill.name()
+                    );
+                }
+                runs.at = At::Recipe(name.into(), sumi_ai::Stop::new());
+                return Then::Asks(Wants::AppSkills {
+                    row,
+                    name: Some(entry.skill.name().into()),
+                });
+            }
+            (None, Some(text)) => {
                 self.skills_read += 1;
                 let (says, source) = if skills.is_personal(name) {
                     (format!("Read the personal skill “{name}”"), "Personal")
@@ -948,15 +981,15 @@ impl Search {
                     (format!("Read the Sumi skill “{name}”"), "Sumi")
                 };
                 self.is_over(steps, &says, StepState::Done, String::new());
-                self.ran(Outcome::Good(format!("{source} skill {name}:\n{text}")))
+                return self.ran(Outcome::Good(format!("{source} skill {name}:\n{text}")));
             }
-            Err(why) => self.refused(
-                Outcome::Bad(format!("Sumi: {why}")),
-                REFUSED,
-                why.into(),
-                steps,
-            ),
-        }
+        };
+        self.refused(
+            Outcome::Bad(format!("Sumi: {why}")),
+            REFUSED,
+            why.into(),
+            steps,
+        )
     }
 
     /// Rows that were kept come from no app again, so there is nothing to wait for. `None` if it is for a table.
@@ -1040,7 +1073,16 @@ impl Search {
         steps: &mut [Step],
     ) -> Then {
         let at = self.runs.as_ref().map(|runs| runs.at.clone());
-        if let None | Some(At::List | At::Found(_) | At::Web(_) | At::Commands(_)) = at {
+        if let None
+        | Some(
+            At::List
+            | At::Found(_)
+            | At::Web(_)
+            | At::Commands(_)
+            | At::Catalogue(..)
+            | At::Recipe(..),
+        ) = at
+        {
             return Then::Waits;
         }
         let inside = inside.and_then(|its| its.check().map(|()| its).or(Err(ReadError::Bad)));
@@ -1059,6 +1101,18 @@ impl Search {
                 self.lists(&rows, inside.ok().map(|its| its.subject), steps)
             }
             (Some(At::Inside(place, row)), Ok(inside)) => {
+                if crate::app_skills::eligible(&row)
+                    && in_front
+                    && !self.looking.time_is_up()
+                    && self
+                        .app_catalogue
+                        .as_ref()
+                        .is_some_and(|apps| apps.has_room())
+                    && let Some(runs) = self.runs.as_mut()
+                {
+                    runs.at = At::Catalogue(place, Rc::new(inside), sumi_ai::Stop::new());
+                    return Then::Asks(Wants::AppSkills { row, name: None });
+                }
                 self.knows(place, &inside);
                 let (names, code) = (&mut self.names, &self.code);
                 let text = look(&row.app, &row.title, place, &inside, names, code);
@@ -1074,6 +1128,96 @@ impl Search {
                 self.not_found(&its, told, &why, steps)
             }
             (Some(At::Again(its, _)), Err(why)) => self.cannot_look(&its.row, why, steps),
+            _ => Then::Waits,
+        }
+    }
+
+    pub fn app_stop(&self) -> Option<&sumi_ai::Stop> {
+        match &self.runs.as_ref()?.at {
+            At::Catalogue(_, _, stop) | At::Recipe(_, stop) => Some(stop),
+            _ => None,
+        }
+    }
+
+    pub fn cancel_app_read(&self) {
+        if let Some(stop) = self.app_stop() {
+            stop.stop();
+        }
+    }
+
+    pub fn app_skills(
+        &mut self,
+        files: Vec<sumi_ai::AppSkill>,
+        front: bool,
+        steps: &mut [Step],
+    ) -> Then {
+        let Some(runs) = self.runs.as_ref() else {
+            return Then::Waits;
+        };
+        let call = runs.number;
+        let Some(stop) = self.app_stop() else {
+            return Then::Waits;
+        };
+        if !front || stop.stopped() || self.looking.time_is_up() {
+            return self.refused(
+                Outcome::Silent("Sumi: This window can no longer be checked.".into()),
+                "Stopped reading app skills",
+                "The check was interrupted.".into(),
+                steps,
+            );
+        }
+        match runs.at.clone() {
+            At::Catalogue(place, inside, _) => {
+                self.knows(place, &inside);
+                let row = &self.known[place];
+                let Some(apps) = &mut self.app_catalogue else {
+                    return Then::Waits;
+                };
+                apps.include(call, place, files, &self.code);
+                let listed = apps.for_call(call);
+                if !listed.is_empty()
+                    && let Some(step) = steps.last_mut()
+                {
+                    step.private_recipe = true;
+                }
+                let text = sumi_ai::look_with_skills(
+                    &row.app,
+                    &row.title,
+                    place,
+                    &inside,
+                    &mut self.names,
+                    &self.code,
+                    &listed,
+                );
+                self.is_over(
+                    steps,
+                    &look_at(row, "looked"),
+                    StepState::Done,
+                    String::new(),
+                );
+                has_told(steps, row);
+                self.ran(Outcome::Good(text))
+            }
+            At::Recipe(id, _) => {
+                if let Some(entry) = self.app_catalogue.as_ref().and_then(|apps| apps.get(&id))
+                    && let [file] = files.as_slice()
+                    && file == &entry.skill
+                    && let Some(text) = file.result(&id, &self.code)
+                {
+                    let row = &self.known[entry.window];
+                    let says = format!("{}: read the app skill “{}”", app_of(row), file.name());
+                    self.skills_read += 1;
+                    self.is_over(steps, &says, StepState::Done, String::new());
+                    has_told(steps, row);
+                    return self.ran(Outcome::Good(text));
+                }
+                self.refused(
+                    Outcome::Bad("Sumi: That app recipe is unavailable. Do not use it.".into()),
+                    "Did not read an app skill",
+                    "The window or recipe changed or became unavailable.".into(),
+                    steps,
+                )
+            }
             _ => Then::Waits,
         }
     }
@@ -1252,11 +1396,13 @@ impl Search {
 
     /// The person wants no more of it.
     pub fn stops(&mut self, steps: &mut [Step]) {
+        self.cancel_app_read();
         if let Some(runs) = &self.runs {
             let says = match &runs.at {
                 At::List | At::Front(..) => STOPPED_LOOKING.into(),
                 At::Web(what) => format!("Stopped the request to {}", destination(what).0),
                 At::Commands(_) => "Stopped the command".into(),
+                At::Recipe(..) | At::Catalogue(..) => "Stopped checking app skills".into(),
                 At::Inside(_, row) => format!("{}: it was stopped", app_of(row)),
                 At::Found(its) | At::Again(its, _) => {
                     format!("{}: it was stopped", app_of(&its.row))

@@ -9,7 +9,7 @@ use std::process::Command;
 use sumi_initrd::Writer;
 
 mod desktop;
-mod skills;
+pub(crate) mod skills;
 
 use crate::qemu::Files;
 

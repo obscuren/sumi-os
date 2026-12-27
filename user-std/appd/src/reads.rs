@@ -236,6 +236,11 @@ impl Read {
     }
 }
 impl Reads {
+    /// The same declaration used for the reader's window listing.
+    pub fn can_describe(&self, app: Peer) -> bool {
+        self.describe.contains(&app)
+    }
+
     /// This app answers when it is asked what is in one of its windows. One that has not said so does not
     /// know the question, and it would end it.
     pub fn describes(&mut self, app: Peer) {
@@ -291,7 +296,7 @@ impl Reads {
                     let (app, surface) = owner(&apps, window)?;
                     Some(Known {
                         app: app.name.clone().unwrap_or_default(),
-                        describes: self.describe.contains(&app.peer),
+                        describes: self.can_describe(app.peer),
                         generation: surface.generation,
                     })
                 };

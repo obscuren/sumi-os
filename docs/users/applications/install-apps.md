@@ -8,6 +8,9 @@ status: current
 verified_at: "c2ff0f40394ac78debc22aae995473ac20c34f75"
 order: 10
 sources:
+  - user-std/appd/src/recipes/bundle.rs
+  - user-std/kokoro/src/app_skills.rs
+  - user-std/kokoro/src/view/skills.rs
   - user-std/tools/src/bin/cp.rs
   - user-std/tools/src/bin/rm.rs
   - user-std/tools/src/bin/mkdir.rs
@@ -50,6 +53,11 @@ to one of two places:
 
 There is nothing else to run. Kokoro, which **Super+Space** opens, and `open` find the app by
 themselves. Only install apps that you trust.
+
+An app can include a [recipe for Kokoro](../assistant/asking-a-model.md#use-an-app-recipe).
+With tools enabled, a model that looks inside the app's window can
+receive advice from that recipe. Remove the window from the label
+before asking if you want to keep it out of the question.
 
 **Two names are taken.** `Suzuri.app` and `Kokoro.app` are for apps that come with Sumi.
 In `/applications` an app with such a name does not show up and cannot be started. In

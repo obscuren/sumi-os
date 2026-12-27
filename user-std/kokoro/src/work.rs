@@ -38,6 +38,12 @@ pub struct Job {
 
 pub(crate) enum Work {
     ListModels,
+    AppSkills {
+        generation: u64,
+        window: u64,
+        name: Option<String>,
+        stop: Stop,
+    },
     Commands {
         line: String,
         rows: Vec<u8>,
@@ -64,6 +70,7 @@ pub struct Heard(pub(crate) What);
 
 pub(crate) enum What {
     Models(sumi_ai::Result<Listing>, bool, bool),
+    AppSkills(Vec<sumi_ai::AppSkill>),
     Commands(Option<(Said, Vec<u8>)>),
     Web(sumi_ai::Result<sumi_ai::WebText>),
     /// An approved file changed or could no longer be checked. Nothing was sent.
@@ -115,6 +122,21 @@ impl Job {
                     .is_ok_and(|list| list.models.iter().any(Model::tools))
                     && models.is_there();
                 tell(Heard(What::Models(listing, web, launch.is_some())));
+                return;
+            }
+            Work::AppSkills {
+                generation,
+                window,
+                name,
+                stop,
+            } => {
+                let files = match name {
+                    None => crate::app_skills::list(generation, window, &stop),
+                    Some(name) => crate::app_skills::read(generation, window, &name, &stop)
+                        .into_iter()
+                        .collect(),
+                };
+                tell(Heard(What::AppSkills(files)));
                 return;
             }
             Work::Commands { line, rows, stop } => {

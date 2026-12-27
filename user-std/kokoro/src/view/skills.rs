@@ -1,11 +1,11 @@
 //! The draft and any buttons that could send it are absent throughout.
-//! Personal files are private even in the description of this window.
+//! Personal files and app recipes are private even in the description of this window.
 use super::{
     BACK, EDGE, ESCAPE, PARTS, RETURN, SKILLS, SPACE, Size, TO_READ, button, escapes, paragraph,
     scroll,
 };
 use crate::Window;
-use crate::window::personal::{Entries, Page};
+use crate::window::personal::{AppRows, Entries, Page};
 use kami::prelude::*;
 use sumi_ai::{PersonalSkill, Skills};
 
@@ -39,7 +39,15 @@ pub(super) fn page(window: &Window, env: &kami::Environment) -> View {
         }
         _ => {
             let padding = if window.is_panel() { 16 } else { EDGE };
-            (list(window, back, loaded), padding)
+            let edges = 2 * u32::from(padding);
+            let size = Size {
+                width: width.saturating_sub(edges),
+                ..size
+            };
+            (
+                list(window, back, loaded, size, height.saturating_sub(edges)),
+                padding,
+            )
         }
     };
     let page = inside.padding(padding);
@@ -51,7 +59,7 @@ pub(super) fn page(window: &Window, env: &kami::Environment) -> View {
     Dialog::new(page).label("Skills")
 }
 
-fn list(window: &Window, back: View, page: Page) -> View {
+fn list(window: &Window, back: View, page: Page, size: Size, room: u32) -> View {
     let recipes = window.skills();
     let enabled = window.face().skills_enabled;
     let (files, note) = match &page {
@@ -65,12 +73,21 @@ fn list(window: &Window, back: View, page: Page) -> View {
     }
     let personal = files.is_some_and(|files| !files.is_empty());
     title.push(back.autofocus(personal));
+    let mut page = vec![Row::new(title).grow(0)];
     let mut list = Vec::new();
     if !note.is_empty() && files.is_some() {
         list.push(paragraph(note, window));
     }
     if let Some(files) = files {
-        list.extend(rows(window, files));
+        let (reviews, fit) = rows(window, files, size);
+        // A scroll bar adds a Tab stop before its contents. Keep short
+        // personal lists beside the header so the later app reply cannot
+        // get between Back and Review. Leave two rows for scrolling.
+        if note.is_empty() && fit && size.button_rows(reviews.len() as u32 + 3) <= room {
+            page.extend(reviews);
+        } else {
+            list.extend(reviews);
+        }
     }
     let system = recipes
         .iter()
@@ -90,18 +107,59 @@ fn list(window: &Window, back: View, page: Page) -> View {
         list.push(paragraph(heading, window).strong());
         list.push(paragraph(summary, window));
     }
+    if let Some(apps) = window.app_rows()
+        && (!apps.entries.is_empty() || apps.incomplete)
+    {
+        let room = Skills::MAX - recipes.iter().count();
+        list.push(app_rows(window, &apps, room).private());
+    }
     if files.is_none() {
         list.push(paragraph(note, window).dim());
     }
-    let list = scroll(Column::new(list).grow(0), SKILLS, window).autofocus(!personal);
-    Column::new((Row::new(title).grow(0), list))
+    page.push(scroll(Column::new(list).grow(0), SKILLS, window).autofocus(!personal));
+    Column::new(page)
 }
 
-fn rows(window: &Window, files: &Entries) -> Vec<View> {
+fn app_rows(window: &Window, apps: &AppRows, room: usize) -> View {
+    let tools = window.face().skills_enabled;
+    let mut rows = Vec::new();
+    if !apps.entries.is_empty() {
+        let help =
+            "An app skill marked On is available only after the model looks into that window.";
+        rows.push(paragraph(help, window).dim());
+    }
+    for (i, (name, app)) in apps.entries.iter().enumerate() {
+        // The status has its own column. An app cannot close the quotes
+        // around its name, insert a line break or supply a button.
+        let state = if tools && i < room {
+            "App  ·  On"
+        } else {
+            "App  ·  Off"
+        };
+        let app = app.replace(['“', '”'], "�");
+        let source = paragraph(format!("“{name}” from “{app}”"), window);
+        rows.push(Row::new((Text::new(state).strong(), source)).grow(0));
+    }
+    if apps.entries.len() > room {
+        let limit = format!(
+            "Up to {} skills fit. Sumi and approved personal skills come first. \
+             App states assume the windows are read in this order.",
+            Skills::MAX
+        );
+        rows.push(paragraph(limit, window).dim());
+    }
+    if apps.incomplete {
+        rows.push(paragraph("Some windows or app skills could not be listed.", window).dim());
+    }
+    Column::new(rows).grow(0)
+}
+
+fn rows(window: &Window, files: &Entries, size: Size) -> (Vec<View>, bool) {
     let skills = window.skills();
     let version = window.version();
     let tools = window.face().skills_enabled;
     let mut rows = Vec::new();
+    let mut fit = true;
     for (i, (name, skill)) in files.iter().enumerate() {
         let approved = skills.is_personal(name);
         let state = match (approved, tools) {
@@ -109,10 +167,14 @@ fn rows(window: &Window, files: &Entries) -> Vec<View> {
             (true, false) => "Off here · Approved for models with tools",
             _ => "Off",
         };
-        let mut row = vec![paragraph(format!("{name}  ·  Personal  ·  {state}"), window).strong()];
+        let heading = format!("{name}  ·  Personal  ·  {state}");
+        fit &= size.button("Review") + size.of(&heading) <= size.width;
+        let mut row = vec![paragraph(heading, window).strong()];
         if skill.is_none() {
+            fit = false;
             row.push(paragraph("Invalid or unreadable file", window).dim());
         } else if !approved && !skills.can_enable(name) {
+            fit = false;
             row.push(paragraph("Name already in use or list full", window).dim());
         } else {
             let name = name.clone();
@@ -123,7 +185,7 @@ fn rows(window: &Window, files: &Entries) -> Vec<View> {
         }
         rows.push(Row::new(row).grow(0).private());
     }
-    rows
+    (rows, fit)
 }
 
 /// Each line break that belongs to the file has a visible \n, including

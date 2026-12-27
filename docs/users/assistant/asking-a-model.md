@@ -8,6 +8,9 @@ status: current
 verified_at: "c2ff0f40394ac78debc22aae995473ac20c34f75"
 order: 10
 sources:
+  - apps/Shop/skills/order-note/SKILL.md
+  - user-std/appd/src/recipes/bundle.rs
+  - xtask/src/sdk/shop/kokoro/bundle.rs
   - user-std/appd/src/recipes.rs
   - xtask/src/sdk/shop/kokoro/personal.rs
   - user-std/assistant-settings/
@@ -435,21 +438,40 @@ choose **Skills**. It lists the source of each recipe and whether the
 model can use it. Choose **Back** or press **Escape** to return to your
 question. Opening the list sends nothing.
 
-![Skills shows the personal test-note recipe as Off with a Review button. Both Sumi recipes are On. Refresh and Back are at the top right.](assets/skills.png)
+![Skills shows two Sumi recipes and the app recipe order-note from Print Shop. All three are On. Refresh and Back are at the top right.](assets/skills.png)
 
 **Figure 1. Check which recipes are available.** **Sumi** means the
-recipe came with the system. **On** means this model can ask for it.
-The [personal recipe](#use-a-personal-skill) at the top stays off
-until you approve it. This is the S2b x86_64 test build in QEMU at
+recipe came with the system. The **App** row says which app supplied
+the recipe. Here the model can ask for `order-note` only after it looks
+inside Print Shop. This is the S2c x86_64 test build in QEMU at
 1280×800 on 27 December 2026, with tools enabled and no web service.
 
-With tools on, the model gets the names and short descriptions of the
-available recipes. It can read up to two recipes for each question.
+With tools on, the model gets the names and short descriptions of
+Sumi recipes and personal recipes you turned on. It can read up to
+two recipes for each question, including those from apps.
 `tidy-a-folder` helps it ask whether you want a sorted view or a plan
 for moving files. A plan leaves your files where they are.
 `totals-from-a-list` helps it group rows and offer a CSV preview when
 you ask. You still choose which windows to share, whether to use the
 web and whether to save a file.
+
+### Use an app recipe
+
+**App** means the recipe came with an installed app. **On** here
+means the model can ask for it after looking inside that window.
+The first request includes no app recipes. Looking inside can send
+the name and description. A separate step sends the instructions.
+Both go as quoted app text. An app can suggest something you would
+never want to do. Check **Show** before relying on the answer.
+To leave a recipe out, remove its window from the label before asking.
+
+If a window is minimised, on another desktop or cannot describe
+itself, its recipes are unavailable. A covered window still counts.
+The list has room for 24 skills. Sumi and approved personal recipes
+come first. When space runs out, the menu shows what would fit in
+window order. The model may look into the windows in another order.
+
+### Check what went to the model
 
 Ask, for example, "What do I have open?", or select some orders and ask "Which of these is paid?". Or ask "What is my largest order?". Above the answer you
 see each step:
@@ -458,7 +480,8 @@ see each step:
 | --- | --- |
 | “Read the Sumi skill ‘tidy-a-folder’” | The instructions for planning how to organise files. Press **Show** to read what went to the model. |
 | "Looked which windows are open", "5 names" | The names of the windows, and which one was in front before Kokoro. Of that one also what is selected. |
-| "Print Shop: looked in “Orders”" | What is in that window at that moment. |
+| "Print Shop: looked in “Orders”" | What is in that window at that moment, including any app recipe names and descriptions that fit. |
+| “Print Shop: read the app skill ‘order-note’” | The app's advice on writing a short note about the selection. It gives no permission to change an order, save a file or use the web. |
 | "Print Shop: all orders by Total, largest first", "3 of 5,000" | The first three rows. The app looked at all 5,000 orders. This text says what the app was asked, and does not come from the model. |
 | "Print Shop: orders by Customer, with the sum of Total", "6 groups" | One line for each customer. |
 | "Print Shop: all orders", "10 of 5,000" | The first ten rows. A model gets 10 rows or groups at a time if it does not ask for another number, and 50 at most. If their texts are long, fewer have room, and the step says how many went. |
@@ -806,6 +829,11 @@ On 26 December 2026 the web checks used a test search and a made-up forecast on 
 machines. They covered approval, following a result, stopping a request, and declining a
 new one after a window list. The [checks](../../engineering/assistant/model-checks.md#kokoro-check)
 used a test server. Public sites can return different pages or refuse a request.
+
+On 27 December 2026 the x86_64 guest in Figure 1 used a test model
+without a web service. It received the Print Shop recipe description
+after looking into Orders and the instructions after asking separately
+for them. Editing an approved personal file stopped the next request.
 All that follows is about `ask`.
 
 On 24 December 2026 `ask` ran in Fude in Sumi, on x86 and on aarch64, both in QEMU. It

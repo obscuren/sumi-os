@@ -719,6 +719,34 @@ fn command_calls(question: &str, results: &[&str]) -> Vec<(String, Value)> {
 }
 
 #[test]
+fn a_bundle_recipe_uses_only_an_id_from_a_real_look_result() {
+    let question = "call bundle Orders";
+    let windows = "@abc1 Orders";
+    let look = "From outside K7QD:\napp recipe r-af654bcd-1: \"order-note\" \"Brief about the selected orders.\"\nEnd of this part K7QD.";
+    let Some(Turn::Calls(calls)) = super::with_tools(question, &[windows, look]) else {
+        panic!("no app recipe call");
+    };
+    assert_eq!(calls, [("skill", r#"{"name":"r-af654bcd-1"}"#.into())]);
+    assert!(super::with_tools(question, &[windows, "no recipe"]).is_none());
+    assert!(
+        super::with_tools(
+            question,
+            &[
+                windows,
+                look,
+                "Sumi skill order-note: Explain the order numbers"
+            ]
+        )
+        .is_none()
+    );
+    let body = "From outside K7QD:\napp recipe r-af654bcd-1: \"Explain the order numbers.\"\nEnd of this part K7QD.";
+    assert!(matches!(
+        super::with_tools(question, &[windows, look, body]),
+        Some(Turn::Got(_))
+    ));
+}
+
+#[test]
 fn a_personal_recipe_is_a_separate_source() {
     let question = "call personal test-note";
     let Some(Turn::Calls(calls)) = super::with_tools(question, &[]) else {
@@ -739,6 +767,7 @@ fn a_personal_recipe_is_a_separate_source() {
     let dir = folder("personal-skill");
     let keep = Keep::new(dir.clone()).unwrap();
     for status in [
+        "App skills available",
         "Personal available",
         "Personal review",
         "Personal on",

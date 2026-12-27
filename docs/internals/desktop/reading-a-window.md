@@ -8,6 +8,10 @@ status: current
 verified_at: "c2ff0f40394ac78debc22aae995473ac20c34f75"
 order: 10
 sources:
+  - user-std/appd/src/recipes/bundle.rs
+  - user-std/appd/src/driver/recipes.rs
+  - user-std/appd/src/recipes.rs
+  - user-std/kokoro/src/app_skills.rs
   - user-std/appd/src/reads.rs
   - user-std/appd/src/reads/tests.rs
   - user-std/appd/src/system.rs
@@ -409,13 +413,22 @@ Other ways were considered:
 Only the reader's main window counts as in front. A reader with several windows could not read from the
 others. Kokoro has one.
 
+## Recipes for a window
+
+A successful look can also show the model which [app recipes](../assistant/personal-skills.md#how-an-app-recipe-differs)
+fit this window. These come from files checked by the session broker.
+They consume no space in the Kami description. The separate recipe
+request uses the same generation and window number. The broker asks
+`windowd` for a fresh list before and after the read. A changed owner,
+closed window, different desktop or minimised target stops delivery.
+
 ## Summary
 
 Kokoro learned what "these" are because it came with the system, was in front, and the print shop
 gave a description of the right form. Take away any of the three, and it gets one word that says why. No
 step waits for an app, and each step asks again what could have changed.
 
-**Implementation.** Start with `Reads::message` in `user-std/appd/src/reads.rs`. All decisions are there.
+**Implementation.** Start with `Reads::message` in `user-std/appd/src/reads.rs` for the description path.
 What it has to ask the system is the trait `Outside`, which `driver/desktop/clients.rs` fills in with the
 channels and with `windowd`. The other ends are
 `user-std/kami/src/runtime/describing.rs`, where an app answers, and `reading.rs` beside it, where a

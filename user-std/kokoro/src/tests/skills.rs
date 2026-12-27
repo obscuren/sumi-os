@@ -261,7 +261,7 @@ fn a_personal_recipe_is_separate_in_the_preview_request_and_step() {
     assert!(told[2].contains("Only two skills"));
     let steps = &last(&desk).steps;
     assert_eq!(steps[0].says, "Read the personal skill “notes”");
-    assert!(steps[0].personal && !steps[1].personal);
+    assert!(steps[0].private_recipe && !steps[1].private_recipe);
     assert_eq!(&*steps[0].went, told[0]);
     assert!(steps[0].taken);
     assert!(matches!(steps[2].state, StepState::Refused(_)));
@@ -269,7 +269,7 @@ fn a_personal_recipe_is_separate_in_the_preview_request_and_step() {
     assert!(!desk.kokoro.disable_personal("first"));
     assert!(desk.kokoro.disable_personal("notes"));
     assert_eq!(desk.kokoro.rules().unwrap(), system);
-    assert!(last(&desk).steps[0].personal);
+    assert!(last(&desk).steps[0].private_recipe);
 }
 
 #[test]

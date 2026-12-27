@@ -8,6 +8,7 @@ status: current
 verified_at: "c2ff0f40394ac78debc22aae995473ac20c34f75"
 order: 40
 sources:
+  - user-std/kokoro/src/tests/app_skills.rs
   - user-std/kokoro/src/window/personal.rs
   - user-std/kokoro/src/trail.rs
   - user-std/kokoro/src/view/skills.rs
@@ -237,7 +238,11 @@ before, is [invariant AI6](../../invariants.md), in the panel as in the window. 
   list, then to the draft. Kami omits personal rows, the review and
   rules containing personal summaries from the window description.
   [Personal step details](../assistant/personal-skills.md#at-the-model-boundary)
-  stay private even after the file changes.
+  stay private even after the file changes. The dialog also checks
+  for [app recipes](../assistant/personal-skills.md#how-an-app-recipe-differs)
+  in the background. App rows and steps that show their names,
+  summaries or instructions stay out of the Kami description.
+  Returning to the draft cancels pending discovery.
 - **An answer that nobody has seen opens the panel to it.** That is one that ran while the panel was closed or as one
   line, also if it has ended or failed since. `panel` gives the height to `opens`, at least so high that the answer has
   room. If it failed, the notice says why until the person asks, stops, reads again or closes. A closing before the edge

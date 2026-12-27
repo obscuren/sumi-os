@@ -8,6 +8,8 @@ status: current
 verified_at: "c2ff0f40394ac78debc22aae995473ac20c34f75"
 order: 10
 sources:
+  - xtask/src/sdk/package.rs
+  - apps/Shop/skills/order-note/SKILL.md
   - user-std/sumi-exchange/src/assistant.rs
   - user-std/assistant-settings/
   - frameworks/Cargo.toml
@@ -609,7 +611,7 @@ does, and it decides what a model may get.
 | `Tools::SAVE` | a new file with kept rows | `Save(SaveRequest)` |
 | `Tools::WEB_FETCH` | `WebFetch` with a public HTTPS `url` and an optional `part` | `WebFetch { url, part }` |
 | `Tools::WEB_SEARCH` | `WebSearch` with a `query` for DuckDuckGo | `WebSearch(String)` |
-| `Tools::SKILL` | `skill` with one enabled recipe's `name` | `Skill { name }` |
+| `Tools::SKILL` | `skill` with one enabled recipe's `name` or an issued app ID | `Skill { name }` |
 
 - **Let [`Looking`](#go-on-until-the-model-answers) do steps 3 to 5.** It runs no call that holds the
   code. `Request::read` does not know the code, and an app must never get it.
@@ -637,8 +639,8 @@ stay out of the first request.
 
 1. Give [`Skills::system`](../../../frameworks/ai/src/skills.rs) the
    reviewed folder names and file bytes. A bad entry invalidates the
-   system catalogue. Omit the tool and the catalogue if no enabled
-   recipes remain or the model lacks tool support. Never give this
+   system catalogue. Omit the tool if no enabled recipes or app
+   recipe channel remain, or the model lacks tool support. Never give this
    constructor personal or app-supplied instructions.
 2. [Draw a code](#draw-a-code) using all the recipe inputs. For example,
    include `name:tidy-a-folder` because `Looking` checks the whole argument
@@ -691,8 +693,8 @@ fn main() {
 ```
 
 Call `Tools::with_skills` on the tools you can offer. It updates the
-description for a mixed catalogue and omits `skill` when the list
-is empty. It leaves the other tools alone.
+description for a mixed catalogue. An empty list removes `skill`
+unless app recipes are enabled. It leaves the other tools alone.
 
 In the desktop assistant a parse failure or unavailable broker leaves
 the skill off. Keep the approved copy for the exact comparison before
@@ -701,6 +703,37 @@ the first request. The [worker](../../../user-std/kokoro/src/work.rs)
 checks each enabled file, including on retries. On a mismatch, discard
 the pending request and require another review. The framework cannot
 establish that a person has seen or approved a file.
+
+### Quote an app recipe
+
+To supply a recipe with an app, add a file like
+[Print Shop's order-note](../../../apps/Shop/skills/order-note/SKILL.md)
+at `skills/order-note/SKILL.md` beside `app.toml`. Follow the
+[bundle limits](../../reference/assistant/skill-file.md#app-bundles).
+Run `cargo sumi bundle --release` and check the same relative path in
+the finished bundle. Install the entire bundle and open a window that
+[describes its contents](../kami/describing-your-window.md).
+With tools enabled, open **Skills** and check the app name and state.
+Remove that window from the label and check that its row disappears.
+
+If you maintain the assistant, keep app text out of `Skills`, the
+system message and the tool definitions. An app can put a command in
+its description. Handle it as data, even when it resembles a tool call.
+
+1. With the private broker channel available, use `Tools::with_app_skills`
+   on the existing tools. It requires `Tools::LOOK`. This keeps the tool
+   list stable even before a window is read.
+2. After a successful `look` into an included window, validate each
+   file with `AppSkill::new(folder, bytes)`. Supply generated IDs and
+   references to those files as the final argument to `look_with_skills`.
+   Keep a mapping to the file and window for this question alone.
+3. Check `AppSkill::was_listed(id, result)` on the final `Entry::Result`
+   in the next request. Clipping can remove entries. Reject an unknown
+   ID, including one guessed in the same batch.
+4. On `Request::Skill` with that ID, [check the window and file again](../../internals/assistant/personal-skills.md#how-an-app-recipe-differs).
+   Only a matching file can supply `AppSkill::result(id, &code)`. Return
+   the quoted result through `Looking`. Enforce the shared two-read
+   limit and the normal checks on any subsequent operation.
 
 ### Go on until the model answers
 

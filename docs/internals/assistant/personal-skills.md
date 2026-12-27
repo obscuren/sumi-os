@@ -8,6 +8,15 @@ status: current
 verified_at: "c2ff0f40394ac78debc22aae995473ac20c34f75"
 order: 40
 sources:
+  - apps/Shop/skills/order-note/SKILL.md
+  - user-std/appd/src/recipes/bundle.rs
+  - user-std/appd/src/driver/access.rs
+  - user-std/appd/src/driver/desktop/clients.rs
+  - user-std/kokoro/src/app_skills.rs
+  - user-std/kokoro/src/tests/app_skills.rs
+  - xtask/src/sdk/shop/kokoro/bundle.rs
+  - frameworks/ai/src/seen.rs
+  - frameworks/ai/src/looking.rs
   - user-std/kokoro/src/tests/panel/personal.rs
   - user-std/kokoro/src/online.rs
   - user-std/appd/src/driver.rs
@@ -116,12 +125,17 @@ A name is a one-byte byte count followed by that many ASCII bytes.
 | --- | --- | --- |
 | Assistant to broker | `SKL1` | None |
 | Broker to assistant | `SKN1` | One-byte count and up to 24 names in strictly increasing order |
-| Assistant to broker | `SKR1` | One folder name |
+| Assistant to broker | `SKR1` | One personal folder name |
+| Assistant to broker | `SAL1` | Window generation and launch number |
+| Assistant to broker | `SAR1` | Window generation, launch number and one app recipe folder name |
 | Broker to assistant | `SKF1` | Unsigned 16-bit little-endian length and that many file bytes, at most 8,448 |
 
 For example, `SKR1` followed by byte 9 and `test-note` fits in 14
-bytes. The request contains no account name or path. The decoder
-rejects invalid names, truncation and trailing bytes. The desktop
+bytes. The request contains no account name or path. In app requests,
+the generation and launch number are nonzero unsigned 64-bit integers,
+little-endian. A maximum length `SAR1` takes 85 bytes. Both list calls
+return `SKN1` and both reads return `SKF1`. The decoder rejects invalid
+names, truncation and trailing bytes. For personal requests the desktop
 constructs the path under the session's own `~/.config/sumi/skills`.
 A missing skills folder yields an empty list. A malformed entry,
 duplicate or incomplete enumeration prevents a successful list.
@@ -132,6 +146,52 @@ for at most one second per operation, checking for cancellation between
 waits of at most 16 ms. Failure can close the channel without a reply.
 When the caller stops waiting it drops its end. A late reply cannot be
 mistaken for the answer to another read.
+
+## How an app recipe differs
+
+The same private channel can ask about one window. A model's arguments
+never reach the file opener. The [broker](../../../user-std/appd/src/driver/recipes.rs)
+requires both the skill and window reader rights. It checks which
+running copy holds that window's lease, its generation and installation,
+owner, session and description support. The window list from `windowd`
+requires the reader in front and must include the target on this
+desktop, unminimised. A covered window qualifies. The broker repeats
+these checks after the file operation and checks for cancellation,
+lock or logout after the last window query.
+
+At launch [the bundle reader](../../../user-std/appd/src/recipes/bundle.rs)
+uses the installed copy's application directory. For a nonempty
+catalogue it rechecks the manifest and code. It records directory and
+file identities, metadata and BLAKE3 digests, with a 250 ms budget.
+The expected owner is the signed-in user for a home installation and
+root for a system installation. A list rechecks all recorded files.
+A read rechecks the requested one. The broker can decline either
+operation. Only reopening the app can pick up a new recipe.
+
+Opening **Skills** starts local discovery after the personal listing.
+The window checks at most 24 eligible windows. It stops starting reads
+after one second, and the final window has its own one-second limit.
+Closing or refreshing the dialog cancels old work. The display keeps
+only names and sources. It issues no IDs and sends no model question.
+
+During a question [Kokoro](../../../user-std/kokoro/src/app_skills.rs)
+builds a separate list after a successful `look`. It assigns fresh
+IDs, avoiding enabled names and the conversation code. It fits the
+window in the result first, then appends descriptions in the space
+left. Only a complete entry in the final result makes its ID usable by a
+later model response. On `skill` the worker asks about the original
+window again. The entire returned file must still match. Both the
+summary and the steps are quoted outside text. Losing focus during
+the lookup cancels it, even if focus returns before delivery. A closed
+window prevents a new lookup. Closing it cannot retract text already
+sent to the model.
+
+If a worker cannot start or ends without a reply, [`Window::done`](../../../user-std/kokoro/src/window.rs)
+finishes the pending lookup with an empty result. A successful `look`
+still returns the window description. A request for the steps gets a
+refusal. A late reply for that ticket has no effect. After two reads,
+an issued ID gets the same limit notice as any other available recipe,
+without starting a worker.
 
 ## At the model boundary
 
@@ -144,8 +204,13 @@ It counts against the same two reads per question as a system recipe.
 
 The [Skills dialog](../../../user-std/kokoro/src/view/skills.rs) marks
 personal rows and the entire review private in Kami, even before approval.
+When a short list of valid personal rows fits below the header and
+there is no notice, the rows stay above the scrolling list. This keeps
+Tab from **Back** to **Review** stable if the app entries arrive later
+and add a scroll bar. Longer lists and notices scroll with the recipes.
 When the catalogue contains a personal summary, the [rules preview](../../../user-std/kokoro/src/view.rs)
-is private too. `Step.personal` records the source at the time of a call.
+is private too. `Step.private_recipe` marks calls that read a personal
+or app recipe and lookups that include app summaries.
 The [step display](../../../user-std/kokoro/src/trail.rs) still hides
 the name and result from window descriptions if the approval expires.
 This protection covers the controls and step details. Ordinary answer

@@ -17,6 +17,8 @@
 //! in the rules. Read the requested name from that same catalogue with [`Skills::get`].
 //! Show a [`PersonalSkill`] in full before enabling it. Check its bytes again before
 //! each request and treat even its summary as private.
+//! Keep [AppSkill] files separate. Use [Tools::with_app_skills] only
+//! when a successful [look_with_skills] can supply IDs for this question.
 //!
 //! ```
 //! use sumi_ai::fake::Fake;
@@ -84,9 +86,9 @@ pub use looking::{Ended, Listed, Looking, Next, Outcome, list};
 pub use names::{Names, Target};
 pub use numbers::{unfounded, unfounded_in_part};
 pub use reply::{Reader, Reply, Span, What, read};
-pub use seen::{look, why};
+pub use seen::{look, look_with_skills, why};
 pub use service::Service;
-pub use skills::{PersonalSkill, Skills};
+pub use skills::{AppSkill, PersonalSkill, Skills};
 pub use stop::Stop;
 pub use sumi_exchange::assistant::NAME_ENV;
 pub use sumi_proto::llm::{Call, Role, Tool};

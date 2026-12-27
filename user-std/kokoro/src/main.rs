@@ -37,7 +37,14 @@ fn main() -> kami::Result<()> {
     let programs = app.line("programs");
     let window = Window::with_sheet(app.sheet(), move |window, act| look(&reader, window, act));
     #[cfg(target_os = "sumi")]
-    let window = window.with_skills(recipes::load());
+    let window = {
+        let window = window.with_skills(recipes::load());
+        if sumi_exchange::recipes::client::available() {
+            window.with_app_skills()
+        } else {
+            window
+        }
+    };
     let zone = zone(std::env::var("TZ").as_deref().ok());
     let window = window.with_clock(move || kokoro::clock(SystemTime::now(), &zone));
     let (sends, says) = (programs.clone(), window.clone());
@@ -110,7 +117,7 @@ fn look(reader: &Reader, window: &Window, act: Act) {
         // The same for a step of a model with tools.
         Act::Run { ticket, what } => match what {
             // The one background thread handles web requests and command jobs.
-            Wants::Web(_) | Wants::Commands { .. } => {}
+            Wants::Web(_) | Wants::Commands { .. } | Wants::AppSkills { .. } => {}
             Wants::Windows => look(reader, &window, Act::ListWindows(ticket)),
             Wants::Inside(row) => look(reader, &window, Act::Read(ticket, row)),
             Wants::Found(row, query) => {

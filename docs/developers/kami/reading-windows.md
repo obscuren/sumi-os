@@ -8,6 +8,8 @@ status: current
 verified_at: "c2ff0f40394ac78debc22aae995473ac20c34f75"
 order: 22
 sources:
+  - user-std/appd/src/recipes/bundle.rs
+  - user-std/kokoro/src/app_skills.rs
   - user-std/kami/src/runtime/reading.rs
   - user-std/kami/src/runtime/reading/tests.rs
   - user-std/kami/src/runtime.rs
@@ -35,7 +37,11 @@ before. This page is for people who work on such a program of Sumi, and for all 
 one can see.
 
 If you want your own window to be understood, see [Describe your
-window](describing-your-window.md).
+window](describing-your-window.md). To include optional advice, see
+[app recipes](../assistant/using-sumi-ai.md#quote-an-app-recipe).
+The desktop reads those from the installed bundle separately.
+Adding a recipe changes neither your description nor your access
+to other windows.
 
 ## Requirements
 

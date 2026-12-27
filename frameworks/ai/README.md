@@ -142,6 +142,7 @@ Things to know:
 | `reply.rs` | `Reader` and `read`: an answer as text with its marks, code and lists |
 | `tools.rs` | The tools offered to a model, their rules and how to read a call as a `Request` |
 | `skills.rs` | `Skills` holds reviewed system recipes and explicitly approved `PersonalSkill` entries. `Tools::with_skills` offers the matching catalogue. |
+| `AppSkill` in `skills.rs` | Use `Tools::with_app_skills` with `look_with_skills` for untrusted bundle text. Check the issued ID, live window and file before returning quoted steps. See [app recipes](../../docs/developers/assistant/using-sumi-ai.md#quote-an-app-recipe). |
 | `looking.rs` | `Looking` keeps the question through the calls and their results |
 | `web.rs` | `Web`, `WebText`, `Pages` and the quoted results of WebFetch and WebSearch |
 | `kept/work.rs` | Conversion of kept rows to lines and complete output back to rows |

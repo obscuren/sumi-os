@@ -35,6 +35,11 @@
 //! can read up to two recipes per question. Reading a recipe appears in the steps and grants
 //! no permission to use another tool.
 //!
+//! With [`Window::with_app_skills`], a successful look can also provide app recipe IDs.
+//! Handle [`Wants::AppSkills`] through the broker for that window and return the checked
+//! files via [`Kokoro::app_skills`]. App names, summaries and steps travel as quoted data.
+//! Never add them to the trusted catalogue. They share the same two-read limit.
+//!
 //! **WebFetch and WebSearch** go through the separate web service. The first call waits for
 //! approval in [`Kokoro::web_slip`]. Once the model has seen even one window title, every
 //! call waits for approval until [`Kokoro::new_conversation`]. A custom [assistant name](sumi_ai::assistant_name)
@@ -63,7 +68,7 @@
 //! | [`Act::ListWindows`] | [`Kokoro::windows`] |
 //! | [`Act::Read`] | [`Kokoro::read`] |
 //! | [`Act::ListModels`] | [`Kokoro::models_with_services`] with the available web service and command launcher, or [`Kokoro::models`] without either |
-//! | [`Act::Run`] | [`Kokoro::windows`], [`Kokoro::read`], [`Kokoro::found`], [`Kokoro::command_answer`] or [`Kokoro::web_answer`], as [`Wants`] says |
+//! | [`Act::Run`] | [`Kokoro::windows`], [`Kokoro::read`], [`Kokoro::app_skills`], [`Kokoro::found`], [`Kokoro::command_answer`] or [`Kokoro::web_answer`], as [`Wants`] says |
 //! | [`Act::Ask`] | [`Kokoro::taken`] if the service took it, and [`Kokoro::piece`] until [`Piece::End`](sumi_ai::Piece::End) or an error |
 //!
 //! **Give every act its answer, or an error.** Without one Kokoro waits. When a thread cannot start,
@@ -120,6 +125,7 @@
 //! Nothing here is logged or kept on a disk, and `Debug` shows no word of a window, a question or an
 //! answer.
 
+mod app_skills;
 mod apps;
 mod clock;
 mod finding;
