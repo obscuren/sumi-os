@@ -5,7 +5,7 @@ audience: reference
 subsystem: kami
 topic: description-limits
 status: current
-verified_at: "bde9cda15a7764c49296c4cea20c35f76bb07115"
+verified_at: "32bc99b1d6e5891a3ffd8d980bb05a1455cb7f95"
 order: 10
 sources:
   - crates/sumi-style/src/lib.rs
@@ -37,6 +37,7 @@ sources:
   - user-std/sumi-exchange/src/find.rs
   - user-std/sumi-exchange/src/find/engine.rs
   - user-std/sumi-exchange/src/find/parts.rs
+  - user-std/sumi-exchange/src/find/tests/keyed.rs
   - user-std/appd/src/driver/desktop/clients.rs
   - user-std/appd/src/reads.rs
   - user-std/appd/src/reads/pointing.rs
@@ -272,6 +273,43 @@ does, `appd` makes `NoAnswer` of it.
 
 The app searches for 4 milliseconds at a time, and at most one row longer. It keeps the parts of one answer for 2
 seconds. For the first part `appd` waits 3 seconds, and 1 more for the others.
+
+### Row keys in a search answer
+
+`Find` and `Seek` still use `SFA1`. The internal `sumi-exchange::find`
+module can also encode and check `SFA2` for a
+[page of live rows](../../internals/kami/describing-windows.md#which-order-did-a-search-find).
+No desktop message requests this format yet.
+
+Each part starts with the four ASCII bytes `SFA1` or `SFA2`, a zero-based
+part number (`u16`) and the total part count (`u16`). All integers are
+little-endian. Each part has at least one byte after its header and
+occupies at most 48 KiB including that header. The limit
+is 22 parts and 1,048,400 bytes of body across them. All parts must use
+the same format and count and arrive in order without gaps.
+
+After the headers are removed, the `SFA2` body has these fields in order.
+
+| Field | Encoding | Check |
+| --- | --- | --- |
+| Slot count | One byte, 1 to 50 | Exactly the length of `Found::page` for this question |
+| Slots in page order | One byte per slot, 0 for absent or 1 followed by a `u64` key | At least one present key. Zero is a valid key. Present keys must be distinct |
+| Answer | The complete `SFA1` body | A complete, ungrouped result with public columns that answers this question |
+
+`parts_with_keys(&answer, &keys, &query)` takes the answer, matching
+`PageKeys` and original query. Use empty keys for refusals, partial
+answers, groups, transformed data and results from saved rows. A wrong slot count,
+duplicate key or answer inconsistent with the query fails encoding.
+If no key is present or the slots would push an otherwise valid
+answer over the size limit, the encoder uses `SFA1`. It never removes
+rows to fit keys. The keys cover only the requested page, even with
+`keep`.
+
+`KeyedAssembler::new(&query)` validates and keeps the original `Query`.
+`push` returns `Ok(None)` until the last part. It then checks the
+answer against the query and returns `Ok(Some((answer, keys)))`.
+The separate `PageKeys` is empty for `SFA1`. The ordinary `Assembler`
+accepts only `SFA1`. An error discards the whole set of parts.
 
 ## Numbered marks
 

@@ -5,6 +5,7 @@ use crate::{
     wire::{get, number, read_text, write_bytes},
 };
 const MAGIC: &[u8; 4] = b"SFA1";
+const WITH_KEYS: &[u8; 4] = b"SFA2";
 const HEADER: usize = 8;
 /// How many parts an answer has at most.
 pub const PARTS: usize = TOTAL.div_ceil(PART);
@@ -300,7 +301,9 @@ fn read(mut b: &[u8]) -> Result<Answer> {
 }
 /// The messages that carry an answer, in their order. Fails if [`Found::check`] does, or if it is over [`ROOM`].
 pub fn parts(answer: &Answer) -> Result<Vec<Vec<u8>>> {
-    let all = write(answer)?;
+    frame(MAGIC, &write(answer)?)
+}
+fn frame(magic: &[u8; 4], all: &[u8]) -> Result<Vec<Vec<u8>>> {
     if all.len() > ROOM {
         return Err(Error::TooLarge);
     }
@@ -308,7 +311,7 @@ pub fn parts(answer: &Answer) -> Result<Vec<Vec<u8>>> {
     let of = bodies.len() as u16;
     let part = |(at, body): (u16, &[u8])| {
         let mut b = Vec::with_capacity(HEADER + body.len());
-        b.extend(MAGIC);
+        b.extend(magic);
         b.extend(at.to_le_bytes());
         b.extend(of.to_le_bytes());
         b.extend(body);
@@ -323,6 +326,7 @@ pub fn parts(answer: &Answer) -> Result<Vec<Vec<u8>>> {
 /// whoever waits for the next part drops it when that takes too long.
 #[derive(Default)]
 pub struct Assembler {
+    magic: [u8; 4],
     /// How many parts there are.
     of: u16,
     /// How many have come.
@@ -335,6 +339,11 @@ impl Assembler {
     }
     /// Take the next part. Returns the answer with the last one, checked, and is then empty.
     pub fn push(&mut self, part: &[u8]) -> Result<Option<Answer>> {
+        self.collect(part, false)?
+            .map(|set| read(&set.bytes))
+            .transpose()
+    }
+    fn collect(&mut self, part: &[u8], allow_keys: bool) -> Result<Option<Self>> {
         // Taken out, so that every return below but the one for a good part drops the set.
         let mut set = std::mem::take(self);
         if part.len() > PART {
@@ -347,20 +356,141 @@ impl Assembler {
             u16::from_le_bytes(get(&mut b)?),
         );
         if set.at == 0 {
+            set.magic = if allow_keys && &magic == WITH_KEYS {
+                *WITH_KEYS
+            } else {
+                *MAGIC
+            };
             set.of = of
         }
         if usize::from(of) > PARTS || set.bytes.len() + b.len() > ROOM {
             return Err(Error::TooLarge);
         }
-        if &magic != MAGIC || (at, of) != (set.at, set.of) || at >= of || b.is_empty() {
+        if magic != set.magic || (at, of) != (set.at, set.of) || at >= of || b.is_empty() {
             return Err(Error::Invalid);
         }
         set.bytes.extend(b);
         set.at += 1;
         if set.at == set.of {
-            return read(&set.bytes).map(Some);
+            return Ok(Some(set));
         }
         *self = set;
         Ok(None)
+    }
+}
+
+impl PageKeys {
+    // Both sides call this after the answer itself has passed write or read.
+    fn check(&self, answer: &Answer, query: &Query) -> Result<()> {
+        match answer {
+            Ok(found) => found.answers(query)?,
+            Err(why) => why.answers(query)?,
+        }
+        let slots = self.as_slice();
+        if slots.is_empty() {
+            return Ok(());
+        }
+        let Ok(found) = answer else {
+            return Err(Error::Invalid);
+        };
+        if !found.complete
+            || query.group.is_some()
+            || found.columns.is_empty()
+            || slots.len() != found.page(query).len()
+        {
+            return Err(Error::Invalid);
+        }
+        // At most PAGE slots. Missing keys can repeat, including those
+        // already cleared by the engine because they were ambiguous.
+        for (i, key) in slots.iter().enumerate() {
+            if key.is_some() && slots[..i].contains(key) {
+                return Err(Error::Invalid);
+            }
+        }
+        Ok(())
+    }
+    fn read(b: &mut &[u8]) -> Result<Self> {
+        let len = count(b, PAGE.into())?;
+        let mut slots = Vec::with_capacity(len);
+        for _ in 0..len {
+            slots.push(if flag(b)? { Some(u64(b)?) } else { None });
+        }
+        if !slots.iter().any(Option::is_some) {
+            return Err(Error::Invalid);
+        }
+        Ok(Self(slots))
+    }
+}
+
+/// Encode a reply to an opt-in search. Supply the original query and the
+/// keys from the same [`Engine::end_with_keys`]. Use empty keys for refusals,
+/// incomplete or grouped answers, and rows transformed or read from storage.
+/// A wrong answer, mismatched slots or a repeated key is an error.
+///
+/// With no usable key or insufficient [`ROOM`] for all slots, this returns
+/// exactly [`parts`]. Otherwise every part starts with `SFA2`. Before the
+/// ordinary answer body comes a one-byte count of 1 to [`PAGE`] slots, each
+/// a byte (0 absent, 1 present) followed if present by a little-endian
+/// `u64`. Zero is a key.
+pub fn parts_with_keys(answer: &Answer, keys: &PageKeys, query: &Query) -> Result<Vec<Vec<u8>>> {
+    query.check()?;
+    let mut body = write(answer)?;
+    keys.check(answer, query)?;
+    let slots = keys.as_slice();
+    if !slots.iter().any(Option::is_some) {
+        return frame(MAGIC, &body);
+    }
+    let mut prefix = vec![slots.len() as u8];
+    for key in slots {
+        prefix.push(key.is_some() as u8);
+        if let Some(key) = key {
+            prefix.extend(key.to_le_bytes());
+        }
+    }
+    if prefix.len() + body.len() > ROOM {
+        return frame(MAGIC, &body);
+    }
+    body.splice(..0, prefix);
+    frame(WITH_KEYS, &body)
+}
+
+/// Like [`Assembler`], for a single opt-in search. A plain reply has empty
+/// [`PageKeys`]. Keys in an extended reply describe only [`Found::page`],
+/// even if all rows were kept. They give no permission to point.
+pub struct KeyedAssembler {
+    query: Query,
+    parts: Assembler,
+}
+impl KeyedAssembler {
+    /// Validate and remember the question before receiving any parts.
+    pub fn new(query: &Query) -> Result<Self> {
+        query.check()?;
+        Ok(Self {
+            query: query.clone(),
+            parts: Assembler::new(),
+        })
+    }
+    /// Check the whole reply against the question, including a refusal.
+    /// An error or the final part clears all accumulated bytes.
+    pub fn push(&mut self, part: &[u8]) -> Result<Option<(Answer, PageKeys)>> {
+        let Some(set) = self.parts.collect(part, true)? else {
+            return Ok(None);
+        };
+        let mut body = set.bytes.as_slice();
+        let keys = if &set.magic == WITH_KEYS {
+            PageKeys::read(&mut body)?
+        } else {
+            PageKeys::default()
+        };
+        let answer = read(body)?;
+        keys.check(&answer, &self.query)?;
+        Ok(Some((answer, keys)))
+    }
+}
+impl fmt::Debug for KeyedAssembler {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("KeyedAssembler")
+            .field("parts", &self.parts.at)
+            .finish_non_exhaustive()
     }
 }

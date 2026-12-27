@@ -5,6 +5,9 @@
 //! app, and the answer back, in [`parts`]. None of them trusts the others, so [`Query::check`] and
 //! [`Found::check`] run on both sides, before writing and after reading.
 //!
+//! The ordinary [`parts`] and [`Assembler`] use `SFA1` only. The internal [`parts_with_keys`] and
+//! [`KeyedAssembler`] can also carry [`PageKeys`] for a live table. No request enables that format yet.
+//!
 //! **Nothing here is a guess.** What a cell is worth only the app can say. A value that it does not name is
 //! unknown: it is counted as that, never as 0, and no text is read as a number. Of a walk that ended early
 //! there is no first row by a sort, no group and no sum, as the rest could change each of them.
@@ -21,7 +24,7 @@ mod parts;
 mod tests;
 pub use engine::{Engine, PageKeys};
 pub use packed::Packed;
-pub use parts::{Assembler, PARTS, ROOM, parts};
+pub use parts::{Assembler, KeyedAssembler, PARTS, ROOM, parts, parts_with_keys};
 /// How many rows can be kept, how many groups there can be, and how far down a sorted list a page can end.
 pub const ROWS: usize = 20_000;
 /// How many cells all rows of an answer have at most. A [`Cell`] takes some 70 bytes of memory with its text, and an

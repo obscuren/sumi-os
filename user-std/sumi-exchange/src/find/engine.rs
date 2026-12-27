@@ -432,7 +432,9 @@ pub struct Engine {
 
 /// Row keys for the immediate page of a search in a live table.
 /// Separate from [`Found`] so they never go into the rows kept for another search.
-pub struct PageKeys(Vec<Option<u64>>);
+/// The default is empty, as for a reply without keys.
+#[derive(Default)]
+pub struct PageKeys(pub(super) Vec<Option<u64>>);
 
 impl PageKeys {
     /// In [`Found::page`] order. An absent key or one repeated on the page
@@ -757,7 +759,7 @@ impl Engine {
         let refused = self.refused.is_some();
         let found = self.end();
         if refused || !found.complete || found.columns.is_empty() {
-            return (found, PageKeys(Vec::new()));
+            return (found, PageKeys::default());
         }
         let mut keys = Vec::with_capacity(sources.len());
         let mut seen = BTreeMap::new();

@@ -5,7 +5,7 @@ audience: internals
 subsystem: kami
 topic: describing-windows
 status: current
-verified_at: "bde9cda15a7764c49296c4cea20c35f76bb07115"
+verified_at: "32bc99b1d6e5891a3ffd8d980bb05a1455cb7f95"
 order: 20
 sources:
   - crates/sumi-style/src/lib.rs
@@ -54,6 +54,7 @@ sources:
   - user-std/sumi-exchange/src/find.rs
   - user-std/sumi-exchange/src/find/engine.rs
   - user-std/sumi-exchange/src/find/parts.rs
+  - user-std/sumi-exchange/src/find/tests/keyed.rs
   - user-std/sumi-exchange/src/find/tests/walks.rs
   - user-std/sumi-exchange/src/wire.rs
   - user-std/sumi/src/clipboard.rs
@@ -595,10 +596,34 @@ Even when a search keeps all matches,
 only its immediate page can have keys. Searching the kept cells later
 cannot recover the keys. The ordinary `SFA1` reply carries no keys.
 
-This is a local lookup. A key alone cannot tell a reader whether a
-row still exists, whether it is unique outside this page or whether
-the reader may access the window. See [D7u](../../invariants.md)
-and the [tests for visible and selected rows](../../../user-std/sumi-ui/src/semantics/tests/table.rs).
+A key alone cannot tell a reader whether a row still exists, whether
+it is unique outside this page or whether the reader may access the
+window. See [D7u](../../invariants.md) and the
+[tests for visible and selected rows](../../../user-std/sumi-ui/src/semantics/tests/table.rs).
+
+**Keeping two identical rows apart.** Suppose a search skips two
+matches and asks for the next two. Both rows say “West Print”.
+The app knows their keys in page order, first 4711, then 1045.
+Swapping the two orders leaves the ordinary answer byte for byte
+the same. Matching by customer name would silently point at the
+wrong order.
+
+The internal [`SFA2` format](../../reference/kami/description-limits.md#row-keys-in-a-search-answer)
+lets the app put the keys beside the answer. In this example they
+cost 19 bytes, one for the count and nine per key. If the first order
+cannot be reached, its slot takes just one byte. The second key still
+belongs to the second row. Even when the answer includes all four
+matches, the first two, skipped by the question, have no slots.
+
+The caller must take both values from the same `Engine::end_with_keys`
+call. A decoder can check the number of slots and reject duplicate
+keys. It cannot tell that the sender swapped two valid keys. Code
+that groups, transforms or searches a saved set of rows must supply
+empty `PageKeys`.
+
+At present only `sumi-exchange` can encode and check this format.
+Kami and the broker still use `SFA1`. No search key reaches Kokoro
+through this path yet.
 
 ### How a reference appears in the answer
 

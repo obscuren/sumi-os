@@ -1,5 +1,6 @@
 use super::*;
 use crate::semantics::{PART, TOTAL};
+mod keyed;
 mod walks;
 
 /// xorshift64*: deterministic, so a failure can be seen again.
