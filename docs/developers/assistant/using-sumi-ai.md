@@ -5,7 +5,7 @@ audience: developers
 subsystem: assistant
 topic: using-sumi-ai
 status: current
-verified_at: "9930cf8c0f64f6e5cc858bee74c83ac99fa3883a"
+verified_at: "bebe607074594b7c4dd72b943251b9b87b36b53a"
 order: 10
 sources:
   - xtask/src/sdk/package.rs

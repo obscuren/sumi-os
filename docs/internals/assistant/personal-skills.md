@@ -5,7 +5,7 @@ audience: internals
 subsystem: assistant
 topic: personal-skills
 status: current
-verified_at: "bde9cda15a7764c49296c4cea20c35f76bb07115"
+verified_at: "bebe607074594b7c4dd72b943251b9b87b36b53a"
 order: 40
 sources:
   - apps/Shop/skills/order-note/SKILL.md

@@ -5,7 +5,7 @@ audience: internals
 subsystem: kami
 topic: rows-and-clicks
 status: current
-verified_at: "0a5b93010bc2aa835dfffa3fc7f71bc6cd76221a"
+verified_at: "bebe607074594b7c4dd72b943251b9b87b36b53a"
 order: 15
 sources:
   - user-std/sumi-ui/src/pictures.rs

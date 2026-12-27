@@ -5,7 +5,7 @@ audience: developers
 subsystem: kami
 topic: background-work
 status: current
-verified_at: "bde9cda15a7764c49296c4cea20c35f76bb07115"
+verified_at: "bebe607074594b7c4dd72b943251b9b87b36b53a"
 order: 35
 sources:
   - user-std/kami/src/runtime/background.rs
