@@ -43,5 +43,9 @@ Check the [invariants](invariants.md) for standing rules. Look up design decisio
 in [specifications](superpowers/specs/) and acceptance criteria in
 [plans](superpowers/plans/). Scheduled work may still be pending.
 
+The [Kokoro, Kami and frameworks phase plan](superpowers/plans/2026-12-27-kokoro-kami-and-frameworks.md)
+connects window descriptions, numbered references, skills and approved actions
+with the work on Files, Edit and the framework pilot.
+
 To add a topic or subsystem landing page, start with the
 [authoring rules](AGENTS.md) and [templates](templates/README.md).
