@@ -5,10 +5,11 @@ audience: reference
 subsystem: assistant
 topic: skill-file
 status: current
-verified_at: "c2ff0f40394ac78debc22aae995473ac20c34f75"
+verified_at: "280a92be7fdc3301f64c82da685a34de6763c110"
 order: 16
 sources:
   - apps/Shop/skills/order-note/SKILL.md
+  - xtask/src/image/skills.rs
   - xtask/src/sdk/package.rs
   - user-std/appd/src/recipes/bundle.rs
   - user-std/appd/src/driver/access.rs

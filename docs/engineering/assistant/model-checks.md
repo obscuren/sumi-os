@@ -5,7 +5,7 @@ audience: engineering
 subsystem: assistant
 topic: model-checks
 status: current
-verified_at: "c2ff0f40394ac78debc22aae995473ac20c34f75"
+verified_at: "280a92be7fdc3301f64c82da685a34de6763c110"
 order: 10
 sources:
   - apps/Shop/skills/order-note/SKILL.md
@@ -1096,6 +1096,15 @@ across the three runs. These captures predate changes to the order of
 the app descriptions in the model input, the refusal for a third read
 and handling of a worker that cannot start. The latter two cases have
 [host tests](../../../user-std/kokoro/src/tests/app_skills.rs).
+
+After those three changes, the runtime in `280a92be` passed
+`kokoro-check` on aarch64 (1,091 s) and x86_64 (1,109 s). The separate
+x86_64 run without `webd` passed in 462 s. The same seven panels matched
+across all three runs and the earlier run without `webd`. The two
+`elements-check` boots at 1280×800 and 1920×1200 passed on aarch64
+(172 s and 197 s) and x86_64 (170 s and 201 s). These runs used the
+private monitor pipes described above. The guest sources differ from
+that commit only in Rust documentation comments.
 
 For the command trial, each first attempt used a dollar sign before a quoted
 tab separator. Each retry used plain quotes. The second answer guessed about
