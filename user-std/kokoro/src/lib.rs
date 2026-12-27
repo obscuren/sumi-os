@@ -29,15 +29,17 @@
 //! from nowhere stand in a line of their own ([`worked_out`]). The answer goes along with later
 //! questions, and the steps do not.
 //!
-//! **System skills** come from the sealed image. Only the names and descriptions go with
-//! the rules. A model with tools can read up to two recipes per question. Reading a recipe
-//! appears in the steps and grants no permission to use another tool.
+//! **System skills** come from the sealed image. A personal skill stays off until the person
+//! reviews the file and turns it on. Only names and descriptions go with the rules. Before
+//! each request the worker checks the approved text again with the desktop. A model with tools
+//! can read up to two recipes per question. Reading a recipe appears in the steps and grants
+//! no permission to use another tool.
 //!
 //! **WebFetch and WebSearch** go through the separate web service. The first call waits for
 //! approval in [`Kokoro::web_slip`]. Once the model has seen even one window title, every
 //! call waits for approval until [`Kokoro::new_conversation`]. A custom [assistant name](sumi_ai::assistant_name)
 //! goes with every question, so every web request needs approval in every conversation.
-//! Later parts of a page are local.
+//! Personal skill descriptions also require a press per request. Later parts of a page are local.
 //!
 //! **Commands over kept rows** run in a separate job started by the desktop. They get only
 //! the rows. Dropping the question stops a running command. Results belong to the same window.
@@ -123,6 +125,7 @@ mod clock;
 mod finding;
 mod online;
 mod panel;
+mod personal;
 mod shown;
 mod slip;
 mod state;

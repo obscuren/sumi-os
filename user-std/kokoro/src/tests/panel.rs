@@ -11,6 +11,8 @@ use super::*;
 use crate::panel::{QUESTIONS, WHO};
 use crate::view::{AGAIN, ASK, BACK, FIELD, LABELED, LABELS, NOTICE, SHOW, SKILLS, STOP, TO};
 
+mod personal;
+
 const READING: At = Conversation(222);
 
 /// Closed, with a model that answers with each of these.
@@ -506,6 +508,14 @@ pub(super) fn the_named_panel_and_window(name: &str) {
             }
         }
         rig.moves(At::Window);
+        if sumi_exchange::assistant::same_name(name, "You") {
+            let ai = format!("{} (AI)", name.trim());
+            assert!(rig.sees(&ai));
+            let all = nodes(&mut rig);
+            for label in ["You", &ai] {
+                assert!(all.iter().any(|n| n.role == Role::Text && n.label == label));
+            }
+        }
         for width in [160, 200, 320, 240] {
             rig.resize(width, 600);
             assert!(rig.whole(WHO), "name menu cut off at {width}");

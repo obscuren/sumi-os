@@ -1,5 +1,5 @@
 //! Read the sealed system recipes once, before the first question. A missing,
-//! incomplete or late catalogue leaves Kokoro with no skills for this run.
+//! incomplete or late catalogue leaves Kokoro with no system skills for this run.
 
 use std::sync::mpsc;
 use std::time::Duration;

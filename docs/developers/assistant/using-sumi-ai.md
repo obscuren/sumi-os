@@ -609,7 +609,7 @@ does, and it decides what a model may get.
 | `Tools::SAVE` | a new file with kept rows | `Save(SaveRequest)` |
 | `Tools::WEB_FETCH` | `WebFetch` with a public HTTPS `url` and an optional `part` | `WebFetch { url, part }` |
 | `Tools::WEB_SEARCH` | `WebSearch` with a `query` for DuckDuckGo | `WebSearch(String)` |
-| `Tools::SKILL` | `skill` with one enabled system recipe's `name` | `Skill { name }` |
+| `Tools::SKILL` | `skill` with one enabled recipe's `name` | `Skill { name }` |
 
 - **Let [`Looking`](#go-on-until-the-model-answers) do steps 3 to 5.** It runs no call that holds the
   code. `Request::read` does not know the code, and an app must never get it.
@@ -637,9 +637,9 @@ stay out of the first request.
 
 1. Give [`Skills::system`](../../../frameworks/ai/src/skills.rs) the
    reviewed folder names and file bytes. A bad entry invalidates the
-   catalogue. Omit the tool and the catalogue on failure, an empty
-   list or a model without tool support. Never give this constructor
-   personal or app-supplied instructions.
+   system catalogue. Omit the tool and the catalogue if no enabled
+   recipes remain or the model lacks tool support. Never give this
+   constructor personal or app-supplied instructions.
 2. [Draw a code](#draw-a-code) using all the recipe inputs. For example,
    include `name:tidy-a-folder` because `Looking` checks the whole argument
    and ignores punctuation. Include the body in this local check so that
@@ -656,6 +656,51 @@ stay out of the first request.
 4. Return the steps as a tool result. Show the actual result even if the
    stream later fails. Apply the usual checks to each subsequent call.
    A recipe can explain a tool without making that tool available.
+
+### Validate a personal recipe
+
+The private framework can check a file without enabling it. This example
+uses the [reference input](../../reference/assistant/skill-file.md).
+It needs no file access, server or session. Run it like the other
+`sumi-ai` examples in this workspace.
+
+```rust
+use sumi_ai::{PersonalSkill, Skills, Tools};
+
+fn main() {
+    let text = "---\nname: test-note\ndescription: Format a handover note.\n---\nUse a short heading.\n";
+    let recipe = PersonalSkill::new("test-note", text.as_bytes().to_vec()).unwrap();
+    assert_eq!(recipe.file(), text);
+    assert_eq!(recipe.summary(), "Format a handover note.");
+    let mut list = Skills::default();
+    assert!(list.catalogue().is_empty());
+
+    // Stand in for a review, a press and a matching second read.
+    let again = text.as_bytes();
+    assert_eq!(again, recipe.file().as_bytes());
+    assert!(list.enable_personal(recipe));
+    assert!(list.is_personal("test-note"));
+    let tools = Tools::WINDOWS.with_skills(&list);
+    assert_eq!(tools.list().len(), 2);
+    assert!(!list.catalogue().contains("Use a short heading."));
+    assert_eq!(list.get("test-note"), Some("Use a short heading.\n"));
+    assert!(list.disable_personal("test-note"));
+    assert_eq!(list.get("test-note"), None);
+    assert_eq!(tools.with_skills(&list).list().len(), 1);
+}
+```
+
+Call `Tools::with_skills` on the tools you can offer. It updates the
+description for a mixed catalogue and omits `skill` when the list
+is empty. It leaves the other tools alone.
+
+In the desktop assistant a parse failure or unavailable broker leaves
+the skill off. Keep the approved copy for the exact comparison before
+every send. A name match alone would allow an edited summary to enter
+the first request. The [worker](../../../user-std/kokoro/src/work.rs)
+checks each enabled file, including on retries. On a mismatch, discard
+the pending request and require another review. The framework cannot
+establish that a person has seen or approved a file.
 
 ### Go on until the model answers
 
@@ -856,8 +901,8 @@ cannot tell what the person has approved.
    including URLs the model chooses. **Web ×** makes Kokoro ask again on the next request.
    The first private read ends any standing approval. A window title alone counts. From then on
    every new send needs its own press until **New conversation**, even after the window
-   is removed. A custom assistant name makes the first request private
-   in every conversation, including a new one. On refusal, give
+   is removed. A custom assistant name or enabled personal skill makes
+   the first request private in every conversation. On refusal, give
    `Outcome::Declined` to `Looking::ran` without calling the service.
 5. Send the approved request on a background thread. With both traits in scope,
    write `Models::ask` or `Web::ask` to choose the service. `Stop` closes the connection.

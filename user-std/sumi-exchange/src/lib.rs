@@ -1,5 +1,7 @@
 //! Shared session protocols for client and broker. Issuer bindings and
 //! decisions live on the session side of the channel.
+#![cfg_attr(target_os = "sumi", feature(sumi_ext))]
+
 pub mod assistant;
 pub mod ending;
 pub mod find;
@@ -9,6 +11,7 @@ pub mod notice;
 pub mod open;
 pub mod picker;
 pub mod program;
+pub mod recipes;
 pub mod restore;
 pub mod root;
 pub mod semantics;

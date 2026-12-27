@@ -15,7 +15,8 @@ model runs on a server, and an administrator says which servers may be asked.
   client names a model, and never an address.
 - **`webd`** handles public HTTPS pages and searches at `/svc/web`. Only sealed Kokoro
   gets this service on the desktop. It asks before the first request and before every request
-  after reading private data. A window title or a custom assistant name counts.
+  after reading private data. A window title, a custom assistant name
+  or a personal recipe summary counts.
 - **`workrun`** runs one pipeline over rows Kokoro has kept. The desktop starts a
   separate job for it. Each command runs without access to the user's files or network.
 - **`sumi-ai`** is the framework that Kokoro and `ask` share. It has the client
@@ -38,7 +39,10 @@ model runs on a server, and an administrator says which servers may be asked.
   Kokoro shows each step, including calculations over the rows it kept.
   With the web service, the command channel and a valid system catalogue,
   it offers eight tools. Open **Skills** under the assistant's name to see which recipes
-  the model can read. A recipe gives instructions and grants no rights. See
+  the model can read. Each [personal recipe](../../reference/assistant/skill-file.md)
+  starts off. The desktop reads its file so the person can review
+  the exact text before choosing **Turn on**. A recipe gives instructions
+  and grants no rights. See
   [the model checks](../../engineering/assistant/model-checks.md) for the guest runs.
   A new QEMU run disk enables tools for its `mac` model. On an older disk,
   check the model's `tools` setting. The page for
@@ -67,11 +71,13 @@ Start with the page for your role.
 - internals · [llmd: one loop and a thread for each answer](../../internals/assistant/llmd.md) (current)
 - internals · [How Kokoro reads a public page](../../internals/assistant/webd.md) (current)
 - internals · [How Kokoro runs a pipeline over kept rows](../../internals/assistant/workrun.md) (current)
+- internals · [How Kokoro checks a personal skill](../../internals/assistant/personal-skills.md) (current)
 - contributing · [Change the protocol of /svc/llm](../../contributing/assistant/changing-the-protocol.md) (current)
 - engineering · [Check asking with the fake model and a real one](../../engineering/assistant/model-checks.md) (current)
 - engineering · [Check twenty answers about a Print Shop window](../../engineering/assistant/twenty-questions.md) (current)
 - reference · [ask](../../reference/assistant/ask-command.md) (current)
 - reference · [\~/.config/sumi/assistant.toml](../../reference/assistant/assistant-file.md) (current)
+- reference · [SKILL.md for Kokoro](../../reference/assistant/skill-file.md) (current)
 - reference · [/etc/models.toml](../../reference/assistant/models-file.md) (current)
 - reference · [The /svc/llm protocol](../../reference/assistant/model-service-protocol.md) (current)
 - reference · [The /svc/web protocol](../../reference/assistant/web-service-protocol.md) (current)

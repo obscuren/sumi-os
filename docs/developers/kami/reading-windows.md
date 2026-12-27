@@ -191,9 +191,10 @@ Tell the person which of these it is, as they can do something about most of the
 ## Test it
 
 Outside Sumi `App::run` only returns `Error::Host`, so your code never gets an answer from `Reader` in a
-host test. Keep what you do with an answer apart from it. Kokoro does so: its library takes a list or a
-snapshot from whoever has one, tests give it both, and `main.rs` has the only two calls to `Reader`
-(`user-std/kokoro/src/main.rs`).
+host test. Keep what you do with an answer apart from it. Kokoro's tests
+give the library a list of windows, a snapshot or search results. The
+[desktop client](../../../user-std/kokoro/src/main.rs) calls
+`Reader::windows`, `Reader::read` and `Reader::find`.
 
 The tests of `Reader` itself have a desktop from a script
 (`user-std/kami/src/runtime/reading/tests.rs`), and those of the desktop's side an app from a script

@@ -34,6 +34,8 @@ const _: () = {
     use appd::tool::KEYS;
     assert!(1 << 61 <= commands::SHELLS && commands::SHELLS < KEYS.start);
     assert!(KEYS.start < KEYS.end && KEYS.end == CONSOLE && CONSOLE < CLIENTS);
+    assert!(CLIENTS + (((1 << 30) - 1) << 32) <= system::COMMAND_KEYS.start);
+    assert!(system::SKILL_KEYS.end <= sheet::SHEET);
 };
 pub(super) mod reopen;
 use appd::terminal::{Role, Route, Selection};

@@ -148,6 +148,14 @@ a fetch of its first result therefore need two separate presses, even
 immediately after **New conversation**. These transitions are
 checked in [Kokoro's tests](../../../user-std/kokoro/src/tests/online.rs).
 
+The same risk exists when a person turns on a
+[personal skill](../../reference/assistant/skill-file.md).
+The first request includes its name and description. Even if the model
+never requests the steps, the search string could disclose the summary.
+Kokoro therefore requires a press for **each** outgoing request from
+that first question onwards. Starting a new conversation keeps the
+enabled skills.
+
 For a page the reader extracts text, including table cells. It skips scripts and
 reports omissions. It does not execute scripts, lay out the page or understand
 all ways of hiding text. A site built by JavaScript may give little useful text.

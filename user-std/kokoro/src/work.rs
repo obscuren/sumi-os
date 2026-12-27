@@ -1,9 +1,9 @@
 //! Only one question runs at a time, on the same thread for services and command jobs.
 
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use sumi_ai::{Conversation, Error, Listing, Model, Models, Piece, Stop, To};
+use sumi_ai::{Conversation, Error, Listing, Model, Models, PersonalSkill, Piece, Stop, To};
 
 use crate::Ticket;
 use sumi_proto::web::Ask;
@@ -27,7 +27,7 @@ fn launcher() -> Option<Launcher> {
 
 /// Between two requests of one question the service can still be busy with the first one. So often it is
 /// asked again, each time after a [`WAIT`]. That is two seconds.
-const TRIES: usize = 20;
+const TRIES: u32 = 20;
 const WAIT: Duration = Duration::from_millis(100);
 
 /// Something for the model service. Only one runs at a time, as an app has one thread for this.
@@ -50,6 +50,8 @@ pub(crate) enum Work {
     Ask {
         to: Model,
         conversation: Conversation,
+        /// The exact approvals in force when this request was assembled.
+        personal: Vec<PersonalSkill>,
         stop: Stop,
         /// It is not the first request of its question.
         goes_on: bool,
@@ -64,6 +66,8 @@ pub(crate) enum What {
     Models(sumi_ai::Result<Listing>, bool, bool),
     Commands(Option<(Said, Vec<u8>)>),
     Web(sumi_ai::Result<sumi_ai::WebText>),
+    /// An approved file changed or could no longer be checked. Nothing was sent.
+    Expired(String),
     /// The service has taken a later request of a question.
     Taken,
     Piece(sumi_ai::Result<Piece>),
@@ -91,9 +95,19 @@ impl Job {
         self,
         models: &(impl Models + sumi_ai::Web),
         launch: Option<Launcher>,
+        tell: impl FnMut(Heard) -> bool,
+    ) {
+        self.run_with_reader(models, launch, crate::personal::read, tell);
+    }
+
+    pub(crate) fn run_with_reader(
+        self,
+        models: &(impl Models + sumi_ai::Web),
+        launch: Option<Launcher>,
+        mut read: impl FnMut(&str, &Stop) -> Option<Vec<u8>>,
         mut tell: impl FnMut(Heard) -> bool,
     ) {
-        let (to, conversation, stop, goes_on) = match self.work {
+        let (to, conversation, personal, stop, goes_on) = match self.work {
             Work::ListModels => {
                 let listing = models.list();
                 let web = listing
@@ -119,15 +133,41 @@ impl Job {
             Work::Ask {
                 to,
                 conversation,
+                personal,
                 stop,
                 goes_on,
-            } => (to, conversation, stop, goes_on),
+            } => (to, conversation, personal, stop, goes_on),
         };
         let mut tries = if goes_on { TRIES } else { 0 };
+        let mut busy_since: Option<Instant> = None;
         let answer = loop {
+            // Count personal checks against the retry window. A read already
+            // in progress has its own deadline. Never retry after it runs late.
+            let too_late = || busy_since.is_some_and(|start| start.elapsed() >= WAIT * TRIES);
+            // Check every summary on every attempt, including a retry after Busy.
+            // Only the already approved copy is in the request, never these bytes.
+            for skill in &personal {
+                if stop.stopped() || too_late() {
+                    break;
+                }
+                let current = read(skill.name(), &stop);
+                if !stop.stopped() && current.as_deref() != Some(skill.file().as_bytes()) {
+                    tell(Heard(What::Expired(skill.name().into())));
+                    return;
+                }
+            }
+            if stop.stopped() {
+                break Err(Error::Stopped);
+            }
+            if too_late() {
+                break Err(Error::Busy);
+            }
             let answer = Models::ask(models, To::Announced(&to), &conversation, &stop);
             if tries == 0 || !matches!(answer, Err(Error::Busy)) {
                 break answer;
+            }
+            if !personal.is_empty() {
+                busy_since.get_or_insert_with(Instant::now);
             }
             tries -= 1;
             sleep(WAIT);

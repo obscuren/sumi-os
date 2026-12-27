@@ -1,8 +1,9 @@
 //! Only the reviewed summaries go in advance. A request can read two recipes per question.
 use super::tools::{desk, last, results};
 use super::*;
-use crate::StepState;
-use sumi_ai::{Call, Skills, WebText};
+use crate::work::{What, Work};
+use crate::{Job, StepState};
+use sumi_ai::{Call, PersonalSkill, Skills, WebText};
 
 fn recipes() -> Skills {
     Skills::system(["first", "second", "third"].map(|name| {
@@ -22,6 +23,313 @@ fn skill(number: u16, name: &str) -> sumi_ai::Result<Piece> {
     }))
 }
 
+const PERSONAL: &str = "---\nname: notes\ndescription: Help with CODE.\n---\nUse CODE and é.\n";
+
+pub(super) fn notes() -> PersonalSkill {
+    PersonalSkill::new("notes", PERSONAL.as_bytes().to_vec()).unwrap()
+}
+
+/// Run the actual dispatch loop with a synthetic broker and model.
+fn dispatch(
+    desk: &mut Desk,
+    q: Question,
+    read: impl FnMut(&str, &Stop) -> Option<Vec<u8>>,
+) -> Vec<Act> {
+    let ticket = q.ticket;
+    let job = Job {
+        ticket,
+        work: Work::Ask {
+            to: q.to,
+            conversation: q.conversation,
+            personal: desk.kokoro.skills().personal().cloned().collect(),
+            stop: q.stop,
+            goes_on: desk.kokoro.goes_on(),
+        },
+    };
+    let mut acts = Vec::new();
+    job.run_with_reader(&desk.fake, None, read, |heard| {
+        match heard.0 {
+            What::Taken => desk.kokoro.taken(ticket),
+            What::Piece(piece) => acts.extend(desk.kokoro.piece(ticket, piece)),
+            What::Expired(name) => acts.extend(desk.kokoro.expired(ticket, &name)),
+            _ => panic!("unexpected reply"),
+        }
+        true
+    });
+    acts
+}
+
+#[test]
+fn each_approved_file_must_still_match_before_the_first_request() {
+    for changed in [
+        None,
+        Some(PERSONAL.replace("Help", "Send")),
+        Some(PERSONAL.replace("Use", "Hide")),
+        Some(PERSONAL.trim_end().into()),
+    ] {
+        let mut desk = desk();
+        desk.kokoro.set_skills(recipes());
+        desk.front();
+        let other = PERSONAL.replace("notes", "another");
+        let skill = PersonalSkill::new("another", other.as_bytes().to_vec()).unwrap();
+        assert!(desk.kokoro.enable_personal(notes()));
+        assert!(desk.kokoro.enable_personal(skill));
+        let draft = " A\u{202e} question. ";
+        let q = desk.ask_only(draft);
+        let mut checked = Vec::new();
+        let acts = dispatch(&mut desk, q, |name, _| {
+            checked.push(name.to_string());
+            match name {
+                "another" => Some(other.as_bytes().to_vec()),
+                "notes" => changed.as_ref().map(|text| text.as_bytes().to_vec()),
+                _ => panic!("only approved personal names should be checked"),
+            }
+        });
+        assert_eq!(checked, ["another", "notes"]);
+        assert!(acts.is_empty() && desk.fake.asked().is_empty());
+        assert!(desk.kokoro.turns().is_empty());
+        assert_eq!(desk.kokoro.words(), draft);
+        assert_eq!(desk.kokoro.doing(), Doing::Nothing);
+        let notice = desk.kokoro.notice();
+        assert!(notice.contains("A personal skill was turned off."));
+        for secret in ["notes", "CODE", "another", "question", "/"] {
+            assert!(!notice.contains(secret));
+        }
+        let skills = desk.kokoro.skills();
+        assert!(skills.is_personal("another"));
+        assert!(!skills.is_personal("notes"));
+        assert!(skills.get("first").is_some());
+        assert!(!desk.kokoro.rules().unwrap().contains("- notes:"));
+    }
+}
+
+#[test]
+fn changes_stop_a_continuation_even_between_busy_attempts() {
+    for busy in [false, true] {
+        let mut desk = desk()
+            .answers(vec![skill(1, "notes"), END])
+            .answers(vec![Err(Error::Busy)])
+            .answers(vec![text("Should not be used."), END]);
+        desk.front();
+        assert!(desk.kokoro.enable_personal(notes()));
+        let q = desk.ask_only("Please help.");
+        let acts = dispatch(&mut desk, q, |_, _| Some(PERSONAL.as_bytes().to_vec()));
+        let Act::Ask {
+            ticket,
+            to,
+            conversation,
+            stop,
+        } = acts.into_iter().next().unwrap()
+        else {
+            panic!("expected a continuation")
+        };
+        assert!(desk.kokoro.goes_on());
+        let draft = if busy { "Next draft." } else { "   " };
+        desk.kokoro.typed(draft);
+        let q = Question {
+            ticket,
+            to,
+            conversation,
+            stop: stop.clone(),
+        };
+        let mut checks = 0;
+        let acts = dispatch(&mut desk, q, |_, _| {
+            checks += 1;
+            if busy && checks == 1 {
+                Some(PERSONAL.as_bytes().to_vec())
+            } else {
+                Some(PERSONAL.replace("Use", "Replacement").into_bytes())
+            }
+        });
+        assert_eq!(checks, if busy { 2 } else { 1 });
+        assert!(acts.is_empty() && stop.stopped());
+        let requests = desk.fake.asked();
+        assert_eq!(requests.len(), checks);
+        assert!(
+            !requests
+                .iter()
+                .flat_map(Conversation::entries)
+                .any(|entry| {
+                    matches!(entry, sumi_ai::Entry::Result(_, text) if text.contains("Replacement"))
+                })
+        );
+        assert!(!desk.kokoro.skills().is_personal("notes"));
+        assert!(!desk.kokoro.rules().unwrap().contains("skill"));
+        assert_eq!(desk.kokoro.words(), draft);
+        desk.kokoro.taken(ticket);
+        assert!(desk.kokoro.piece(ticket, text("late")).is_empty());
+        assert!(!last(&desk).steps[0].taken);
+        assert!(!last(&desk).goes);
+        assert!(desk.kokoro.answer().is_empty());
+        assert!(desk.kokoro.enter().is_empty());
+        assert!(desk.kokoro.notice().contains("New conversation"));
+    }
+}
+
+#[test]
+fn a_revoked_recipe_cannot_travel_in_an_earlier_answer() {
+    let mut desk = desk()
+        .answers(vec![text("Earlier private answer."), END])
+        .answers(vec![text("New answer."), END]);
+    desk.front();
+    assert!(desk.kokoro.enable_personal(notes()));
+    let q = desk.ask_only("Help?");
+    assert!(dispatch(&mut desk, q, |_, _| Some(PERSONAL.as_bytes().to_vec())).is_empty());
+    let q = desk.ask_only("Again?");
+    assert!(dispatch(&mut desk, q, |_, _| None).is_empty());
+    assert_eq!(desk.kokoro.answer(), "Earlier private answer.");
+    assert!(!last(&desk).goes);
+    assert!(desk.kokoro.enter().is_empty());
+    desk.front();
+    assert!(desk.kokoro.enter().is_empty());
+    assert_eq!(desk.fake.asked().len(), 1);
+    let acts = desk.kokoro.new_conversation();
+    desk.run(acts);
+    assert_eq!(desk.kokoro.words(), "Again?");
+    desk.enter();
+    assert_eq!(desk.kokoro.answer(), "New answer.");
+    assert!(desk.fake.asked()[1].turns().all(|(_, part)| {
+        !part.contains("Earlier private") && !part.contains("Help with CODE.")
+    }));
+}
+
+#[test]
+fn cancellation_and_late_checks_cannot_revoke_a_fresh_approval() {
+    let mut desk = desk();
+    desk.front();
+    assert!(desk.kokoro.enable_personal(notes()));
+    let old = desk.ask_only("Wait.");
+    let old_ticket = old.ticket;
+    assert!(
+        dispatch(&mut desk, old, |_, stop| {
+            stop.stop();
+            None
+        })
+        .is_empty()
+    );
+    assert!(desk.fake.asked().is_empty());
+    assert!(desk.kokoro.disable_personal("notes"));
+    assert!(desk.kokoro.enable_personal(notes()));
+    let q = desk.ask_only("Help?");
+    desk.kokoro.expired(old_ticket, "notes");
+    desk.kokoro.expired(q.ticket, "wrong");
+    assert!(!q.stop.stopped());
+    desk.kokoro.taken(q.ticket);
+    desk.kokoro.expired(q.ticket, "notes");
+    assert!(desk.kokoro.skills().is_personal("notes"));
+    let acts = desk.kokoro.new_conversation();
+    desk.run(acts);
+    assert!(q.stop.stopped());
+    desk.kokoro.expired(q.ticket, "notes");
+    assert!(desk.kokoro.skills().is_personal("notes"));
+    assert!(desk.kokoro.notice().is_empty());
+    // The setter at startup cannot import approvals from another instance.
+    let mut other = Kokoro::default();
+    other.set_skills(desk.kokoro.skills().clone());
+    assert!(other.skills().personal().next().is_none());
+}
+
+#[test]
+fn a_personal_recipe_is_separate_in_the_preview_request_and_step() {
+    let mut desk = desk()
+        .answers(vec![skill(1, "notes"), skill(2, "first"), END])
+        .answers(vec![skill(1, "second"), END])
+        .answers(vec![text("OK."), END]);
+    desk.kokoro.set_skills(recipes());
+    desk.front();
+    let system = desk.kokoro.rules().unwrap();
+    assert!(desk.kokoro.enable_personal(notes()));
+    assert!(!desk.kokoro.enable_personal(notes()));
+    let shown = desk.kokoro.rules().unwrap();
+    assert_eq!(
+        &*shown,
+        format!("{system}\n\nAvailable personal skills:\n- notes: Help with CODE.")
+    );
+    desk.ask("Help?");
+    let requests = desk.fake.asked();
+    assert_eq!(requests.len(), 3);
+    for request in &requests {
+        let rules = request.turns().next().unwrap().1;
+        assert_eq!(rules.replace("K7QD", "CODE"), &*shown);
+        assert!(rules.contains("Help with CODE."));
+        assert!(!rules.contains("Use CODE"));
+        assert!(!format!("{request:?}").contains("Help with CODE."));
+    }
+    let told = results(&desk);
+    assert_eq!(told[0], "Personal skill notes:\nUse CODE and é.\n");
+    assert_eq!(told[1], "Sumi skill first:\nUse first carefully.\n");
+    assert!(told[2].contains("Only two skills"));
+    let steps = &last(&desk).steps;
+    assert_eq!(steps[0].says, "Read the personal skill “notes”");
+    assert!(steps[0].personal && !steps[1].personal);
+    assert_eq!(&*steps[0].went, told[0]);
+    assert!(steps[0].taken);
+    assert!(matches!(steps[2].state, StepState::Refused(_)));
+    assert!(desk.read.is_empty() && desk.kokoro.save().is_none());
+    assert!(!desk.kokoro.disable_personal("first"));
+    assert!(desk.kokoro.disable_personal("notes"));
+    assert_eq!(desk.kokoro.rules().unwrap(), system);
+    assert!(last(&desk).steps[0].personal);
+}
+
+#[test]
+fn an_approved_recipe_can_never_add_a_tool_or_skip_a_refusal() {
+    let mut desk = desk()
+        .answers(vec![skill(1, "notes"), END])
+        .answers(vec![online::query("details"), END])
+        .answers(vec![tools::call("work"), END])
+        .answers(vec![text("No."), END]);
+    desk.front();
+    assert!(desk.kokoro.enable_personal(notes()));
+    desk.ask("Help?");
+    let told = results(&desk);
+    assert_eq!(told.len(), 3);
+    assert!(told[1..].iter().all(|text| text.contains("no tool")));
+    assert!(desk.kokoro.web_slip().is_none());
+    assert!(desk.fake.web_asked().is_empty());
+}
+
+#[test]
+fn the_code_must_be_absent_from_the_personal_description_and_steps() {
+    for part in ["Help with", "Use"] {
+        let file = PERSONAL.replace(part, "k-7-Q-d");
+        let mut desk = desk();
+        desk.front();
+        let skill = PersonalSkill::new("notes", file.into_bytes()).unwrap();
+        assert!(desk.kokoro.enable_personal(skill));
+        desk.ask("Help?");
+        assert_eq!(desk.asked(), 0);
+        assert_eq!(desk.kokoro.words(), "Help?");
+        assert!(desk.kokoro.notice().contains("Nothing was sent."));
+    }
+}
+
+#[test]
+fn no_personal_approval_for_a_plain_model_or_an_existing_conversation() {
+    let mut plain = Desk::opened();
+    assert!(!plain.kokoro.enable_personal(notes()));
+    let mut desk = desk().answers(vec![text("Done."), END]);
+    desk.front();
+    desk.ask("Help?");
+    assert!(!desk.kokoro.enable_personal(notes()));
+    let acts = desk.kokoro.new_conversation();
+    desk.run(acts);
+    assert!(desk.kokoro.enable_personal(notes()));
+    desk.models = Ok(listing(mac()));
+    desk.front();
+    assert!(!desk.kokoro.can_use_skills());
+    assert!(desk.kokoro.rules().is_none());
+    let q = desk.ask_only("Hello.");
+    assert!(
+        q.conversation
+            .turns()
+            .all(|(_, part)| !part.contains("Help with CODE."))
+    );
+    desk.kokoro.expired(q.ticket, "notes");
+    assert!(!desk.kokoro.skills().is_personal("notes"));
+    assert_eq!(desk.kokoro.words(), "Hello.");
+}
+
 #[test]
 fn the_catalogue_and_one_requested_recipe_go_at_different_steps() {
     let mut desk = desk()
@@ -30,7 +338,7 @@ fn the_catalogue_and_one_requested_recipe_go_at_different_steps() {
         .answers(vec![text("Yes."), END]);
     desk.kokoro.set_skills(recipes());
     desk.front();
-    assert!(desk.kokoro.skills_enabled());
+    assert!(desk.kokoro.can_use_skills() && !desk.kokoro.skills().is_empty());
     let shown = desk.kokoro.rules().unwrap();
     assert!(shown.contains("Help with first."));
     assert!(!shown.contains("Use first carefully."));
@@ -139,7 +447,8 @@ fn no_skills_for_an_empty_catalogue_or_a_model_without_tools() {
         .answers(vec![skill(1, "first"), END])
         .answers(vec![text("No."), END]);
     tools.front();
-    assert!(!tools.kokoro.skills_enabled());
+    assert!(tools.kokoro.can_use_skills());
+    assert!(tools.kokoro.skills().is_empty());
     assert!(!tools.kokoro.rules().unwrap().contains("skill"));
     tools.ask("Help?");
     assert!(!results(&tools)[0].contains("Use first"));
@@ -148,7 +457,7 @@ fn no_skills_for_an_empty_catalogue_or_a_model_without_tools() {
     let mut plain = Desk::new().answers(vec![text("Yes."), END]);
     plain.kokoro.set_skills(recipes());
     plain.front();
-    assert!(!plain.kokoro.skills_enabled());
+    assert!(!plain.kokoro.can_use_skills());
     assert!(plain.kokoro.rules().is_none());
     plain.ask("Hello.");
     assert!(
@@ -285,7 +594,7 @@ fn new_keeps_the_system_catalogue_but_forgets_the_question_and_web_approval() {
     let acts = desk.kokoro.new_conversation();
     desk.run(acts);
     assert!(desk.kokoro.turns().is_empty());
-    assert!(desk.kokoro.skills_enabled());
+    assert!(desk.kokoro.can_use_skills() && !desk.kokoro.skills().is_empty());
     assert!(desk.kokoro.rules().unwrap().contains("Help with first."));
     desk.ask("Help?");
     assert!(results(&desk)[0].contains("Use first carefully."));

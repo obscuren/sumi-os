@@ -8,6 +8,10 @@ status: current
 verified_at: "3fd31a480d54587e52626c28f16f4aba9916512a"
 order: 10
 sources:
+  - user-std/sumi-exchange/src/recipes.rs
+  - user-std/appd/src/driver/recipes.rs
+  - user-std/appd/src/recipes.rs
+  - xtask/src/sdk/shop/kokoro/personal.rs
   - user-std/assistant-settings/
   - user-std/sumi-exchange/src/assistant.rs
   - user-std/appd/src/driver/desktop.rs
@@ -233,6 +237,25 @@ the model. Keep personal or app text out of these files.
    Keep a recipe only if it helps. An action, file or web request must
    meet the same conditions with and without it.
 
+## Check a change to personal skills
+
+Follow the [file format](../../reference/assistant/skill-file.md)
+from `appd` through **Skills** to the model. The desktop channel and the
+model's `skill` call have different callers. Only the sealed assistant
+can ask the desktop for a file. A model can supply a name to look up in
+the enabled list. Never build a path from model arguments.
+
+1. Use a disposable user and run the [personal skill checks](../../engineering/assistant/model-checks.md#check-a-personal-skill).
+   Compare the list, review and first model request. The first request
+   can include an enabled summary. The body needs a successful call.
+2. Before changing the parser, add a failing test that replaces a single
+   byte after review. Cover a description change as well as a body
+   change. Check the second request of a question and a busy retry too.
+   Neither version should be sent after a failed comparison.
+3. Keep the evidence for D7j and AI6 in the Full review. Check rejection
+   of a copy of the assistant and a request from another user. Recheck
+   disclosure, cancellation and revocation when changing the window.
+
 ## Web messages
 
 The [web protocol](../../reference/assistant/web-service-protocol.md) has its own ordinals
@@ -258,7 +281,8 @@ even if a model follows an instruction hidden in a page.
    covers model-chosen URLs until **Web ×** or a private read. After **Web ×** the next
    request needs approval again. After any private read, even a window title, every send
    needs its own press until **New conversation**. A custom assistant
-   name keeps that rule in force across **New conversation** too.
+   name or an enabled personal recipe keeps that rule in force across
+   **New conversation** too.
    Exercise two calls in the same model reply and a change of model. A stale ticket,
    a refusal or a second click must never start another send. `Outcome::Declined` ends
    the calls for that question.

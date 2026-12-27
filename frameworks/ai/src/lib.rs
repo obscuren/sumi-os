@@ -13,8 +13,10 @@
 //! fetches a page or searches the web. [`Pages`] keeps one page to read in parts.
 //! With an isolated command runner a program can offer [`Tools::WORK`] on kept rows.
 //! Pass only [`KeptRows::lines`] to the command and return [`Kept::worked`] or [`work_error`].
-//! With reviewed system recipes, offer [`Tools::SKILL`] and include [`Skills::catalogue`]
+//! With reviewed recipes, use [`Tools::with_skills`] and include [`Skills::catalogue`]
 //! in the rules. Read the requested name from that same catalogue with [`Skills::get`].
+//! Show a [`PersonalSkill`] in full before enabling it. Check its bytes again before
+//! each request and treat even its summary as private.
 //!
 //! ```
 //! use sumi_ai::fake::Fake;
@@ -84,7 +86,7 @@ pub use numbers::{unfounded, unfounded_in_part};
 pub use reply::{Reader, Reply, Span, What, read};
 pub use seen::{look, why};
 pub use service::Service;
-pub use skills::Skills;
+pub use skills::{PersonalSkill, Skills};
 pub use stop::Stop;
 pub use sumi_exchange::assistant::NAME_ENV;
 pub use sumi_proto::llm::{Call, Role, Tool};

@@ -141,7 +141,7 @@ Things to know:
 | `names.rs` | `Names`: the things in a `Context` that have a name, and how the names are drawn and given |
 | `reply.rs` | `Reader` and `read`: an answer as text with its marks, code and lists |
 | `tools.rs` | The tools offered to a model, their rules and how to read a call as a `Request` |
-| `skills.rs` | `Skills` validates reviewed system recipes, lists names and summaries, and returns steps by name |
+| `skills.rs` | `Skills` holds reviewed system recipes and explicitly approved `PersonalSkill` entries. `Tools::with_skills` offers the matching catalogue. |
 | `looking.rs` | `Looking` keeps the question through the calls and their results |
 | `web.rs` | `Web`, `WebText`, `Pages` and the quoted results of WebFetch and WebSearch |
 | `kept/work.rs` | Conversion of kept rows to lines and complete output back to rows |

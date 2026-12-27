@@ -23,6 +23,7 @@ const PADDING: u16 = 8;
 pub(crate) struct Online {
     pub allowed: bool,
     saw_windows: bool,
+    personal_skills: bool,
     apps: Vec<String>,
     /// A page stays only until another is requested, or New conversation.
     pub pages: Pages,
@@ -42,6 +43,13 @@ struct Site {
 }
 
 impl Online {
+    /// The catalogue alone sends personal file contents, even if the
+    /// model never asks to read the instructions.
+    pub fn personal_skills(&mut self) {
+        self.allowed = false;
+        self.personal_skills = true;
+    }
+
     pub fn private(&mut self, app: Option<&String>) {
         self.allowed = false;
         self.saw_windows = true;
@@ -88,7 +96,7 @@ impl Online {
     // The chosen name comes from a personal file and goes in every question's
     // instructions, even the first one after New conversation.
     fn is_private(&self) -> bool {
-        self.saw_windows || assistant_name() != NAME
+        self.saw_windows || self.personal_skills || assistant_name() != NAME
     }
 
     pub fn review(&mut self, ticket: Ticket, what: &Ask, question: &str) -> bool {
@@ -98,6 +106,9 @@ impl Online {
         let (who, gets) = destination(what);
         let page = matches!(what, Ask::Page { .. });
         let private = self.is_private().then(|| match self.apps.as_slice() {
+            [] if !self.saw_windows && self.personal_skills => {
+                "The model knows about your personal skills.".into()
+            }
             [] if !self.saw_windows => {
                 "The model knows the name you chose for your assistant.".into()
             }

@@ -8,6 +8,8 @@ status: current
 verified_at: "3fd31a480d54587e52626c28f16f4aba9916512a"
 order: 10
 sources:
+  - user-std/appd/src/driver/recipes.rs
+  - user-std/kokoro/src/window/personal.rs
   - user-std/assistant-settings/
   - user-std/appd/src/driver/desktop.rs
   - user-std/tools/src/bin/ask.rs
@@ -306,6 +308,13 @@ to the model service, personal folder or network settings is needed
 for these recipes. Setting `tools = false` stops the model from asking
 for them along with the other tools.
 
+Users can also [review their own recipes](../../users/assistant/asking-a-model.md#use-a-personal-skill).
+Check which server receives the summaries before enabling tools.
+The session broker reads files for the signed-in user. Leave the user's
+home out of Kokoro's filesystem view. A recipe grants no permissions.
+If you change servers, tell users to check **Skills** again. A new
+conversation keeps their enabled recipes.
+
 **With tools, more can leave this computer, and a question can become several requests.** The program sends what each call
 gave back to the same server, with the next question. In Kokoro's window the model can look into every window that the
 person left in the label. Only the names of minimised windows and windows on other desktops can go.
@@ -327,7 +336,8 @@ enable in the login configuration. See [the launch path](../../internals/assista
 approval covers later searches and addresses in this conversation, including addresses
 the model invents. **Web ×** withdraws that approval. Once the model has read private
 data, even a window title, Kokoro asks before every web request until **New conversation**.
-With a custom assistant name this applies from the first request of every conversation.
+With a custom assistant name or a personal recipe enabled, this applies
+from the first request of every conversation.
 Avoid putting secrets in the question itself. The window rule cannot identify those.
 
 To stop offering all tools for this model, set `tools = false` in its entry. Run `ask -l`
@@ -397,6 +407,8 @@ short`, `cancelled` or `failed`.
 | --- | --- | --- |
 | The question, with the text that was piped in | Someone asks a model that is not on this computer | The server in `address`, over `https`, or without encryption to `10.0.2.2` |
 | The [assistant name](../../reference/assistant/assistant-file.md), including a name chosen by the user | With each question from Kokoro or `ask` | The same |
+| Names and descriptions of enabled recipes, including personal ones | With every Kokoro request to a model using tools | The same |
+| Steps of the requested recipe | A successful `skill` call, up to two per question | The same |
 | Local date, time to the minute and time zone abbreviation | Kokoro asks with the clock set, with or without tools | The same |
 | What the server calls the model, and that `llmd` asks, with its version | With each question | The same |
 | `effort`, `temperature`, `top_p` and `top_k`, if the entry has them | With each question | The same |

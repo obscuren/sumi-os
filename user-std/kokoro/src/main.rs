@@ -66,7 +66,7 @@ fn main() -> kami::Result<()> {
         .exports(saves)
         .on_event(hears)
         .on_background(move || {
-            let job = work(&jobs);
+            let job = work(&jobs).or_else(|| jobs.personal_job());
             #[cfg(feature = "guest-check")]
             let job = job.or_else(|| guest_check::tell(&sends));
             job

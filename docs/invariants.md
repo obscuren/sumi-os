@@ -2432,6 +2432,15 @@ The directories above it are synthetic. The grant exposes no other
 contents of the original parent directories and no personal files.
 It gives no other application a new right.
 
+The verified assistant also receives a private `skills` channel to
+`appd`. It has no handle to the user's home. In a live, unlocked session
+the broker can list personal skill names and read a single
+[`SKILL.md`](reference/assistant/skill-file.md) in the signed-in user's
+`~/.config/sumi/skills`. It checks the sender against the launched
+instance, uses the session's account and accepts a folder name only.
+Another app, another login or a caller-supplied path cannot select a file.
+Approval to use the recipe belongs to Kokoro (AI6).
+
 Among window apps started by `ChildJob::sealed`, only the one with the sheet right gets
 the desktop's `TZ` rule (`SystemApp::window_zone`, `only_the_sheet_gets_the_zone`).
 That is Kokoro, including when it opens as a window. This gives it no access to the
@@ -6757,10 +6766,11 @@ to calculate on kept rows. With `/svc/web`, it can also ask `WebSearch` for link
 `WebFetch` for page text. All that is said above of a
 press, of the labels and of the look after Enter holds here too.
 
-- **A system skill is advice.** Only reviewed Sumi recipes in the sealed
-  image may contribute names and summaries to the instructions. The
-  catalogue is fixed at startup. With no valid catalogue Kokoro offers
-  no `skill`. With one, `skill(name)` returns only a listed recipe's steps.
+- **A skill is advice.** Reviewed Sumi recipes in the sealed image form
+  the fixed system catalogue at startup. Personal recipes start off.
+  Only enabled recipes contribute names and summaries to the instructions.
+  With none, Kokoro offers no `skill`. Otherwise `skill(name)` returns only
+  a listed recipe's steps. The limits cover both sources together.
   At most 24 names, 160 bytes per summary, 8 KiB per body and two successful
   reads per question, including calls in a batch. Kokoro chooses a
   conversation code absent from the skill arguments, summaries and steps
@@ -6770,6 +6780,21 @@ press, of the labels and of the look after Enter holds here too.
   anything to the web. It never resets a private conversation. Test
   `two_recipes_across_a_batch_and_a_later_request_then_a_fresh_limit`
   and `a_recipe_cannot_approve_a_web_request_or_clear_the_private_flag`.
+
+  A personal skill needs a review of the entire file and an explicit
+  **Turn on**. The assistant compares all the bytes at approval and
+  before each model request, including continuations and busy retries.
+  It sends only what was approved. If the file changed or cannot be
+  checked, the skill turns off and the request stops. Replacing the
+  file cannot supply new instructions under an old approval. A check
+  does not lock the file during a model request. The next check can
+  detect a later edit. **New conversation** keeps approved recipes
+  within this assistant instance. Ending the process forgets approval.
+  Kami omits personal review text, private catalogue entries and
+  personal step details from the window description. Test
+  `changes_stop_a_continuation_even_between_busy_attempts`,
+  `private_summaries_and_steps_stay_out_of_window_descriptions_even_after_expiry`
+  and `personal_summaries_need_a_press_each_time_even_after_new`.
 
 - **Before Enter no window is read for it.** The label counts the windows that the model can look into, and
   the list of them, each with a box, is one press away. On a
@@ -6845,8 +6870,9 @@ press, of the labels and of the look after Enter holds here too.
   address. Approval lasts for this conversation, including model-chosen URLs, until **Web ×**
   or a private read. A window title counts. After that read each web request needs its own press,
   even after a change of model or removal of the window. **New conversation** clears
-  the window history. A custom assistant name still goes with the new question,
-  so `Online::is_private` requires a press on every request in that case too.
+  the window history. A custom assistant name or a personal recipe
+  summary still goes with the new question when tools are offered,
+  so `Online::is_private` requires a press on every request in those cases too.
   Reading a later part of the one page in memory sends nothing to the web.
   The summary distinguishes attempted web requests from successful reads. A later file offer
   warns about web use even after a failed request, since the model can see a suggested redirect

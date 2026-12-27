@@ -20,6 +20,7 @@ pub mod picker;
 pub mod policy;
 pub mod programs;
 pub mod reads;
+pub mod recipes;
 pub mod saving;
 pub mod settings;
 pub mod starter;

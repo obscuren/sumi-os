@@ -212,7 +212,7 @@ ask: asking NAME on PLACE
 ```
 
 `PLACE` is `this computer` or `another computer (NAME OF THE COMPUTER)`. If text was
-piped in, with words or without, the line ends with the size of that text as it was read:
+piped in, with words or without, the line includes the byte count of the text as read.
 
 ```text
 ask: asking NAME on PLACE, with N bytes of piped text

@@ -17,6 +17,7 @@ use crate::{
 use std::{fs, path::Path};
 mod commands;
 mod name;
+mod personal;
 mod skills;
 mod web;
 
@@ -818,6 +819,7 @@ pub(crate) fn check(root: &Path, guest: Guest) -> Result<(), String> {
     acts.extend(web::walk());
     acts.extend(commands::walk());
     acts.extend(skills::walk());
+    acts.extend(personal::walk());
     acts.extend(name::walk());
     let words = words(&SMALL, acts, &shots);
     let ran = boot(
@@ -826,7 +828,7 @@ pub(crate) fn check(root: &Path, guest: Guest) -> Result<(), String> {
         SMALL.screen,
         added(root, guest)?,
         &steps(&words),
-        LIMIT + SAVES + 180 + 240 + 60 + 120,
+        LIMIT + SAVES + 180 + 240 + 60 + 180 + 120,
     );
     tidy(&words);
     ran

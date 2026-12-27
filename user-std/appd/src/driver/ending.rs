@@ -22,6 +22,12 @@ impl Control {
             sent: None,
         }
     }
+    pub(super) fn calm(&self) -> bool {
+        matches!(
+            wait_one(raw(&self.h), SIG_READABLE | SIG_PEER_CLOSED, 0),
+            Err(Error::TimedOut)
+        )
+    }
     pub(super) fn arm(&self, port: Handle) -> Result<(), Error> {
         wait_async(raw(&self.h), SIG_READABLE | SIG_PEER_CLOSED, port, KEY)
     }

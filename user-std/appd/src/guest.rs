@@ -97,6 +97,7 @@ pub enum Incoming {
 pub struct ChildJob {
     /// The runner and its whole job end with this instance.
     pub commands: Option<crate::driver::commands::Channel>,
+    pub skills: Option<crate::driver::recipes::Channel>,
     // Dropped before the app's job and process handle.
     _ending: Ending,
     pub bookmark: Option<[u8; 32]>,
@@ -141,6 +142,7 @@ pub struct Interactive {
     pub programs: Option<OwnedHandle>,
     /// Set only by the sealed start.
     pub commands: bool,
+    pub skills: bool,
 }
 /// What a sealed app gets besides its view.
 pub enum With {
@@ -192,6 +194,7 @@ impl ChildJob {
             _ => return Err(Error::AccessDenied),
         };
         extras.commands = app.rights.commands;
+        extras.skills = app.rights.skills;
         let mut this = Self::spawn_inner(
             parent,
             program,
@@ -424,6 +427,16 @@ impl ChildJob {
         if let Some(end) = extras.programs {
             cmd.handle("programs", end);
         }
+        let skills = if extras.skills {
+            let (local, remote) = channel_create()?;
+            cmd.handle("skills", own(remote));
+            Some(crate::driver::recipes::Channel::new(
+                own(local),
+                ticket.instance,
+            )?)
+        } else {
+            None
+        };
         let commands = if extras.commands {
             let (local, remote) = channel_create()?;
             cmd.handle("commands", own(remote));
@@ -498,6 +511,7 @@ impl ChildJob {
         }
         let this = Self {
             commands,
+            skills,
             _ending: Ending {
                 process: proc,
                 pid: p.pid,
@@ -557,6 +571,13 @@ impl ChildJob {
         }
     }
 
+    /// A positive check for a live sender, with no grace period on failure.
+    pub fn running_now(&self) -> bool {
+        matches!(
+            wait_one(Handle(self.child.process()), SIG_EXITED, 0),
+            Err(Error::TimedOut)
+        )
+    }
     /// Whether the program still runs, also a moment after its channels are closed.
     pub fn alive(&self) -> bool {
         let soon = sumi_rt::deadline_after(100_000_000);
@@ -641,6 +662,9 @@ impl ChildJob {
         let key = self.instance.serial.checked_mul(2).ok_or(Error::Invalid)?;
         if first {
             wait_async(Handle(self.child.process()), SIG_EXITED, port, key | 1)?;
+            if let Some(skills) = &self.skills {
+                skills.arm(port)?;
+            }
             if let Some(commands) = &self.commands {
                 commands.arm(port)?;
             }

@@ -94,6 +94,53 @@ pub(super) fn the_name_is_private_even_after_new() {
         let acts = desk.kokoro.new_conversation();
         desk.run(acts);
     }
+    personal_summaries_need_a_press_each_time_even_after_new();
+}
+
+#[test]
+fn personal_summaries_need_a_press_each_time_even_after_new() {
+    let mut desk = online();
+    desk.kokoro.random = Source(|| Some([18, 6, 22, 12]));
+    desk.front();
+    assert!(desk.kokoro.enable_personal(skills::notes()));
+    for sent in 0..2 {
+        desk = desk
+            .answers(vec![query("public"), END])
+            .answers(vec![fetch(A, 1), END])
+            .answers(vec![text("Done."), END]);
+        desk.ask("Question?");
+        assert_eq!(desk.fake.web_asked().len(), sent);
+        let slip = desk.kokoro.web_slip().unwrap();
+        assert!(slip.private.as_ref().unwrap().contains("personal skills"));
+        assert!(desk.read.is_empty());
+        send(&mut desk);
+        assert!(!desk.kokoro.online.allowed);
+        let next = desk.kokoro.web_slip().unwrap();
+        assert_eq!(next.gets, A);
+        assert!(next.private.is_some());
+        let acts = desk.kokoro.dont_send(next.ticket);
+        desk.run(acts);
+        assert_eq!(desk.fake.web_asked().len(), sent + 1);
+        let acts = desk.kokoro.new_conversation();
+        desk.run(acts);
+        assert!(desk.kokoro.skills().is_personal("notes"));
+    }
+}
+
+#[test]
+fn withdrawing_a_recipe_cancels_the_waiting_web_request() {
+    let mut desk = online().answers(vec![query("private"), END]);
+    desk.front();
+    assert!(desk.kokoro.enable_personal(skills::notes()));
+    desk.ask("Question?");
+    let ticket = desk.kokoro.web_slip().unwrap().ticket;
+    assert!(desk.kokoro.disable_personal("notes"));
+    assert!(desk.kokoro.web_slip().is_none());
+    assert!(desk.kokoro.send_to_web(ticket).is_empty());
+    assert!(desk.fake.web_asked().is_empty());
+    assert!(!desk.kokoro.online.allowed);
+    assert!(!last(&desk).goes);
+    assert!(desk.kokoro.enter().is_empty());
 }
 
 #[test]

@@ -8,6 +8,10 @@ status: current
 verified_at: "3fd31a480d54587e52626c28f16f4aba9916512a"
 order: 40
 sources:
+  - user-std/kokoro/src/window/personal.rs
+  - user-std/kokoro/src/trail.rs
+  - user-std/kokoro/src/view/skills.rs
+  - user-std/kokoro/src/tests/panel/personal.rs
   - user-std/kami/src/runtime/sheet.rs
   - user-std/kami/src/runtime.rs
   - user-std/kami/src/runtime/line.rs
@@ -225,9 +229,15 @@ before, is [invariant AI6](../../invariants.md), in the panel as in the window. 
 - **Stop has its own place**, which stays empty when no question runs. So Ask never comes to stand under a
   pointer that was on Stop.
 - **Escape stops an answer first.** The next one closes the panel.
-- **Skills opens a read-only dialog** in either the panel or the window.
+- **Skills opens a dialog** in either the panel or the window.
   The menu item is disabled while an answer runs so Stop and approval
-  prompts stay available. Back or Escape returns to the draft.
+  prompts stay available. The dialog lists system recipes and lets the
+  person review a [personal recipe](../../reference/assistant/skill-file.md)
+  before enabling it. Back or Escape returns from the review to the
+  list, then to the draft. Kami omits personal rows, the review and
+  rules containing personal summaries from the window description.
+  [Personal step details](../assistant/personal-skills.md#at-the-model-boundary)
+  stay private even after the file changes.
 - **An answer that nobody has seen opens the panel to it.** That is one that ran while the panel was closed or as one
   line, also if it has ended or failed since. `panel` gives the height to `opens`, at least so high that the answer has
   room. If it failed, the notice says why until the person asks, stops, reads again or closes. A closing before the edge

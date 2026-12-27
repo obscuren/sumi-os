@@ -59,6 +59,7 @@ check its scope and status before relying on it.
 
 - [`ask`](assistant/ask-command.md)
 - [`~/.config/sumi/assistant.toml`](assistant/assistant-file.md)
+- [`SKILL.md` for Kokoro](assistant/skill-file.md)
 - [`/etc/models.toml`](assistant/models-file.md)
 - [The `/svc/llm` protocol](assistant/model-service-protocol.md)
 - [The `/svc/web` protocol](assistant/web-service-protocol.md)

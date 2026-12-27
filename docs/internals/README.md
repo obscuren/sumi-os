@@ -63,5 +63,7 @@ where it stops for a program that may not ask, a lock and a description that mak
 [Follow a question through `llmd`, and a cancel back](assistant/llmd.md).
 Then see [how Kokoro reads a public page](assistant/webd.md) and
 [how it runs a pipeline over kept rows](assistant/workrun.md).
+Follow [a personal skill from review to use](assistant/personal-skills.md)
+to see which checks happen before the model can receive its text.
 
 [All Sumi documentation](../README.md)

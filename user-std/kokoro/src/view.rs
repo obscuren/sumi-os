@@ -21,6 +21,8 @@ use crate::apps::What;
 use crate::window::{Face, Found, Text as Its};
 use crate::{Window, slip, trail};
 
+pub(crate) mod skills;
+
 // Kami finds an element by its key wherever it is, so no two of them have the same one.
 pub(crate) const FIELD: u64 = 1;
 pub(crate) const ASK: u64 = 2;
@@ -79,7 +81,7 @@ pub(crate) const TO_READ: Duration = Duration::from_millis(500);
 #[must_use]
 pub fn view(window: &Window, env: &kami::Environment) -> View {
     if window.skills_open() {
-        return skills(window);
+        return skills::page(window, env);
     }
     if window.is_panel() {
         return crate::panel::panel(window, env);
@@ -253,37 +255,6 @@ pub fn view(window: &Window, env: &kami::Environment) -> View {
     crate::panel::takes_commands(Column::new(all).padding(EDGE), window)
 }
 
-/// A separate page so a press here cannot ask a question or answer a slip.
-/// Back stays in view while the recipes scroll. The draft stays in the field's binding.
-fn skills(window: &Window) -> View {
-    let back = button("Back", BACK, window, Window::close_skills);
-    let title = Row::new((Text::new("Skills").strong(), Text::new("").grow(1), back));
-    let recipes = window.skills();
-    let enabled = window.face().skills_enabled;
-    let note = if recipes.is_empty() {
-        "No Sumi skills are available."
-    } else if enabled {
-        "The model can read up to two recipes per question."
-    } else {
-        "Skills need a model with tools."
-    };
-    let mut list = vec![paragraph(note, window).dim()];
-    let state = if enabled { "On" } else { "Off" };
-    for (name, summary) in recipes.iter() {
-        let heading = format!("{name}  ·  Sumi  ·  {state}");
-        list.push(paragraph(heading, window).strong());
-        list.push(paragraph(summary, window));
-    }
-    let list = scroll(Column::new(list).grow(0), SKILLS, window).autofocus(true);
-    let page = Column::new((title.grow(0), list));
-    let page = if window.is_panel() {
-        Column::new(page.padding(16)).ground(Ground::Sheet)
-    } else {
-        page.padding(EDGE)
-    };
-    Dialog::new(page).label("Skills")
-}
-
 /// How much of what the person has to see before they ask has room.
 enum Fits {
     All,
@@ -342,6 +313,10 @@ fn talk(window: &Window, face: &Face, size: Size, free: u32) -> View {
             window,
         );
     }
+    let name = assistant_name();
+    let label =
+        sumi_exchange::assistant::same_name(name, "You").then(|| format!("{} (AI)", name.trim()));
+    let assistant = label.as_deref().unwrap_or(name);
     let mut all = Vec::new();
     for (at, said) in (0u64..).zip(&face.turns) {
         // An answer is nearer to its question than to the next one.
@@ -355,7 +330,7 @@ fn talk(window: &Window, face: &Face, size: Size, free: u32) -> View {
         all.push(text("You", &said.question, TEXTS + 2 * at));
         all.extend(trail::steps(window, at, said));
         if !said.answer.text.is_empty() {
-            all.push(text(assistant_name(), &said.answer, TEXTS + 2 * at + 1));
+            all.push(text(assistant, &said.answer, TEXTS + 2 * at + 1));
         }
         all.extend(trail::below(window, at, said));
         let slip = face.slip.as_ref().filter(|slip| slip.is_at(at, face.runs));
@@ -442,7 +417,13 @@ fn can_ask(window: &Window, face: &Face, rules: &std::rc::Rc<str>) -> Vec<View> 
          not show, so that no text can know them:",
         window,
     ));
-    all.push(paragraph(rules.clone(), window));
+    // The preview contains the exact personal names and descriptions.
+    let rules = paragraph(rules.clone(), window);
+    all.push(if window.skills().personal().next().is_some() {
+        rules.private()
+    } else {
+        rules
+    });
     all
 }
 

@@ -719,6 +719,42 @@ fn command_calls(question: &str, results: &[&str]) -> Vec<(String, Value)> {
 }
 
 #[test]
+fn a_personal_recipe_is_a_separate_source() {
+    let question = "call personal test-note";
+    let Some(Turn::Calls(calls)) = super::with_tools(question, &[]) else {
+        panic!("no call for a personal skill");
+    };
+    assert_eq!(calls, [("skill", r#"{"name":"test-note"}"#.into())]);
+    let text = "Personal skill test-note:\nUse a short heading.\n";
+    assert!(super::with_tools(question, &[text]).is_some());
+    assert!(super::with_tools("call skill test-note", &[text]).is_none());
+    for wrong in [
+        "Personal skill test-note:\n ",
+        "Personal skill another:\nSteps",
+        "Sumi skill test-note:\nSteps",
+    ] {
+        assert!(super::with_tools(question, &[wrong]).is_none());
+    }
+
+    let dir = folder("personal-skill");
+    let keep = Keep::new(dir.clone()).unwrap();
+    for status in [
+        "Personal available",
+        "Personal review",
+        "Personal on",
+        "Personal expired",
+    ] {
+        let shown = format!("Kokoro shows: Skills open | {status} | private words");
+        let line = keep.keep(&[("user".into(), shown)]).unwrap().unwrap();
+        assert_eq!(
+            line,
+            format!("kept what Kokoro shows; Skills open; {status}")
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_skill_needs_the_requested_recipe() {
     let question = "call skill example";
     let (answer, _) = exchange(&with_tools(question, 8, &[]));

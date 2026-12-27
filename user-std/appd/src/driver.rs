@@ -20,6 +20,7 @@ mod open;
 mod optional;
 mod picker;
 mod programs;
+pub(crate) mod recipes;
 mod tray;
 mod watches;
 use super::guest::*;
@@ -395,6 +396,10 @@ impl Driver {
             let key = packet.key;
             if commands::KEYS.contains(&key) {
                 self.command_event(key);
+                continue;
+            }
+            if appd::system::SKILL_KEYS.contains(&key) {
+                self.skill_event(key);
                 continue;
             }
             if self.desktop_event(key)? {

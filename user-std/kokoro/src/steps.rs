@@ -41,10 +41,7 @@ pub(crate) fn offered(web: bool, commands: bool, skills: &Skills) -> Tools {
     if commands {
         list = list | Tools::WORK;
     }
-    if !skills.is_empty() {
-        list = list | Tools::SKILL;
-    }
-    list
+    list.with_skills(skills)
 }
 
 /// So often the desktop may say "not now" while Kokoro is in front.
@@ -120,6 +117,9 @@ pub struct Step {
     app: Option<String>,
     /// A window list can reveal a title even with no selection.
     listed: bool,
+    /// Keep a personal recipe's name and result private even if its approval
+    /// is withdrawn while this turn is still on screen.
+    pub(crate) personal: bool,
     pub(crate) web: Option<WebStep>,
 }
 
@@ -610,6 +610,7 @@ impl Search {
             page: None,
             app: None,
             listed: false,
+            personal: matches!(what, Request::Skill { name } if skills.is_personal(name)),
             web: None,
         });
         self.runs = Some(Runs {
@@ -920,7 +921,7 @@ impl Search {
         })))
     }
 
-    /// Reading a system recipe has no side effects. Any calls it suggests still go through
+    /// Reading a recipe has no side effects. Any calls it suggests still go through
     /// the ordinary dispatcher, including its checks for unavailable tools and approvals.
     fn skill(&mut self, name: &str, skills: &Skills, steps: &mut [Step]) -> Then {
         const REFUSED: &str = "Did not read a skill";
@@ -941,9 +942,13 @@ impl Search {
         match text {
             Ok(text) => {
                 self.skills_read += 1;
-                let says = format!("Read the Sumi skill “{name}”");
+                let (says, source) = if skills.is_personal(name) {
+                    (format!("Read the personal skill “{name}”"), "Personal")
+                } else {
+                    (format!("Read the Sumi skill “{name}”"), "Sumi")
+                };
                 self.is_over(steps, &says, StepState::Done, String::new());
-                self.ran(Outcome::Good(format!("Sumi skill {name}:\n{text}")))
+                self.ran(Outcome::Good(format!("{source} skill {name}:\n{text}")))
             }
             Err(why) => self.refused(
                 Outcome::Bad(format!("Sumi: {why}")),

@@ -11,8 +11,8 @@ use kami::find::{Found, Refused};
 use kami::semantics::Snapshot;
 use kami::{ReadError, WindowRow};
 use sumi_ai::{
-    Code, Context, Conversation, Ended, Error, Hiding, Listing, Model, Next, Piece, RULES, Skills,
-    Stop, visible,
+    Code, Context, Conversation, Ended, Error, Hiding, Listing, Model, Next, PersonalSkill, Piece,
+    RULES, Skills, Stop, visible,
 };
 
 use crate::Clock;
@@ -30,6 +30,9 @@ const NOTHING_SENT: &str = "Nothing was sent.";
 const NO_ROOM: &str = "The model used up its room before it began to answer. Ask in other words, or \
                        ask for less.";
 const TAKEN_OUT: &str = "Characters that cannot be seen were taken out of your words.";
+const EXPIRED: &str = "A personal skill was turned off. Its file changed or could not be checked. \
+                       This request was not sent.";
+const NEED_NEW: &str = "Choose New conversation before asking again.";
 
 /// The answer is on its way to the file that was offered, and a new question would end that.
 const ANSWER_FIRST: &str = "Sumi asks you about the file first. Nothing was sent.";
@@ -176,8 +179,11 @@ pub struct Kokoro {
     pub(crate) random: Source,
     pub(crate) saving: Saving,
     pub(crate) online: Online,
-    /// The sealed system recipes. Fixed before the first desktop or model request.
+    /// Sealed recipes and the personal approvals of this process.
     skills: Skills,
+    /// After withdrawal the old turns stay on screen. Even their answers
+    /// could quote the file, so no part of this conversation can go again.
+    needs_new: bool,
     /// What is available for a model that supports tools, checked again at Enter.
     available: sumi_ai::Tools,
     /// The question that nobody has [`taken`](Kokoro::taken) yet. It is the last one of the last turn.
@@ -276,6 +282,8 @@ struct Look {
 struct Asked {
     ticket: Ticket,
     stop: Stop,
+    /// Original words, before filtering, while a personal check can still fail.
+    draft: Option<String>,
     thinks: bool,
     how: How,
 }
@@ -298,7 +306,7 @@ impl Drop for Asked {
 impl Kokoro {
     /// Install the system catalogue at startup only. A window handle can outlive a conversation.
     pub(crate) fn set_skills(&mut self, skills: Skills) {
-        if self.tickets == 0 {
+        if self.tickets == 0 && skills.personal().next().is_none() {
             self.skills = skills;
         }
     }
@@ -307,12 +315,77 @@ impl Kokoro {
         &self.skills
     }
 
-    pub(crate) fn skills_enabled(&self) -> bool {
-        !self.skills.is_empty()
-            && self
-                .shown
-                .as_ref()
-                .is_some_and(|shown| shown.model.as_ref().is_ok_and(Model::tools))
+    pub(crate) fn can_use_skills(&self) -> bool {
+        self.place().is_some_and(Model::tools)
+    }
+
+    /// Never change the tools underneath a question or an earlier turn.
+    pub(crate) fn enable_personal(&mut self, skill: PersonalSkill) -> bool {
+        if !self.turns.is_empty()
+            || !matches!(self.step, Step::Idle)
+            || !self.can_use_skills()
+            || !self.skills.enable_personal(skill)
+        {
+            return false;
+        }
+        self.skills_changed();
+        true
+    }
+
+    /// Revocation also invalidates a job, pending approvals and any reusable
+    /// history. The person can still read the transcript before choosing New.
+    pub(crate) fn disable_personal(&mut self, name: &str) -> bool {
+        if !self.skills.disable_personal(name) {
+            return false;
+        }
+        self.stop();
+        self.dont();
+        self.sent = None;
+        self.earlier = None;
+        self.needs_new = !self.turns.is_empty();
+        for turn in &mut self.turns {
+            turn.goes = false;
+        }
+        self.skills_changed();
+        true
+    }
+
+    fn skills_changed(&mut self) {
+        self.web_off();
+        self.available = self.available.with_skills(&self.skills);
+        if let Some(shown) = &mut self.shown
+            && let Some(tools) = &mut shown.tools
+            && let Some(model) = shown.model.as_ref().ok().or(self.stood.as_ref())
+        {
+            tools.rules = steps::rules(model, None, self.available, &self.skills).into();
+        }
+    }
+
+    /// Only the active, as yet unsent request can invalidate this approval.
+    /// Stop, New or another request makes a late reply harmless.
+    pub(crate) fn expired(&mut self, ticket: Ticket, name: &str) -> Vec<Act> {
+        let Step::Asked(asked) = &mut self.step else {
+            return Vec::new();
+        };
+        if asked.ticket != ticket || self.sent != Some(ticket) || !self.skills.is_personal(name) {
+            return Vec::new();
+        }
+        // Stop ordinarily puts the filtered question back into a blank field.
+        // Here even whitespace typed since Enter belongs to the next draft.
+        let draft = if self.words.is_empty() {
+            asked.draft.take()
+        } else {
+            Some(self.words.clone())
+        };
+        self.disable_personal(name);
+        if let Some(draft) = draft {
+            self.words = draft;
+        }
+        self.say([EXPIRED.into()]);
+        if self.away {
+            self.unseen = Some(self.said.clone());
+        }
+        Vec::new()
     }
 
     /// Kokoro came to the front: look at the windows, and show what would go along. Nothing is sent.
@@ -379,6 +452,9 @@ impl Kokoro {
     }
 
     pub(crate) fn enter_at(&mut self, time: Option<Clock>) -> Vec<Act> {
+        if self.needs_new {
+            return Vec::new();
+        }
         if self.web_slip().is_some() && !text::is_blank(&self.words) {
             self.stop();
         }
@@ -1137,6 +1213,7 @@ impl Kokoro {
         });
         let news = place.iter().map(String::as_str).chain(earlier.as_deref());
         let news = news.chain(self.news.windows.iter().copied());
+        let news = news.chain(self.needs_new.then_some(NEED_NEW));
         let mut all: Vec<&str> = Vec::new();
         for said in news.chain(self.said.iter().chain(remarks).map(String::as_str)) {
             if !all.contains(&said) {
@@ -1390,6 +1467,10 @@ impl Kokoro {
             (How::Plain(hiding), Next::Ask(conversation))
         };
         // Earlier answers go along even if the next model has tools and gets no windows initially.
+        let personal = self.skills.personal().next().is_some();
+        if tools && personal {
+            self.online.personal_skills();
+        }
         if !tools && !shown.context.text().is_empty() {
             self.online.private(None);
             for row in shown.included() {
@@ -1421,6 +1502,7 @@ impl Kokoro {
         self.step = Step::Asked(Asked {
             ticket,
             stop: stop.clone(),
+            draft: personal.then_some(typed),
             thinks: false,
             how,
         });
@@ -1431,6 +1513,11 @@ impl Kokoro {
         let Next::Ask(conversation) = next else {
             return Vec::new();
         };
+        // A plain model sees no catalogue, but history can repeat earlier
+        // answers. Its request still has a personal preflight.
+        if personal {
+            self.sent = Some(ticket);
+        }
         vec![Act::Ask {
             ticket,
             to,

@@ -8,6 +8,8 @@ status: current
 verified_at: "3fd31a480d54587e52626c28f16f4aba9916512a"
 order: 10
 sources:
+  - user-std/appd/src/recipes.rs
+  - xtask/src/sdk/shop/kokoro/personal.rs
   - user-std/assistant-settings/
   - user-std/sumi-exchange/src/assistant.rs
   - user-std/appd/src/driver/desktop.rs
@@ -146,8 +148,8 @@ ask: asking mac on another computer (My Mac), with 2140 bytes of piped text
 ```
 
 **If the command before `ask` fails,** for example because the file is not there, `ask`
-still sends your words, without a text. You see it in the first line: it ends after the
-place and says nothing of piped text. Press **Ctrl+C** and correct the command.
+still sends your words. If no input arrived, the first line omits the byte count for
+piped text. Press **Ctrl+C** and correct the command.
 
 To ask about Sumi's log, use a console: `bootlog | ask "what failed?"`. A terminal window
 of the desktop cannot read the log, so there the question goes out without it.
@@ -428,17 +430,18 @@ What to know before you ask:
   windows are in the label again, so look at it before you ask.
 
 **See the recipes Kokoro can use.** If an answer is running, wait for
-it to finish or press **Stop**. Open the menu under **Kokoro** and
+it to finish or press **Stop**. Open the menu under the assistant's name and
 choose **Skills**. It lists the source of each recipe and whether the
 model can use it. Choose **Back** or press **Escape** to return to your
 question. Opening the list sends nothing.
 
-![Skills lists tidy-a-folder and totals-from-a-list. Both show Sumi and On. Back is at the top right.](assets/skills.png)
+![Skills shows the personal test-note recipe as Off with a Review button. Both Sumi recipes are On. Refresh and Back are at the top right.](assets/skills.png)
 
 **Figure 1. Check which recipes are available.** **Sumi** means the
 recipe came with the system. **On** means this model can ask for it.
-This is the Skills panel from the Kokoro host test build of 27 December
-2026, with a model that supports tools.
+The [personal recipe](#use-a-personal-skill) at the top stays off
+until you approve it. This is the S2b x86_64 test build in QEMU at
+1280×800 on 27 December 2026, with tools enabled and no web service.
 
 With tools on, the model gets the names and short descriptions of the
 available recipes. It can read up to two recipes for each question.
@@ -566,6 +569,9 @@ server on the same machine. The windows underneath contain test data.
 
 - With a [name you chose](#choose-a-name-for-the-assistant), every request needs
   its own **Send**, even in a new conversation. The model already knows the name.
+- With a [personal skill](#use-a-personal-skill) on, the model knows
+  its name and summary from your first question. Check each search or
+  address before you press **Send**, even if the model never opened the skill.
 - While `Web ×` is there, Kokoro can send more searches and fetch pages in this conversation,
   even at addresses the model makes up. **Words you type yourself can go too.** Press **×** on that
   label to require approval for the next request. To interrupt a request already running, press
@@ -735,6 +741,59 @@ To go back to **Kokoro**, rename the file to `assistant.toml.old` if that
 name is free and sign in again. Changing the name cannot recall earlier
 questions or answers. Start a new conversation and omit `-c` in the
 terminal to leave those earlier messages out.
+
+## Use a personal skill
+
+**Only turn on instructions you would be comfortable sending to the
+model.** It might run on another computer. Even the name and description
+can reveal private information. A recipe can influence which windows
+the model asks to read. Always check the window list before asking.
+
+1. Put your recipe in `~/.config/sumi/skills/<name>/SKILL.md` in your
+   home. Use a new folder for each recipe. The [file example](../../reference/assistant/skill-file.md#syntax-and-limits)
+   uses a folder named `test-note`. Keep passwords and private data out
+   of the file.
+2. Finish the current answer or press **Stop**. If you have been
+   talking to the assistant, save any answers you need before choosing
+   **New conversation**. Open **Skills** under the assistant's name.
+   A new personal recipe starts **Off**.
+3. Choose **Review**. Read the name, description and all the steps,
+   using **Next** until you reach the end. You might need to make
+   the panel taller. A visible `\n` marks each line break, `\\` shows
+   a single backslash and `\u{…}` shows a character by its code.
+   Press **Escape** to return to the list without approving anything.
+
+   ![The review shows bytes 1–82 of test-note, from the header through the final line break. Back and Turn on are at the top right.](assets/personal-review.png)
+
+   **Figure 7. Check the entire file before sharing it.** In the same
+   x86_64 guest as Figure 1, all 82 bytes fit on one page. The only
+   instruction is “Use a short heading.” Check the warning above the
+   file before choosing **Turn on**.
+
+4. Choose **Turn on**. This starts a new conversation and resets
+   the window choices. Check the recipe's source and state. Return
+   to your draft with **Back**. Your next question to a model with
+   tools includes the name and description. The model can ask for
+   the instructions. Press **Show** on that step to check what went.
+
+**New conversation** keeps the recipe on. To withdraw approval, save
+any answers you need, open **Skills**, choose **Review** and press
+**Turn off**. This clears the conversation and resets window choices.
+Signing out also clears approvals. You cannot take back text that
+already reached a server.
+
+If you edit or remove the file, the assistant turns the recipe off
+when it next checks it. Choose **Refresh** in **Skills** to check
+for changes now. If earlier questions remain, copy any answers you
+need, then choose **New conversation** to ask again. Review the file before
+turning it back on. Check your draft before asking again.
+
+![Kokoro says it turned off a personal skill and did not send the request. The question is still in the field.](assets/personal-changed.png)
+
+**Figure 8. Recover a question after an edit.** In the same test,
+the file changed before the next question. The warning above the
+field confirms that this request stopped. Earlier requests already
+reached the model.
 
 ## What was tried
 

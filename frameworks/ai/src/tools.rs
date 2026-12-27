@@ -47,8 +47,24 @@ impl Tools {
     pub const WEB_SEARCH: Tools = Tools(32);
     /// Runs one restricted pipeline on kept rows. Offer only with the isolated runner.
     pub const WORK: Tools = Tools(128);
-    /// Fetch instructions by name from an enabled catalogue of system recipes.
+    /// Fetch instructions by name from the sealed system catalogue.
     pub const SKILL: Tools = Tools(256);
+    // Changes the description of SKILL only, never a tool of its own.
+    const PERSONAL: Tools = Tools(512);
+
+    /// Offer `skill` exactly when the catalogue has entries. Leave other
+    /// tools alone, including any that are unavailable on this computer.
+    #[must_use]
+    pub fn with_skills(self, skills: &crate::Skills) -> Self {
+        let other = Self(self.0 & !(Self::SKILL | Self::PERSONAL).0);
+        if skills.personal().next().is_some() {
+            other | Self::SKILL | Self::PERSONAL
+        } else if !skills.is_empty() {
+            other | Self::SKILL
+        } else {
+            other
+        }
+    }
 
     /// Whether there is none.
     #[must_use]
@@ -461,9 +477,14 @@ impl ToolSpec {
             };
             schema = schema.replace(with, purpose);
         }
+        let text = if self.tool == Tools::SKILL && tools.has(Tools::PERSONAL) {
+            "Reads one listed recipe. Use before other tools when it fits the user's question."
+        } else {
+            self.text
+        };
         Tool {
             name: self.name.into(),
-            text: self.text.into(),
+            text: text.into(),
             schema,
         }
     }

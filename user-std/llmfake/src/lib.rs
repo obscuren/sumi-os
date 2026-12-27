@@ -20,6 +20,7 @@
 //!
 //! - `call windows`: `windows`.
 //! - `call skill NAME`: read a system recipe and check that its name and steps arrive.
+//! - `call personal NAME`: make the same call and require a personal recipe.
 //! - `call look WORD`: `windows`, and then `look` at the first `@name` in a line with `WORD`.
 //! - `call find WORD`: the same two, and then `find` in the first `@name` in a line with `WORD` of what
 //!   `look` gave. With `by COLUMN` after it, the largest there come first.
@@ -146,6 +147,10 @@ impl Keep {
         let mut line = "kept what Kokoro shows".to_string();
         for marker in [
             "Skills open",
+            "Personal available",
+            "Personal review",
+            "Personal on",
+            "Personal expired",
             "Web asks",
             "Web asks again",
             "Web refused",
@@ -437,9 +442,10 @@ fn with_tools(question: &str, results: &[&str]) -> Option<Turn> {
         ("save", call.to_string())
     };
     let calls = match (what, results.len()) {
-        ("skill", 0) => vec![("skill", json!({"name": word?}).to_string())],
-        ("skill", 1) => {
-            let prefix = format!("Sumi skill {}:\n", word?);
+        ("skill" | "personal", 0) => vec![("skill", json!({"name": word?}).to_string())],
+        ("skill" | "personal", 1) => {
+            let source = if what == "skill" { "Sumi" } else { "Personal" };
+            let prefix = format!("{source} skill {}:\n", word?);
             let steps = results[0].strip_prefix(&prefix)?;
             if steps.trim().is_empty() {
                 return None;

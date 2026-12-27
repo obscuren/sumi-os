@@ -461,6 +461,7 @@ fn job(goes_on: bool, stop: &Stop) -> crate::Job {
         work: Work::Ask {
             to: Fake::new().list().unwrap().models.remove(0),
             conversation,
+            personal: Vec::new(),
             stop: stop.clone(),
             goes_on,
         },
@@ -507,6 +508,51 @@ fn a_busy_service_is_asked_again() {
     let stop = Stop::new();
     stop.stop();
     assert_eq!(heard(job(true, &stop), &fake), [Err(Error::Stopped)]);
+}
+
+#[test]
+fn checking_a_personal_file_cannot_extend_the_busy_retry_window() {
+    let recipe = skills::notes();
+    for cancelled in [true, false] {
+        let fake = Fake::new()
+            .answers(vec![Err(Error::Busy)])
+            .answers(vec![END]);
+        let mut request = job(true, &Stop::new());
+        let Work::Ask { personal, .. } = &mut request.work else {
+            unreachable!()
+        };
+        personal.push(recipe.clone());
+        let mut replies = Vec::new();
+        request.run_with_reader(
+            &fake,
+            None,
+            |_, stop| {
+                if !fake.asked().is_empty() {
+                    if cancelled {
+                        stop.stop();
+                        return None;
+                    }
+                    // The last matching file comes back after the budget.
+                    std::thread::sleep(Duration::from_secs(2));
+                }
+                Some(recipe.file().as_bytes().to_vec())
+            },
+            |heard| {
+                let crate::work::What::Piece(piece) = heard.0 else {
+                    panic!("no approval expired and no retry was taken")
+                };
+                replies.push(piece);
+                true
+            },
+        );
+        assert_eq!(fake.asked().len(), 1);
+        let error = if cancelled {
+            Error::Stopped
+        } else {
+            Error::Busy
+        };
+        assert_eq!(replies, [Err(error)]);
+    }
 }
 
 #[test]

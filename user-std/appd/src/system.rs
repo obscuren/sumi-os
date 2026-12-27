@@ -17,6 +17,13 @@ use sumi_bundle::{
 };
 use sumi_proto::app::control::ResultCode as Code;
 
+// Desktop clients leave the final block of 2^32 keys below 2^63 free.
+// Commands use two keys per instance and personal skills use one. The
+// top of the block is for the desktop components and the login control.
+const BASE: u64 = (1 << 63) - (1 << 32);
+pub const COMMAND_KEYS: std::ops::Range<u64> = BASE..BASE + (1 << 31);
+pub const SKILL_KEYS: std::ops::Range<u64> = COMMAND_KEYS.end..COMMAND_KEYS.end + (1 << 30);
+
 /// Only the runner opens programs. Its commands get no namespace.
 pub const COMMAND_VIEW: &[&str] = &["/bin", "/sys"];
 /// The runner and up to eight programs. Allow up to four threads for the runner
@@ -46,6 +53,8 @@ pub struct Rights {
     pub saves: bool,
     /// Ask for one isolated pipeline over kept rows.
     pub commands: bool,
+    /// Ask the session broker for the signed-in user's personal recipes.
+    pub skills: bool,
     /// What its view keeps of `appd`'s own.
     pub view: &'static [&'static str],
 }
@@ -105,6 +114,7 @@ pub static APPS: [SystemApp; SYSTEM_APPS] = [
             programs: false,
             saves: false,
             commands: false,
+            skills: false,
             view: crate::terminal::VIEW,
         },
     },
@@ -121,6 +131,7 @@ pub static APPS: [SystemApp; SYSTEM_APPS] = [
             programs: true,
             saves: true,
             commands: true,
+            skills: true,
             // N2 keeps just the recipe subdirectory of the sealed system volume.
             view: &["/svc/llm", "/svc/web", "/sys/share/skills"],
         },
@@ -788,6 +799,37 @@ pub(crate) mod tests {
         let Boot { kokoro, .. } = boot();
         assert!(verifies(reader, &kokoro.0, &kokoro.1));
     }
+    #[test]
+    fn only_the_verified_assistant_gets_the_skills_channel() {
+        for app in &APPS {
+            assert_eq!(app.rights.skills, std::ptr::eq(app, kokoro()));
+        }
+        let code = guest_code();
+        let guest = &code["guest.rs"];
+        assert_eq!(places(&code, r#""skills""#), once("guest.rs"));
+        assert_eq!(places(&code, "extras.skills="), once("guest.rs"));
+        assert!(body(guest, "pubfnsealed(").contains("extras.skills=app.rights.skills;"));
+        assert!(body(guest, "fnspawn_inner(").contains(
+            r#"ifextras.skills{let(local,remote)=channel_create()?;cmd.handle("skills",own(remote));"#
+        ));
+        let driver = &code["driver/recipes.rs"];
+        assert!(driver.contains("skill_request(child.instance,child.system(),&sender,kind,"));
+        assert!(driver.contains("view:driver.view"));
+        assert!(driver.contains("driver.owner.uid,&user,&home,request"));
+        assert!(driver.contains("channel_write(reply,&bytes,&[])"));
+    }
+
+    #[test]
+    fn the_assistants_startup_channels_have_disjoint_port_keys() {
+        let last = (1 << 30) - 1;
+        let clients_end = (1 << 62) + (last << 32);
+        assert!(clients_end <= COMMAND_KEYS.start);
+        assert_eq!(COMMAND_KEYS.end, COMMAND_KEYS.start + 2 * (last + 1));
+        assert_eq!(COMMAND_KEYS.end, SKILL_KEYS.start);
+        assert_eq!(SKILL_KEYS.end, SKILL_KEYS.start + last + 1);
+        assert!(!SKILL_KEYS.contains(&((1 << 63) - 1 - 12)));
+    }
+
     #[test]
     fn only_kokoro_runs_commands() {
         let owner = Owner {

@@ -48,7 +48,7 @@ fn the_chosen_assistant_name() {
         return;
     }
 
-    for name in ["Kiko", "K7QD CODE", &"W".repeat(24)] {
+    for name in ["Kiko", "K7QD CODE", "You", " yOu ", &"W".repeat(24)] {
         let run = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "tests::the_chosen_assistant_name"])
             .env(CHILD, name)

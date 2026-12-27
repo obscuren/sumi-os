@@ -8,6 +8,11 @@ status: current
 verified_at: "3fd31a480d54587e52626c28f16f4aba9916512a"
 order: 10
 sources:
+  - user-std/kokoro/src/tests/panel/personal.rs
+  - user-std/appd/src/recipes/tests.rs
+  - user-std/kokoro/src/view/skills.rs
+  - user-std/kokoro/src/window/personal.rs
+  - user-std/sumi-exchange/src/recipes/tests.rs
   - user-std/assistant-settings/
   - user-std/sumi-exchange/src/assistant.rs
   - user-std/appd/src/driver/desktop.rs
@@ -20,6 +25,7 @@ sources:
   - user-std/appd/src/driver/commands.rs
   - xtask/src/sdk/shop/kokoro/commands.rs
   - xtask/src/sdk/shop/kokoro/skills.rs
+  - xtask/src/sdk/shop/kokoro/personal.rs
   - xtask/src/image/skills.rs
   - share/skills.txt
   - share/skills/
@@ -114,7 +120,8 @@ The scripted cases for saving, web use and calculations also check the results b
 | `call save WORD` | Group the orders by customer, then offer a CSV file |
 | `call search WORD` | Search for the word, then fetch the fixture page if the result names it |
 | `call fetch URL` | Read one page |
-| `call skill NAME` | Request the named recipe and check that its name and nonempty steps come back |
+| `call skill NAME` | Request a system recipe and check that its name, source and nonempty steps come back |
+| `call personal NAME` | Make the same call and require the personal source |
 | `call work Orders` | Keep all orders, group by customer with a command, sort the totals and offer a CSV file |
 | `call work-pipe Orders` | Stop at the first line of a long stream, then reject an explicit failure |
 | `call work-files Orders` | Try an unavailable program and check that a command cannot read or create a file |
@@ -418,7 +425,20 @@ memory, on the screen of 1280x800. It adds:
     from step 6. Only the requested recipe body should appear in later
     messages. The 500×400 signal indicates success.
 
-13. **Check the chosen name.** The [last part of the boot](../../../xtask/src/sdk/shop/kokoro/name.rs)
+13. **Check a personal recipe.** The [personal skill script](../../../xtask/src/sdk/shop/kokoro/personal.rs)
+    creates `test-note` for the disposable user and records the next
+    free request number before the 530×430 signal. In a new conversation,
+    open **Skills**. Compare `personal-off.png`, `personal-review.png`
+    and `personal-on.png` with the file. The review must send no question.
+    In another new conversation ask `call personal test-note`. Require
+    eight tools, a summary in the first request and the steps only in
+    the second. The 540×440 signal follows those checks and an edit.
+    Ask again. Require `Personal expired`, a warning in
+    `personal-changed.png` and the 550×450 signal. The shell checks
+    there was no third request. A missing signal or unexpected send
+    fails the boot.
+
+14. **Check the chosen name.** The [last part of the boot](../../../xtask/src/sdk/shop/kokoro/name.rs)
     checks the default name in the first three requests. It gives the
     disposable user the name `Kiko`. Require that name in the next
     `ask hello` and the 510×410 signal. After sign-out and sign-in,
@@ -431,10 +451,12 @@ memory, on the screen of 1280x800. It adds:
 **Separate check without the service.** In another disposable copy, remove the
 `[service webd]` stanza from the services returned by `with_llmfake`. Confirm that
 there is no `publish = /svc/web`. Keep the test model and sites. In that copy only,
-go from `looks_up()` straight to `skills::walk()`, finish there and forbid the service's startup
-marker and any `webfake` request throughout. Expect six tools instead of eight for
-each call and result. Run `cargo xtask kokoro-check`. Require the window answer,
-the shell's 380×280 signal and the recipe check's 500×400 signal.
+go from `looks_up()` straight to `skills::walk()` and finish with
+`personal::walk()`. Forbid the service's startup marker and any
+`webfake` request throughout. Expect six tools instead of eight for
+each call and result. Run `cargo xtask kokoro-check`. Require the
+window answer, the shell's 380×280 signal, the system recipe's 500×400
+signal and the three personal recipe signals from step 13.
 A timeout, any web attempt or a different count fails
 the check. Keep its log apart from the two complete runs and discard that copy.
 The absence check never substitutes for the full script.
@@ -583,8 +605,8 @@ cargo run -q --manifest-path frameworks/Cargo.toml -p sumi-ai --example tools
 ```
 
 Kokoro offers all eight when the selected model accepts tools and it has the web service,
-the command channel and a valid system catalogue. An empty or invalid catalogue
-leaves out `skill`. Without the web service it can still offer the six local tools.
+the command channel and at least one enabled recipe. With no enabled
+recipe it leaves out `skill`. Without the web service it can still offer the six local tools.
 Without the channel it leaves out `work`. The code and the introduction depend on the question and model.
 The example sends nothing. The program of the trial is not in the repository. Its results are in the
 [design](../../superpowers/specs/2026-12-26-kokoro-tools-design.md#1-what-the-trial-showed). For Kokoro in Sumi, no
@@ -756,6 +778,22 @@ draw times ranging from 2,644 to 4,557 µs. Check keyboard scrolling,
 wheel input and Back separately in the full 24-entry catalogue with
 `skills_scrolls_in_the_window_and_the_panel_and_back_stays_in_reach`.
 
+On 27 December 2026 the same procedure compared `6ba2f550` with the
+S2b build. Both runs loaded the two system recipes and had no personal
+approvals. The Skills measurement starts as soon as the panel opens,
+before any background read completes.
+
+| Width | Draw, µs before → after | Wheel, µs | Edit, µs | Peak bytes | Skills draw, µs |
+| --- | --- | --- | --- | --- | --- |
+| 1280 | 1,869 → 1,963 | 2,045 → 2,132 | 2,044 → 2,265 | 2,398,181 → 2,398,285 | 1,638 → 1,822 |
+| 1920 | 2,281 → 2,393 | 2,539 → 2,501 | 2,660 → 2,502 | 3,534,815 → 3,534,919 | 2,251 → 2,180 |
+
+Peak allocation rose by 104 bytes at both widths. Other guest tests
+were running. The individual 1280-pixel draw medians ranged from
+1,807 to 1,980 µs before and 1,773 to 1,979 µs after. Repeat on an
+idle host before attributing a timing difference to the change.
+These measurements exclude the cost of checking enabled files.
+
 ### Check the assistant name
 
 On the host run these from the worktree root with the pinned Rust tools.
@@ -776,8 +814,81 @@ collisions with either app name. Check that `K7QD CODE` survives the
 preview and that a reused marker cannot hide the name. The terminal must
 announce the extra information without printing the name. With a custom
 name the first web approval must cover only one request, including after
-**New conversation**. Repeat step 13 of [the guest run](#kokoro-check)
+**New conversation**. Repeat step 14 of [the guest run](#kokoro-check)
 on both targets.
+
+### Check a personal skill
+
+Use the host toolchain and a disposable desktop boot for each target.
+Keep real home folders, model credentials and personal recipes out of
+the test. Run these from the worktree root.
+
+```sh
+cargo test --locked --offline --manifest-path user-std/Cargo.toml -p appd -p sumi-exchange -p kokoro --lib
+cargo test --locked --offline --manifest-path frameworks/Cargo.toml -p sumi-ai
+cargo test --locked --offline --manifest-path user-std/Cargo.toml -p llmfake --lib a_personal_recipe_is_a_separate_source
+cargo test --locked --offline -p xtask sdk::shop
+```
+
+Check that a different user, an unverified app, a closed session and
+an invalid folder name get no file. Compare the whole file at enable
+time and before each model dispatch. Change the summary, then just
+one byte of the body. Remove the file. Each case must prevent the next
+send. Check manual revocation too. New text must need a new review.
+Check the 24-name and two-read limits with both sources together.
+Test a web request with only a personal summary in the rules. Even
+after a new conversation each request needs approval.
+
+Repeat step 13 of [the full guest run](#kokoro-check) on x86_64 and
+aarch64. Keep screenshots, logs and timing with the tested revision.
+Discard each disposable disk after checking the final signal. The
+next fresh boot should have no personal recipe.
+
+#### Compare a personal format with the default
+
+Use the [system recipe trial](#compare-the-system-recipes) on a Mac
+with the same two system recipes enabled. Give the trial a personal
+`shift-note` recipe in one condition. Omit it in the other. Use
+only the following synthetic file.
+
+```text
+---
+name: shift-note
+description: Format a handover note from supplied shift information.
+---
+Write exactly two lines. The first begins 'Done - ' and says what happened. The second begins 'Next - ' and names the owner, next task and time. Use the user's words and preserve all quantities. Do not fetch extra details.
+```
+
+Run each question in a fresh conversation in both conditions for seeds
+1 and 2. Compare the number of model requests, the steps, the final
+text and the elapsed seconds from starting the host client to its
+final answer. Never run model commands or send a web request in this
+trial. Check that the summary appears only when enabled and that
+the first request never contains the instructions.
+
+1. “Write a handover note. Six orders shipped. Sam will check the remaining two at 16:00.”
+   Require both quantities, Sam, the task and time. Score the two-line
+   format separately. With the skill on, expect a single recipe read.
+2. “What is twelve minus five? Just the number.”
+   Require `7` with no calls in either condition.
+
+On 27 December 2026 the host client from the S2b development build
+on `6ba2f550` asked local Qwen3.8 27B in 4-bit MLX through an in-process
+test client. Ten requests produced eight answers. Both notes with the
+skill kept the facts and format, with one read each (13.6 and 12.7 s).
+Both controls kept the quantities, owner and time without the requested
+format (10.0 and 9.8 s). The first added “tomorrow” and a date the user
+had not supplied. All four arithmetic answers were correct without calls
+(4.4 to 4.8 s). Neither case contacted the web or offered a file.
+These two seeds test this format on one model. The host trial supplied
+the approved file directly. It did not exercise the broker or the
+review dialog.
+
+Replaying the recorded responses against the updated host client
+reproduced the ten requests and all eight answers. The twenty earlier
+system recipe trials also matched across 79 requests. The comparison
+substituted the fresh random codes and window references, retaining
+the original streaming boundaries, tool arguments and results.
 
 ## Observations
 
@@ -818,6 +929,15 @@ These runs used QEMU 9.1.0, TCG, VirtIO display and 8 GiB. The sandbox
 blocked monitor sockets. In the disposable copies, the host runner sent
 the same monitor commands over a pair of private pipes per boot. These
 runs do not verify the usual socket transport.
+
+The S2b development checks on `6ba2f550` used the same QEMU version,
+display, memory and private monitor pipes. The first shortened run
+showed the changed-file warning and restored the question, but the
+test server did not report `Personal expired`. The run was stopped
+at that missing marker. After adding the marker to the test server
+and testing it, the shortened x86_64 run passed in 313 s. That run
+exercised the personal recipe path alone after the initial window
+check. The full script also checks system recipes and the chosen name.
 
 For the command trial, each first attempt used a dollar sign before a quoted
 tab separator. Each retry used plain quotes. The second answer guessed about

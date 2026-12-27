@@ -102,7 +102,13 @@ fn one(window: &Window, at: u64, step: &Step) -> Vec<View> {
             all.push(paragraph(step.went.clone(), window).key(at + TEXT));
         }
     }
-    all
+    // A withdrawn skill can still be read in an earlier turn. Keep both
+    // its name and its result out of descriptions of the window.
+    if step.personal {
+        all.into_iter().map(View::private).collect()
+    } else {
+        all
+    }
 }
 
 /// What Sumi says of the answer, below it: the numbers from nowhere, and then what was done.

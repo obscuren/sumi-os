@@ -10,10 +10,8 @@ use sumi_abi::{JOB_NEW_APP, SIG_EXITED, rights};
 use sumi_rt::{handle_duplicate, handle_info, job_create, ns, quota_create};
 use workrun::wire::START;
 
-// Desktop clients reserve the last block of 2^32 keys below ending::KEY
-// (clients::attach_client). Use its lower half, two keys per instance.
-const BASE: u64 = (1 << 63) - (1 << 32);
-pub(super) const KEYS: std::ops::Range<u64> = BASE..BASE + (1 << 31);
+pub(super) use appd::system::COMMAND_KEYS as KEYS;
+const BASE: u64 = KEYS.start;
 
 pub(crate) struct Channel {
     end: OwnedHandle,

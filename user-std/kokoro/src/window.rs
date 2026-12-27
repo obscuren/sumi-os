@@ -24,6 +24,8 @@ use crate::view::ASK;
 use crate::work::{Heard, Job, What, Work};
 use crate::{Act, Clock, Doing, File, Goes, Kokoro, Other, Part, Ticket};
 
+pub(crate) mod personal;
+
 /// So much is shown of one text. More would take long to lay out, and Kami shows no more.
 const SHOWN: usize = 256 * 1024;
 const SECOND: Duration = Duration::from_secs(1);
@@ -189,7 +191,7 @@ struct Inner {
     /// A window without a place on the desktop can still offer Skills, even if loading failed.
     skills_menu: State<bool>,
     /// The person is reading the catalogue instead of the conversation.
-    skills_open: State<bool>,
+    personal: personal::Browser,
     /// An answer ran while the person could not see it, and they have not seen since what came of it.
     unseen: State<bool>,
     /// The question whose answer is shown, by its number from 1.
@@ -283,7 +285,7 @@ impl Window {
             sheet,
             reading: Cell::new(READING),
             skills_menu: State::new(false),
-            skills_open: State::new(false),
+            personal: personal::Browser::default(),
             unseen: State::new(false),
             picked: State::default(),
             next: RefCell::default(),
@@ -411,6 +413,7 @@ impl Window {
     pub fn event(&self, event: &Event<()>) {
         match event {
             Event::DidBecomeActive => {
+                self.0.personal.active.set(true);
                 self.looks_again(Second::Open);
                 if self.0.sheet.at() == At::Window
                     && let Some(apps) = &mut *self.0.apps.borrow_mut()
@@ -418,8 +421,13 @@ impl Window {
                     apps.looks_again();
                 }
                 self.call(Kokoro::front);
+                if self.skills_open() {
+                    self.show_skills();
+                }
             }
             Event::DidResignActive => {
+                self.0.personal.active.set(false);
+                self.close_skills();
                 self.looks_again(Second::Over);
                 self.call(|kokoro| {
                     kokoro.behind();
@@ -438,6 +446,7 @@ impl Window {
 
     /// Nobody sees anything any more: the question ends, and nothing begins.
     fn close(&self) {
+        self.close_skills();
         self.0.closed.set(true);
         self.0.next.take();
         self.0.kokoro.borrow_mut().stop();
@@ -592,6 +601,7 @@ impl Window {
             .chain(below.into_iter().flatten().flatten().map(String::as_str))
             .chain(slip.as_deref())
             .chain(self.skills_open().then_some("Skills open"))
+            .chain(self.personal_marker())
             .collect::<Vec<_>>()
             .join(" | ")
     }
@@ -640,6 +650,7 @@ impl Window {
             }
             What::Commands(answer) => self.call(|kokoro| kokoro.command_answer(ticket, answer)),
             What::Web(answer) => self.call(|kokoro| kokoro.web_answer(ticket, answer)),
+            What::Expired(name) => self.call(|kokoro| kokoro.expired(ticket, &name)),
             What::Taken => self.call(|kokoro| {
                 kokoro.taken(ticket);
                 Vec::new()
@@ -809,7 +820,7 @@ impl Window {
 
     /// A click on **Ask**.
     pub(crate) fn ask(&self) {
-        if !self.moves() {
+        if !self.moves() && !self.skills_open() {
             let now = self.0.now.borrow().as_ref().and_then(|read| read());
             self.act(|kokoro| kokoro.enter_at(now));
         }
@@ -878,7 +889,7 @@ impl Window {
     /// Escape elsewhere than in the field.
     pub(crate) fn leave(&self) {
         if self.skills_open() {
-            self.close_skills();
+            self.skills_back();
         } else if !self.closes() {
             self.stop();
         }
@@ -907,6 +918,7 @@ impl Window {
     }
 
     pub(crate) fn new_conversation(&self) {
+        self.close_skills();
         self.0.opened.set(BTreeSet::new());
         self.0.holds.borrow_mut().clear();
         self.act(Kokoro::new_conversation);
@@ -941,19 +953,6 @@ impl Window {
 
     pub(crate) fn skills(&self) -> std::cell::Ref<'_, Skills> {
         std::cell::Ref::map(self.0.kokoro.borrow(), Kokoro::skills)
-    }
-
-    pub(crate) fn skills_open(&self) -> bool {
-        self.0.skills_open.get()
-    }
-
-    pub(crate) fn show_skills(&self) {
-        self.reads();
-        self.0.skills_open.set(true);
-    }
-
-    pub(crate) fn close_skills(&self) {
-        self.0.skills_open.set(false);
     }
 
     pub(crate) fn show(&self) {
@@ -1369,6 +1368,7 @@ impl Window {
                     to,
                     conversation,
                     stop,
+                    personal: self.skills().personal().cloned().collect(),
                     goes_on: self.0.kokoro.borrow().goes_on(),
                 },
             },
@@ -1551,7 +1551,7 @@ impl Face {
             rules: kokoro.rules(),
             going: Text::of(names.unwrap_or(kokoro.going()), old.map(|old| &old.going)),
             open: kokoro.is_open(),
-            skills_enabled: kokoro.skills_enabled(),
+            skills_enabled: kokoro.can_use_skills(),
             others: kokoro.others(),
             to: kokoro.to().into(),
             place: kokoro.place().cloned(),
