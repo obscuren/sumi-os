@@ -3,8 +3,9 @@
 //! the person waits for, the notice, the labels with the buttons, where the question goes, and the
 //! field with **Ask**.
 //!
-//! All of it works by keys alone. Tab goes from the top to the bottom, and Escape is **Stop**
-//! everywhere. **Ask** and **Stop** are never at the same place, so a click too many hits nothing.
+//! All of it works by keys alone. Tab goes from the top to the bottom. Escape stops a running
+//! answer or returns from **Skills**. **Ask** and **Stop** are never at the same place, so a
+//! click too many hits nothing.
 //!
 //! What the person has to have seen before a question goes is the notice, the labels and where it
 //! goes. If the window has no room for all of that, it is small: everything but the field is in one
@@ -41,6 +42,8 @@ pub(crate) const TOO_SMALL: u64 = 13;
 pub(crate) const OPEN: u64 = 16;
 /// The row that stands for the question.
 pub(crate) const ASK_ROW: u64 = 17;
+pub(crate) const BACK: u64 = 18;
+pub(crate) const SKILLS: u64 = 19;
 /// Rows and areas that nobody presses.
 pub(crate) const PARTS: u64 = 20;
 /// The labels with the buttons, if all of them have room.
@@ -75,6 +78,9 @@ pub(crate) const TO_READ: Duration = Duration::from_millis(500);
 /// The window. It is made from what [`Window`] keeps, and asks for nothing.
 #[must_use]
 pub fn view(window: &Window, env: &kami::Environment) -> View {
+    if window.skills_open() {
+        return skills(window);
+    }
     if window.is_panel() {
         return crate::panel::panel(window, env);
     }
@@ -87,8 +93,7 @@ pub fn view(window: &Window, env: &kami::Environment) -> View {
         width: width.saturating_sub(2 * u32::from(EDGE)),
     };
     window.laid_out([width, height, size.text, size.mono, size.gap]);
-    // It can go to the top of the desktop, by the menu of its name.
-    let who = (window.sheet().has_place()).then(|| crate::panel::who(window));
+    let who = window.has_menu().then(|| crate::panel::who(window));
     let frame = 2 * u32::from(EDGE) + size.button_rows(who.iter().len() as u32) + size.field();
     // The rows leave a little of the conversation in view. The first one is no app.
     let most = (height.saturating_sub(frame) / ROW).saturating_sub(3);
@@ -248,6 +253,37 @@ pub fn view(window: &Window, env: &kami::Environment) -> View {
     crate::panel::takes_commands(Column::new(all).padding(EDGE), window)
 }
 
+/// A separate page so a press here cannot ask a question or answer a slip.
+/// Back stays in view while the recipes scroll. The draft stays in the field's binding.
+fn skills(window: &Window) -> View {
+    let back = button("Back", BACK, window, Window::close_skills);
+    let title = Row::new((Text::new("Skills").strong(), Text::new("").grow(1), back));
+    let recipes = window.skills();
+    let enabled = window.face().skills_enabled;
+    let note = if recipes.is_empty() {
+        "No Sumi skills are available."
+    } else if enabled {
+        "The model can read up to two recipes per question."
+    } else {
+        "Skills need a model with tools."
+    };
+    let mut list = vec![paragraph(note, window).dim()];
+    let state = if enabled { "On" } else { "Off" };
+    for (name, summary) in recipes.iter() {
+        let heading = format!("{name}  ·  Sumi  ·  {state}");
+        list.push(paragraph(heading, window).strong());
+        list.push(paragraph(summary, window));
+    }
+    let list = scroll(Column::new(list).grow(0), SKILLS, window).autofocus(true);
+    let page = Column::new((title.grow(0), list));
+    let page = if window.is_panel() {
+        Column::new(page.padding(16)).ground(Ground::Sheet)
+    } else {
+        page.padding(EDGE)
+    };
+    Dialog::new(page).label("Skills")
+}
+
 /// How much of what the person has to see before they ask has room.
 enum Fits {
     All,
@@ -256,7 +292,7 @@ enum Fits {
     Nothing,
 }
 
-/// Escape stops, whatever has the focus.
+/// Escape works wherever the focus is, including on a recipe's text.
 pub(crate) fn escapes(view: View, window: &Window) -> View {
     let its = window.clone();
     view.on_key(move |key, _, repeat| {

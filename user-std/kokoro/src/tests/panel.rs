@@ -2,14 +2,14 @@
 
 use kami::At::{self, Closed, Conversation, Runner};
 use kami::Rect;
-use kami::keys::{BACKSPACE, DOWN, ESCAPE, LEFT, RETURN, TAB, UP};
+use kami::keys::{BACKSPACE, DOWN, ESCAPE, LEFT, MENU, RETURN, TAB, UP};
 use kami::prelude::{Command, MenuKey};
 
 use super::any_order::Dice;
 use super::window::{Rig, nodes};
 use super::*;
 use crate::panel::{QUESTIONS, WHO};
-use crate::view::{AGAIN, ASK, FIELD, LABELED, LABELS, NOTICE, SHOW, STOP, TO};
+use crate::view::{AGAIN, ASK, BACK, FIELD, LABELED, LABELS, NOTICE, SHOW, SKILLS, STOP, TO};
 
 const READING: At = Conversation(222);
 
@@ -476,6 +476,141 @@ fn the_menu_of_the_name_moves_it_out_and_back() {
     assert!(rig.sees("It goes to mac on another computer (My Mac)."));
     chooses(&mut rig, "New conversation");
     assert!(!rig.sees("Two orders."));
+}
+
+#[test]
+fn skills_opens_by_keyboard_even_when_there_are_no_recipes() {
+    let mut rig = runner(vec![]);
+    rig.types("What is due?");
+    rig.go_to(WHO);
+    rig.key(MENU);
+    assert_eq!(rig.scene.menu_rows().last().unwrap().label, "Skills");
+    rig.key(kami::keys::END);
+    rig.key(RETURN);
+    assert_eq!(rig.follows(), Some(READING));
+    assert!(rig.sees("No Sumi skills are available."));
+    assert_eq!(rig.pixels[1280 * 200 + 10] & 0x00ff_ffff, 0xe4e3de);
+    assert!(rig.window.shown().contains(" | Skills open"));
+    assert!(!rig.there(ASK) && !rig.there(FIELD));
+    rig.key(ESCAPE);
+    assert_eq!(rig.asked_for(), None);
+    assert_eq!(rig.field(), "What is due?");
+    assert_eq!(rig.scene.focused(), rig.scene.id(FIELD));
+    rig.key(RETURN);
+    assert!(!rig.asks() && rig.window.job().is_none() && !rig.look());
+    rig.key(ESCAPE);
+    assert_eq!(rig.asked_for(), Some(Closed));
+}
+
+#[test]
+fn skills_in_an_ordinary_window_needs_neither_a_panel_nor_a_catalogue() {
+    let mut rig = Rig::new(Desk::new());
+    rig.window = rig.window.with_skills(sumi_ai::Skills::default());
+    rig.opens();
+    rig.click(WHO);
+    let rows = rig.scene.menu_rows();
+    assert!(!rows.iter().any(|row| row.label == "Move to the top"));
+    rig.key(kami::keys::END);
+    rig.key(RETURN);
+    assert!(rig.sees("No Sumi skills are available."));
+    rig.go_to(BACK);
+    rig.key(RETURN);
+    assert_eq!(rig.scene.focused(), rig.scene.id(FIELD));
+    assert!(!rig.there(SKILLS));
+}
+
+fn recipes(count: usize) -> sumi_ai::Skills {
+    sumi_ai::Skills::system((0..count).map(|i| {
+        let name = format!("recipe-{i:02}");
+        let file = format!(
+            "---\nname: {name}\ndescription: Help with task {i}.\n---\nPrivate test steps."
+        );
+        (name, file.into_bytes())
+    }))
+    .unwrap()
+}
+
+#[test]
+fn skills_shows_the_source_and_whether_the_model_can_use_each_recipe() {
+    let mut offline = Desk::new();
+    offline.models = Err(Error::Gone);
+    for (desk, status) in [
+        (tools::desk(), "On"),
+        (Desk::new(), "Off"),
+        (offline, "Off"),
+    ] {
+        let mut rig = Rig::panel(desk, 1280);
+        rig.window = rig.window.with_skills(recipes(2));
+        rig.moves(READING);
+        rig.opens();
+        rig.types("What is due?");
+        rig.click(WHO);
+        // The last of four 24-pixel rows in the menu at the bottom of the panel.
+        let point = (rig.place(WHO).x + 25, 222 - 12);
+        rig.mouse(point, true);
+        rig.mouse(point, false);
+        rig.draw();
+        assert!(rig.sees(&format!("recipe-00  ·  Sumi  ·  {status}")));
+        assert!(rig.sees(&format!("recipe-01  ·  Sumi  ·  {status}")));
+        assert!(rig.sees("Help with task 1."));
+        let all = nodes(&mut rig);
+        assert!(
+            all.iter()
+                .any(|n| n.role == Role::Dialog && n.label == "Skills")
+        );
+        assert!(
+            all.iter()
+                .any(|n| n.role == Role::Button && n.label == "Back")
+        );
+        assert!(!format!("{all:?}").contains("Private test steps."));
+        assert!(!rig.window.shown().contains("recipe-"));
+        rig.click(BACK);
+        assert_eq!(rig.field(), "What is due?");
+        assert_eq!(rig.scene.focused(), rig.scene.id(FIELD));
+        assert!(rig.window.job().is_none() && !rig.look());
+        assert_eq!(rig.asked(), 0);
+    }
+}
+
+#[test]
+fn skills_scrolls_in_the_window_and_the_panel_and_back_stays_in_reach() {
+    for (at, width) in [(At::Window, 640), (READING, 1280), (READING, 1920)] {
+        let mut rig = Rig::panel(tools::desk(), width);
+        rig.window = rig.window.with_skills(recipes(24));
+        rig.moves(at);
+        rig.opens();
+        rig.click(WHO);
+        rig.key(kami::keys::END);
+        rig.key(RETURN);
+        assert_eq!(rig.scene.focused(), rig.scene.id(SKILLS));
+        assert!(rig.sees("Help with task 0.") && !rig.sees("Help with task 23."));
+        rig.key(kami::keys::END);
+        assert!(rig.sees("Help with task 23.") && !rig.sees("Help with task 0."));
+        assert!(rig.whole(BACK));
+        let area = rig.place(SKILLS);
+        rig.scene.wheel(area.x + 10, area.y + 10, -3).unwrap();
+        assert!(!rig.sees("Help with task 23."));
+        rig.key(ESCAPE);
+        assert!(!rig.there(SKILLS));
+        assert_eq!(rig.asked_for(), None);
+        assert_eq!(rig.scene.focused(), rig.scene.id(FIELD));
+        assert!(rig.window.job().is_none() && !rig.look());
+    }
+}
+
+#[test]
+fn skills_cannot_cover_stop_or_a_question_that_needs_a_press() {
+    let mut rig = runner(vec![]);
+    let _job = rig.ask_only("What is due?");
+    rig.follows();
+    rig.click(WHO);
+    let last = rig.scene.menu_rows().pop().unwrap();
+    assert_eq!(last.label, "Skills");
+    assert!(!last.enabled);
+    rig.key(ESCAPE);
+    assert!(rig.there(STOP));
+    rig.key(ESCAPE);
+    assert!(!rig.asks());
 }
 
 #[test]

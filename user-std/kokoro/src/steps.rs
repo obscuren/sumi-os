@@ -13,8 +13,8 @@ use kami::semantics::{Snapshot, Subject};
 use kami::{ReadError, WindowRow};
 use sumi_ai::{
     About, Code, Conversation, Entry, FindRequest, Listed, Looking, Model, NAME, Name, Names, Next,
-    Offer, Outcome, Piece, Reader, Reply, Request, SaveRequest, Tables, Tools, What, list, look,
-    unfounded, unfounded_in_part, why,
+    Offer, Outcome, Piece, Reader, Reply, Request, SaveRequest, Skills, Tables, Tools, What, list,
+    look, unfounded, unfounded_in_part, why,
 };
 
 use sumi_ai::{Pages, WebText, web_error, web_result};
@@ -33,13 +33,16 @@ pub(crate) fn tools() -> Tools {
     Tools::WINDOWS | Tools::LOOK | Tools::FIND | Tools::SAVE
 }
 
-pub(crate) fn offered(web: bool, commands: bool) -> Tools {
+pub(crate) fn offered(web: bool, commands: bool, skills: &Skills) -> Tools {
     let mut list = tools();
     if web {
         list = list | Tools::WEB_FETCH | Tools::WEB_SEARCH;
     }
     if commands {
         list = list | Tools::WORK;
+    }
+    if !skills.is_empty() {
+        list = list | Tools::SKILL;
     }
     list
 }
@@ -278,22 +281,29 @@ pub(crate) fn not_managed() -> String {
     format!("{NAME} did not manage to look this up.")
 }
 
-/// The rules for this model, with this code in them.
-pub(crate) fn rules(model: &Model, code: &Code, available: Tools) -> String {
+/// The same rules for the model and the preview. With no code, show the person CODE.
+pub(crate) fn rules(
+    model: &Model,
+    code: Option<&Code>,
+    available: Tools,
+    skills: &Skills,
+) -> String {
     let place = model.place.to_string();
     let about = About {
         place: &place,
         called: model.called(),
     };
-    available.rules(&about, code)
-}
-
-/// The same for the person: `CODE` stands for the code, as in all that they see.
-pub(crate) fn rules_as_shown(model: &Model, available: Tools) -> String {
-    let any = Code::kept("K7QD");
-    any.map_or_else(String::new, |any| {
-        without_code(&rules(model, &any, available), &any)
-    })
+    let mut rules = match code {
+        Some(code) => available.rules(&about, code),
+        None => Code::kept("K7QD").map_or_else(String::new, |any| {
+            without_code(&available.rules(&about, &any), &any)
+        }),
+    };
+    if !skills.is_empty() {
+        rules.push_str("\n\n");
+        rules.push_str(&skills.catalogue());
+    }
+    rules
 }
 
 fn without_code(text: &str, code: &Code) -> String {
@@ -367,6 +377,8 @@ pub(crate) struct Search {
     /// The number of the call behind each step of the turn.
     calls: Vec<u16>,
     requests: usize,
+    /// Only successful reads count. All calls of a question share the same limit.
+    skills_read: u8,
     files: Shared,
     /// The file that the last step offers, with the window that its rows came from.
     pub offered: Option<(Offer, Origin)>,
@@ -500,6 +512,7 @@ impl Search {
             runs: None,
             calls: Vec::new(),
             requests: 0,
+            skills_read: 0,
             files,
             offered: None,
         };
@@ -583,6 +596,7 @@ impl Search {
         wrote: &str,
         steps: &mut Vec<Step>,
         pages: &Pages,
+        skills: &Skills,
     ) -> Then {
         self.calls.push(number);
         steps.push(Step {
@@ -613,6 +627,7 @@ impl Search {
             return then;
         }
         match (what, self.none.clone()) {
+            (Request::Skill { name }, _) => self.skill(name, skills, steps),
             (Request::Work { rows, line, titles }, _) => self.commands(rows, line, titles, steps),
             (Request::Save(asked), _) => self.saves(asked, steps),
             (Request::WebSearch(words), _) => self.web(
@@ -903,6 +918,40 @@ impl Search {
             query,
             says,
         })))
+    }
+
+    /// Reading a system recipe has no side effects. Any calls it suggests still go through
+    /// the ordinary dispatcher, including its checks for unavailable tools and approvals.
+    fn skill(&mut self, name: &str, skills: &Skills, steps: &mut [Step]) -> Then {
+        const REFUSED: &str = "Did not read a skill";
+        if self.looking.time_is_up() {
+            let why = "The question ran out of time.";
+            return self.refused(
+                Outcome::Silent(format!("Sumi: {why}")),
+                REFUSED,
+                why.into(),
+                steps,
+            );
+        }
+        let text = match skills.get(name) {
+            None => Err("There is no enabled skill with that name."),
+            Some(_) if self.skills_read >= 2 => Err("Only two skills can be read per question."),
+            Some(text) => Ok(text),
+        };
+        match text {
+            Ok(text) => {
+                self.skills_read += 1;
+                let says = format!("Read the Sumi skill “{name}”");
+                self.is_over(steps, &says, StepState::Done, String::new());
+                self.ran(Outcome::Good(format!("Sumi skill {name}:\n{text}")))
+            }
+            Err(why) => self.refused(
+                Outcome::Bad(format!("Sumi: {why}")),
+                REFUSED,
+                why.into(),
+                steps,
+            ),
+        }
     }
 
     /// Rows that were kept come from no app again, so there is nothing to wait for. `None` if it is for a table.

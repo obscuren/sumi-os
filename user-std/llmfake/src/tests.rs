@@ -702,6 +702,25 @@ fn command_calls(question: &str, results: &[&str]) -> Vec<(String, Value)> {
 }
 
 #[test]
+fn a_skill_needs_the_requested_recipe() {
+    let question = "call skill example";
+    let (answer, _) = exchange(&with_tools(question, 8, &[]));
+    let (asked, _) = calls(&answer);
+    assert_eq!(asked, [("skill".into(), r#"{"name":"example"}"#.into())]);
+    let result = "Sumi skill example:\nRead the table.";
+    let (answer, log) = exchange(&with_tools(question, 8, &[("skill", &asked[0].1, result)]));
+    assert_eq!(log, "answered a result, 8 tools, 1 results");
+    assert_eq!(calls(&answer).1, "Got: Sumi skill example:");
+    for wrong in [
+        "Sumi skill example:\n",
+        "Sumi skill another:\nRead it.",
+        "No such skill.",
+    ] {
+        assert!(super::with_tools(question, &[wrong]).is_none());
+    }
+}
+
+#[test]
 fn work_keeps_all_orders_and_saves_only_the_verified_new_rows() {
     let question = "call work Orders";
     let results = [WINDOWS.2, LOOK.2, ALL, TOTALS, "Nothing is written yet."];

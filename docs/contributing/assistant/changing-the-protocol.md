@@ -14,6 +14,10 @@ sources:
   - crates/sumi-proto/src/tests.rs
   - user-std/llmd/src/
   - frameworks/ai/
+  - share/skills.txt
+  - share/skills/
+  - xtask/src/image/skills.rs
+  - xtask/src/sdk/shop/kokoro/skills.rs
   - user-std/tools/src/ask.rs
   - user-std/tools/tests/ask.rs
   - user-std/llmfake/
@@ -180,6 +184,34 @@ shared QEMU lock. If you change what `ask` or `llmfake` prints, change the steps
 text fails only in the boot. For the later ones `ask_steps_say_what_the_programs_say` (xtask)
 compares the list of `ask -l`, the messages for `Busy`, `Stopped` and `PlaceChanged`, and
 `llmfake`'s lines with their sources.
+
+## Add a system recipe without changing the protocol
+
+The `skill` call uses the existing tool and result messages. The private
+framework checks the catalogue and arguments. Only Kokoro decides
+whether to supply a recipe. Treat each recipe as code that can influence
+the model. Keep personal or app text out of these files.
+
+1. Reproduce the problem with fixed synthetic inputs and seeds. Keep
+   the original answers, calls, refusals, unnecessary reads and timings.
+2. Create `share/skills/<name>/SKILL.md`. Add the same name on its own
+   line in [the image list](../../../share/skills.txt), in ascending
+   order. Use lowercase ASCII letters or digits separated by single
+   hyphens, at most 64 bytes. Avoid links and other files. Only listed
+   recipes enter the [sealed image](../../../xtask/src/image/skills.rs).
+3. Use the exact header in [this example](../../../share/skills/tidy-a-folder/SKILL.md).
+   Write UTF-8 with LF line endings. Between the two `---` lines put
+   `name: ` and the folder name, then `description: ` and one summary
+   of at most 160 bytes on the next line. The instructions after the
+   header get 8 KiB including line endings. The catalogue takes up
+   to 24 different names. A malformed entry can disable the whole list.
+4. Run the [framework example](../../developers/assistant/using-sumi-ai.md#offer-a-system-recipe)
+   and `cargo test --manifest-path user-std/Cargo.toml -p kokoro --lib skills`.
+   Check for a name and a summary in the initial request, a body only
+   after a valid call, and no third read. Repeat the trial and the
+   [two guest checks](../../engineering/assistant/model-checks.md#kokoro-check).
+   Keep a recipe only if it helps. An action, file or web request must
+   meet the same conditions with and without it.
 
 ## Web messages
 

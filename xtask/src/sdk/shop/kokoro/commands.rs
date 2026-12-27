@@ -44,27 +44,6 @@ fn allow_snapshot() -> [Act; 5] {
     ]
 }
 
-fn ask(line: &'static str) -> Vec<Act> {
-    let mut acts = vec![
-        pause(REST),
-        key("sendkey meta_l-spc"),
-        log(RUNNER),
-        pause(2 * REST),
-        Corner,
-    ];
-    // Start fresh each time, so that no rows from a previous question are available.
-    acts.extend(click(SMALL.point(NAME)));
-    acts.extend([
-        pause(REST),
-        key("sendkey ret"),
-        pause(2 * REST),
-        Do(Step::Type(line)),
-        pause(REST),
-        key("sendkey ret"),
-    ]);
-    acts
-}
-
 pub(super) fn walk() -> Vec<Act> {
     let heard = |text| {
         Do(Step::Expect {
@@ -73,9 +52,9 @@ pub(super) fn walk() -> Vec<Act> {
         })
     };
     let enter = |text, size| [Do(Step::Type(text)), log(size), log("retired launch")];
-    let mut acts = ask("call work Orders");
+    let mut acts = ask_fresh("call work Orders");
     acts.extend([
-        heard("answered a result, 7 tools, 5 results"),
+        heard("answered a result, 8 tools, 5 results"),
         heard("an answer is over with file 6 on offer"),
         pause(2 * REST),
         See("worked", vec![Colour(SMALL.point(WORKED_SLIP), WELL)]),
@@ -95,21 +74,21 @@ pub(super) fn walk() -> Vec<Act> {
         WORKED_SLIP,
     ));
     acts.extend(enter(TOTALS, "size=470x370 serial=1"));
-    acts.extend(ask("call work-pipe Orders"));
+    acts.extend(ask_fresh("call work-pipe Orders"));
     acts.extend([
-        heard("answered a result, 7 tools, 5 results"),
+        heard("answered a result, 8 tools, 5 results"),
         pause(2 * REST),
         key("sendkey esc"),
     ]);
-    acts.extend(ask("call work-files Orders"));
+    acts.extend(ask_fresh("call work-files Orders"));
     acts.extend([
-        heard("answered a result, 7 tools, 6 results"),
+        heard("answered a result, 8 tools, 6 results"),
         pause(2 * REST),
         key("sendkey esc"),
     ]);
-    acts.extend(ask("call work-ever Orders"));
+    acts.extend(ask_fresh("call work-ever Orders"));
     acts.extend([
-        heard("answered a result, 7 tools, 4 results"),
+        heard("answered a result, 8 tools, 4 results"),
         pause(2 * REST),
         key("sendkey esc"),
         pause(REST),
@@ -118,8 +97,8 @@ pub(super) fn walk() -> Vec<Act> {
     acts.extend(allow_snapshot());
     acts.extend([log("size=480x380 serial=1"), log("retired launch")]);
     acts.extend([pause(REST), Do(Step::Type(WATCH))]);
-    acts.extend(ask("call work-stop Orders"));
-    acts.push(heard("answered a call, 7 tools, 3 results"));
+    acts.extend(ask_fresh("call work-stop Orders"));
+    acts.push(heard("answered a call, 8 tools, 3 results"));
     acts.extend(allow_snapshot());
     acts.extend([
         key("sendkey esc"),
@@ -144,23 +123,23 @@ mod tests {
         steps.retain(|step| !matches!(step, Step::Within(_)));
         let lines = [
             "1.1  windowd  size=1280x65 serial=1",
-            "1.2  llmfake  answered a result, 7 tools, 5 results",
+            "1.2  llmfake  answered a result, 8 tools, 5 results",
             "1.3  llmfake  an answer is over with file 6 on offer",
             "1.4  dispd  protected review shown",
             "1.5  windowd  size=470x370 serial=1",
             "1.6  windowd  retired launch 5",
             "1.7  windowd  size=1280x65 serial=1",
-            "1.8  llmfake  answered a result, 7 tools, 5 results",
+            "1.8  llmfake  answered a result, 8 tools, 5 results",
             "2.1  windowd  size=1280x65 serial=1",
-            "2.2  llmfake  answered a result, 7 tools, 6 results",
+            "2.2  llmfake  answered a result, 8 tools, 6 results",
             "3.1  windowd  size=1280x65 serial=1",
-            "3.2  llmfake  answered a result, 7 tools, 4 results",
+            "3.2  llmfake  answered a result, 8 tools, 4 results",
             "3.21  dispd  prompt on 6",
             "3.22  privd  processes.list  for shelltest: granted (password)",
             "3.3  windowd  size=480x380 serial=1",
             "3.4  windowd  retired launch 6",
             "4.1  windowd  size=1280x65 serial=1",
-            "4.2  llmfake  answered a call, 7 tools, 3 results",
+            "4.2  llmfake  answered a call, 8 tools, 3 results",
             "4.21  dispd  prompt on 6",
             "4.22  privd  processes.list  for shelltest: granted (password)",
             "4.23  dispd  prompt on 6",

@@ -2426,6 +2426,12 @@ assistant (AI6), which alone may read windows, alone may offer a new file (`save
 `/svc/llm` and `/svc/web` in its view. Those are its only services. (What reading windows means is D7u.) `Kokoro.app` is in the graphical image alone
 (`kokoro_is_sealed_in_the_graphical_image_only`).
 
+For system recipes, the only path under `/sys` that Kokoro keeps is
+`/sys/share/skills`, a sub-mount (N2) of the sealed system volume.
+The directories above it are synthetic. The grant exposes no other
+contents of the original parent directories and no personal files.
+It gives no other application a new right.
+
 Among window apps started by `ChildJob::sealed`, only the one with the sheet right gets
 the desktop's `TZ` rule (`SystemApp::window_zone`, `only_the_sheet_gets_the_zone`).
 That is Kokoro, including when it opens as a window. This gives it no access to the
@@ -6735,6 +6741,20 @@ rows that were found as a new file. With the private `commands` channel it can u
 to calculate on kept rows. With `/svc/web`, it can also ask `WebSearch` for links or
 `WebFetch` for page text. All that is said above of a
 press, of the labels and of the look after Enter holds here too.
+
+- **A system skill is advice.** Only reviewed Sumi recipes in the sealed
+  image may contribute names and summaries to the instructions. The
+  catalogue is fixed at startup. With no valid catalogue Kokoro offers
+  no `skill`. With one, `skill(name)` returns only a listed recipe's steps.
+  At most 24 names, 160 bytes per summary, 8 KiB per body and two successful
+  reads per question, including calls in a batch. Kokoro chooses a
+  conversation code absent from the skill arguments, summaries and steps
+  (`a_listed_skill_stays_callable_when_the_first_code_would_hide_its_text`).
+  Reading public system
+  instructions gives no right to read a window, approve a file or send
+  anything to the web. It never resets a private conversation. Test
+  `two_recipes_across_a_batch_and_a_later_request_then_a_fresh_limit`
+  and `a_recipe_cannot_approve_a_web_request_or_clear_the_private_flag`.
 
 - **Before Enter no window is read for it.** The label counts the windows that the model can look into, and
   the list of them, each with a box, is one press away. On a

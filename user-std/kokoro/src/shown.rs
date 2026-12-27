@@ -10,7 +10,7 @@ use kami::{ReadError, WindowRow};
 use sumi_ai::{Context, Model, Place, Seen};
 use sumi_proto::window::desktop::WINDOWS;
 
-use crate::steps::rules_as_shown;
+use crate::steps::rules;
 use crate::text::name;
 
 const WINDOW_CHANGED: &str = "The window has changed.";
@@ -382,6 +382,7 @@ impl Shown {
         model: StdResult<Model, String>,
         asks_with: Option<&Model>,
         available: sumi_ai::Tools,
+        skills: &sumi_ai::Skills,
     ) -> Shown {
         let to = model.as_ref().map_or(String::new(), |model| {
             format!("{} on {}", name(&model.name), place(&model.place))
@@ -392,7 +393,7 @@ impl Shown {
             context: Context::default(),
             tools: asks_with.map(|model| ForTools {
                 names: String::new(),
-                rules: rules_as_shown(model, available).into(),
+                rules: rules(model, None, available, skills).into(),
             }),
             labels: Vec::new(),
             parts: Vec::new(),

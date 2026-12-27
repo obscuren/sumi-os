@@ -13,6 +13,8 @@
 //! fetches a page or searches the web. [`Pages`] keeps one page to read in parts.
 //! With an isolated command runner a program can offer [`Tools::WORK`] on kept rows.
 //! Pass only [`KeptRows::lines`] to the command and return [`Kept::worked`] or [`work_error`].
+//! With reviewed system recipes, offer [`Tools::SKILL`] and include [`Skills::catalogue`]
+//! in the rules. Read the requested name from that same catalogue with [`Skills::get`].
 //!
 //! ```
 //! use sumi_ai::fake::Fake;
@@ -57,6 +59,7 @@ mod numbers;
 mod reply;
 mod seen;
 mod service;
+mod skills;
 mod stop;
 mod tools;
 mod web;
@@ -81,6 +84,7 @@ pub use numbers::{unfounded, unfounded_in_part};
 pub use reply::{Reader, Reply, Span, What, read};
 pub use seen::{look, why};
 pub use service::Service;
+pub use skills::Skills;
 pub use stop::Stop;
 pub use sumi_proto::llm::{Call, Role, Tool};
 pub use tools::{Filter, FindRequest, Name, Request, SaveRequest, Tools};

@@ -11,8 +11,8 @@ use kami::find::{Found, Refused};
 use kami::semantics::Snapshot;
 use kami::{ReadError, WindowRow};
 use sumi_ai::{
-    Code, Context, Conversation, Ended, Error, Hiding, Listing, Model, Next, Piece, RULES, Stop,
-    visible,
+    Code, Context, Conversation, Ended, Error, Hiding, Listing, Model, Next, Piece, RULES, Skills,
+    Stop, visible,
 };
 
 use crate::Clock;
@@ -176,6 +176,8 @@ pub struct Kokoro {
     pub(crate) random: Source,
     pub(crate) saving: Saving,
     pub(crate) online: Online,
+    /// The sealed system recipes. Fixed before the first desktop or model request.
+    skills: Skills,
     /// What is available for a model that supports tools, checked again at Enter.
     available: sumi_ai::Tools,
     /// The question that nobody has [`taken`](Kokoro::taken) yet. It is the last one of the last turn.
@@ -294,6 +296,25 @@ impl Drop for Asked {
 
 /// What the person does.
 impl Kokoro {
+    /// Install the system catalogue at startup only. A window handle can outlive a conversation.
+    pub(crate) fn set_skills(&mut self, skills: Skills) {
+        if self.tickets == 0 {
+            self.skills = skills;
+        }
+    }
+
+    pub(crate) fn skills(&self) -> &Skills {
+        &self.skills
+    }
+
+    pub(crate) fn skills_enabled(&self) -> bool {
+        !self.skills.is_empty()
+            && self
+                .shown
+                .as_ref()
+                .is_some_and(|shown| shown.model.as_ref().is_ok_and(Model::tools))
+    }
+
     /// Kokoro came to the front: look at the windows, and show what would go along. Nothing is sent.
     /// While an answer runs this only goes on with a step that waited for it. A question that is still being compared is called off,
     /// and the person has to press Enter again.
@@ -451,6 +472,9 @@ impl Kokoro {
     pub fn new_conversation(&mut self) -> Vec<Act> {
         *self = Kokoro {
             words: std::mem::take(&mut self.words),
+            // Only the reviewed catalogue belongs to the process. The read budget,
+            // shared data and web approvals belong to the question or conversation.
+            skills: std::mem::take(&mut self.skills),
             open: self.open,
             in_front: self.in_front,
             // What still comes for the old one must not fit the new one.
@@ -638,12 +662,12 @@ impl Kokoro {
         if look.models != Some(ticket) {
             return Vec::new();
         }
-        let available = steps::offered(web, commands);
+        let available = steps::offered(web, commands, &self.skills);
         if self.available != available
             && let Some(shown) = &mut self.shown
             && let (Some(tools), Ok(model)) = (&mut shown.tools, &shown.model)
         {
-            tools.rules = steps::rules_as_shown(model, available).into();
+            tools.rules = steps::rules(model, None, available, &self.skills).into();
         }
         self.available = available;
         look.models = None;
@@ -788,8 +812,14 @@ impl Kokoro {
                 Next::Run { number, what } => {
                     let wrote = std::mem::take(&mut turn.answer);
                     asked.ticket = ticket;
-                    let then =
-                        search.begins(number, &what, &wrote, &mut turn.steps, &self.online.pages);
+                    let then = search.begins(
+                        number,
+                        &what,
+                        &wrote,
+                        &mut turn.steps,
+                        &self.online.pages,
+                        &self.skills,
+                    );
                     if let Some(offer) = search.offered.take() {
                         self.saving.slip =
                             Some(Slip::new(ticket, at, offer, self.online.warning()));
@@ -1304,6 +1334,7 @@ impl Kokoro {
             model,
             asks_with.as_ref(),
             self.available,
+            &self.skills,
         ));
         Vec::new()
     }
@@ -1329,7 +1360,7 @@ impl Kokoro {
             question = format!("{no}\n{question}");
         }
         let rules = match tools {
-            true => steps::rules(&to, &code, self.available),
+            true => steps::rules(&to, Some(&code), self.available, &self.skills),
             false => RULES.with(&code),
         };
         let Some((conversation, dropped)) = self.conversation(&code, &rules, tools, &question)
@@ -1415,7 +1446,16 @@ impl Kokoro {
         let texts = going.flat_map(|turn| [turn.question.as_str(), &turn.answer]);
         let mut texts: Vec<_> = texts.chain([shown.context.text(), words]).collect();
         texts.extend(time);
+        let mut arguments = Vec::new();
         if shown.tools.is_some() {
+            for (name, summary) in self.skills.iter() {
+                // Looking checks the whole JSON argument, ignoring punctuation.
+                // Keep the listed name callable and the requested text intact.
+                arguments.push(format!("name:{name}"));
+                texts.push(summary);
+                texts.extend(self.skills.get(name));
+            }
+            texts.extend(arguments.iter().map(String::as_str));
             let titles = shown.windows.nameable();
             texts.extend(titles.flat_map(|row| [&*row.title, &*row.app]));
         }

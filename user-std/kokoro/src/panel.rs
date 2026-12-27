@@ -52,12 +52,13 @@ const LABEL: u32 = 360;
 /// # Panics
 /// Never: their names are good.
 #[must_use]
-pub fn commands() -> [Spec; 4] {
+pub fn commands() -> [Spec; 5] {
     [
         (fresh(), "New conversation"),
         (going_along(), "What goes along"),
         (out(), "Move to a window"),
         (top(), "Move to the top"),
+        (skills(), "Skills"),
     ]
     .map(|(command, name)| Spec::new(command, name, Schema::None).unwrap())
 }
@@ -74,16 +75,23 @@ fn out() -> Command {
 fn top() -> Command {
     Command::Custom("kokoro.top".into())
 }
+fn skills() -> Command {
+    Command::Custom("kokoro.skills".into())
+}
 
 /// The name of Kokoro, which opens its menu.
 pub(crate) fn who(window: &Window) -> View {
     let panel = window.is_panel();
     let name = Button::menu("Kokoro", |menu| {
         let menu = menu.command(fresh());
-        match panel {
-            true => menu.command(going_along()).command(out()),
-            false => menu.command(top()),
-        }
+        let menu = if panel {
+            menu.command(going_along()).command(out())
+        } else if window.sheet().has_place() {
+            menu.command(top())
+        } else {
+            menu
+        };
+        menu.command(skills())
     });
     escapes(name.strong().quiet().key(WHO), window)
 }
@@ -97,7 +105,11 @@ pub(crate) fn takes_commands(view: View, window: &Window) -> View {
     let view = takes(view, fresh(), Window::new_conversation);
     let view = takes(view, going_along(), Window::show);
     let view = takes(view, out(), |window| window.move_out(true));
-    takes(view, top(), |window| window.move_out(false))
+    let view = takes(view, top(), |window| window.move_out(false));
+    // Keep Stop and any question that needs a press in view until the answer is over.
+    let idle = !window.face().runs;
+    let its = window.clone();
+    view.on_command(skills(), move |_| idle, move |_| its.show_skills())
 }
 
 /// Nothing, but so wide and so high.

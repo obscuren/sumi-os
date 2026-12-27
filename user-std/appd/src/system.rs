@@ -121,7 +121,8 @@ pub static APPS: [SystemApp; SYSTEM_APPS] = [
             programs: true,
             saves: true,
             commands: true,
-            view: &["/svc/llm", "/svc/web"],
+            // N2 keeps just the recipe subdirectory of the sealed system volume.
+            view: &["/svc/llm", "/svc/web", "/sys/share/skills"],
         },
     },
 ];
@@ -968,8 +969,11 @@ pub(crate) mod tests {
     /// Only the two services can connect to the network.
     #[test]
     fn round_2_gives_kokoro_no_network() {
-        assert_eq!(kokoro().rights.view, ["/svc/llm", "/svc/web"]);
-        for path in ["/svc/net", "/svc/dns"] {
+        assert_eq!(
+            kokoro().rights.view,
+            ["/svc/llm", "/svc/web", "/sys/share/skills"]
+        );
+        for path in ["/svc/net", "/svc/dns", "/sys", "/sys/share", "/home"] {
             assert!(!kokoro().rights.view.contains(&path));
         }
     }
@@ -994,6 +998,7 @@ pub(crate) mod tests {
         assert!(!reserved(&mine.location) && !verifies(app, &mine, &record));
         let started = chosen(&mine, record.code, &both);
         assert!(matches!(started, Ok(Selection::Ordinary(c)) if c.location == mine.location));
+        assert!(!ORDINARY.contains(&"/sys/share/skills"));
 
         // One in `/applications` while the boot image has none.
         assert!(reserved(&real.location));
@@ -1432,13 +1437,13 @@ pub(crate) mod tests {
         let view = kokoro().rights.view;
         let names = |names: &[&str]| Ok::<_, ()>(names.iter().map(|&n| n.into()).collect());
         let (kept, missing, _) = bound_or_all(view, |_| names(&["net", "dns"]));
-        assert!(kept.is_empty());
+        assert_eq!(kept, ["/sys/share/skills"]);
         assert_eq!(missing, ["/svc/llm", "/svc/web"]);
         let (kept, missing, _) = bound_or_all(view, |_| names(&["llm", "net", "dns"]));
-        assert_eq!(kept, ["/svc/llm"]);
+        assert_eq!(kept, ["/svc/llm", "/sys/share/skills"]);
         assert_eq!(missing, ["/svc/web"]);
         let (kept, missing, _) = bound_or_all(view, |_| names(&["web"]));
-        assert_eq!(kept, ["/svc/web"]);
+        assert_eq!(kept, ["/svc/web", "/sys/share/skills"]);
         assert_eq!(missing, ["/svc/llm"]);
     }
     #[test]

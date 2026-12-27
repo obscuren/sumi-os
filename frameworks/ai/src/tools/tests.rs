@@ -6,7 +6,8 @@ use crate::code::tests::k7qd;
 use crate::{Conversation, Date, Piece, now};
 
 const LOCAL: Tools = Tools(Tools::WINDOWS.0 | Tools::LOOK.0 | Tools::FIND.0 | Tools::SAVE.0);
-const ALL: Tools = Tools(LOCAL.0 | Tools::WEB_FETCH.0 | Tools::WEB_SEARCH.0 | Tools::WORK.0);
+const ALL: Tools =
+    Tools(LOCAL.0 | Tools::WEB_FETCH.0 | Tools::WEB_SEARCH.0 | Tools::WORK.0 | Tools::SKILL.0);
 const HERE: About<'_> = About {
     place: "another computer (My Mac)",
     called: Some("Qwen3.8 27B"),
@@ -82,7 +83,8 @@ fn the_tools_are_the_tried_ones() {
             "save",
             "WebFetch",
             "WebSearch",
-            "work"
+            "work",
+            "skill"
         ]
     );
     for tool in &list {
@@ -278,6 +280,7 @@ fn the_rules_name_no_tool_that_is_not_offered() {
             "webfetch",
             "websearch",
             "work",
+            "skill",
         ];
         assert!(!none.contains(&word.as_str()), "{word}");
     }
@@ -408,8 +411,9 @@ fn the_time_is_a_sentence() {
 /// A call for each argument of each tool, made from the table.
 #[test]
 fn every_schema_reads_its_own_example() {
-    fn example(argument: &Argument) -> Vec<Value> {
+    fn example(tool: Tools, argument: &Argument) -> Vec<Value> {
         match &argument.kind {
+            Kind::Text if tool == Tools::SKILL => vec!["a".into(), "totals-from-a-list".into()],
             Kind::Text if argument.name == "url" => vec![
                 "https://page.example/".into(),
                 "https://other.example/a?b=c".into(),
@@ -419,26 +423,26 @@ fn every_schema_reads_its_own_example() {
             Kind::YesNo => vec![true.into(), false.into()],
             Kind::Number { least, most } => vec![(*least).into(), most.unwrap_or(900).into()],
             Kind::Parts { most, each } => {
-                let one = Value::Object(whole(each));
+                let one = Value::Object(whole(tool, each));
                 vec![Value::Array(vec![]), Value::Array(vec![one; *most])]
             }
             Kind::Titles => vec![json!(["A"]), json!(vec!["A"; COLUMNS])],
             Kind::Texts => vec![Value::Array(vec!["a".into()]), Value::Array(vec![])],
         }
     }
-    fn whole(arguments: &[Argument]) -> Map<String, Value> {
-        let first = |a: &Argument| (a.name.into(), example(a).remove(0));
+    fn whole(tool: Tools, arguments: &[Argument]) -> Map<String, Value> {
+        let first = |a: &Argument| (a.name.into(), example(tool, a).remove(0));
         arguments.iter().map(first).collect()
     }
     for spec in TABLE {
-        let least: Map<_, _> = whole(spec.arguments)
+        let least: Map<_, _> = whole(spec.tool, spec.arguments)
             .into_iter()
             .filter(|(name, _)| spec.arguments.iter().any(|a| a.needed && a.name == name))
             .collect();
-        for start in [&least, &whole(spec.arguments)] {
+        for start in [&least, &whole(spec.tool, spec.arguments)] {
             assert!(read(spec.name, &Value::from(start.clone()).to_string()).is_ok());
             for argument in spec.arguments {
-                for value in example(argument) {
+                for value in example(spec.tool, argument) {
                     let mut some = start.clone();
                     some.insert(argument.name.into(), value);
                     let text = Value::from(some).to_string();
@@ -539,7 +543,7 @@ fn a_key_twice_is_refused() {
 fn an_invented_tool_is_told_the_real_ones() {
     assert_eq!(
         told("search", "{}"),
-        "Sumi: There is no tool \"search\". There are: windows, look, find, save, WebFetch, WebSearch, work."
+        "Sumi: There is no tool \"search\". There are: windows, look, find, save, WebFetch, WebSearch, work, skill."
     );
     // One that exists and was not offered is none.
     let look = call("look", r#"{"window":"@a1"}"#);
@@ -722,6 +726,7 @@ fn random_arguments_never_panic() {
             "WebFetch",
             "WebSearch",
             "work",
+            "skill",
             "",
         ] {
             if let Err(said) = read(name, &text) {
@@ -883,5 +888,33 @@ fn work_does_not_guess_at_columns_or_repair_a_broken_command() {
         let mut args = valid.clone();
         args[key] = value;
         assert!(Request::read(Tools::WORK, &call("work", &args.to_string())).is_err());
+    }
+}
+
+#[test]
+fn skill_takes_one_name_only_when_offered() {
+    let args = r#"{"name":"totals-from-a-list"}"#;
+    let request = read("skill", args).unwrap();
+    assert_eq!(format!("{request:?}"), "Skill");
+    assert_eq!(
+        request,
+        Request::Skill {
+            name: "totals-from-a-list".into()
+        }
+    );
+    assert!(Request::read(LOCAL, &call("skill", args)).is_err());
+    let schema: Value = serde_json::from_str(&Tools::SKILL.list()[0].schema).unwrap();
+    assert_eq!(schema["required"], json!(["name"]));
+    assert!(!LOCAL.rules(&HERE, &k7qd()).contains("skill"));
+    assert!(ALL.rules(&HERE, &k7qd()).contains("skill"));
+    for wrong in [
+        "{}",
+        r#"{"name":1}"#,
+        r#"{"name":""}"#,
+        r#"{"name":"../orders"}"#,
+        r#"{"name":"orders","name":"orders"}"#,
+        r#"{"name":"orders","body":"read"}"#,
+    ] {
+        assert!(read("skill", wrong).is_err(), "{wrong}");
     }
 }

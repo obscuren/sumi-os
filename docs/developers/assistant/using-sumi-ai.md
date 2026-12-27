@@ -10,6 +10,8 @@ order: 10
 sources:
   - frameworks/Cargo.toml
   - frameworks/ai/
+  - share/skills.txt
+  - share/skills/
   - user-std/tools/Cargo.toml
   - user-std/tools/src/ask.rs
   - user-std/tools/src/ask/
@@ -575,6 +577,7 @@ does, and it decides what a model may get.
 | `Tools::SAVE` | a new file with kept rows | `Save(SaveRequest)` |
 | `Tools::WEB_FETCH` | `WebFetch` with a public HTTPS `url` and an optional `part` | `WebFetch { url, part }` |
 | `Tools::WEB_SEARCH` | `WebSearch` with a `query` for DuckDuckGo | `WebSearch(String)` |
+| `Tools::SKILL` | `skill` with one enabled system recipe's `name` | `Skill { name }` |
 
 - **Let [`Looking`](#go-on-until-the-model-answers) do steps 3 to 5.** It runs no call that holds the
   code. `Request::read` does not know the code, and an app must never get it.
@@ -588,9 +591,35 @@ does, and it decides what a model may get.
   time that you ask.
 - **Check the words the model sees.** Run
   `cargo run -q --manifest-path frameworks/Cargo.toml -p sumi-ai --example tools` for the
-  rules and the seven tools as JSON. With both web tools, the rules tell the model to search
+  rules and the eight tools as JSON. With both web tools, the rules tell the model to search
   first when it needs the web and has no URL, check a result on its original page, and cite
   the URLs it used. Try changes with a real model and made-up data.
+
+### Offer a system recipe
+
+Kokoro reads the sealed system catalogue once at startup. The
+[host example](../../../frameworks/ai/examples/tools.rs) uses the same
+source files in the checkout. Run it from the command above and check
+that the rules contain the names and descriptions. The recipe bodies
+stay out of the first request.
+
+1. Give [`Skills::system`](../../../frameworks/ai/src/skills.rs) the
+   reviewed folder names and file bytes. A bad entry invalidates the
+   catalogue. Omit the tool and the catalogue on failure, an empty
+   list or a model without tool support. Never give this constructor
+   personal or app-supplied instructions.
+2. With the tool enabled, append two newlines and `skills.catalogue()`
+   to `Tools::rules`. Recheck tool availability at Enter. Use the same
+   tools and catalogue in the preview and on every request for that
+   question. A new conversation keeps the system catalogue.
+3. Use `Looking` to validate each call. A well-formed name may still be
+   unknown. Resolve it with `skills.get(&name)` in memory. Give no
+   recipe for a missing name, an expired question or a third read.
+   The [Kokoro dispatcher](../../../user-std/kokoro/src/steps.rs) counts
+   successful reads across all batches for the question.
+4. Return the steps as a tool result. Show the actual result even if the
+   stream later fails. Apply the usual checks to each subsequent call.
+   A recipe can explain a tool without making that tool available.
 
 ### Go on until the model answers
 

@@ -3567,7 +3567,8 @@ fn a_box_stays_as_it_was_clicked_while_kokoro_looks() {
 }
 
 const MAIN: &str = include_str!("../main.rs");
-const SOURCES: [&str; 12] = [
+const RECIPES: &str = include_str!("../recipes.rs");
+const SOURCES: [&str; 13] = [
     MAIN,
     include_str!("../lib.rs"),
     include_str!("../shown.rs"),
@@ -3580,6 +3581,7 @@ const SOURCES: [&str; 12] = [
     include_str!("../trail.rs"),
     include_str!("../slip.rs"),
     include_str!("../online.rs"),
+    RECIPES,
 ];
 
 /// A source without its comments.
@@ -3614,8 +3616,13 @@ fn two_acts_send() {
     let act = window.find("Act::Ask {").unwrap();
     assert!(window[act..].contains("work: Work::Ask {"));
     // One thread, for one job after the other. In it a job waits for a service that is busy.
-    assert_eq!((count("Background::pieces("), count("thread::")), (1, 1));
+    assert_eq!(count("Background::pieces("), 1);
     assert!(code(include_str!("../work.rs")).contains("use std::thread::sleep;"));
+    // The other thread reads the system catalogue at startup only.
+    let recipes = code(RECIPES);
+    assert_eq!(recipes.matches("thread::Builder::new().spawn(").count(), 1);
+    assert!(!recipes.contains("Service") && !recipes.contains("Models"));
+    assert_eq!(count("thread::"), 2);
     // The Kokoro of `kokoro-check` sends what it shows too, and only that one.
     let lines: Vec<_> = main.lines().collect();
     let checks = |line: &&[&str]| line[1].contains("guest_check");
@@ -3655,11 +3662,18 @@ fn only_the_desktop_says_what_the_windows_are() {
 #[test]
 fn nothing_writes_words_anywhere_else() {
     for source in SOURCES.map(code) {
+        // Match the logging module at the start of an identifier, including in
+        // qualified paths. The name of Kami's Dialog also ends in "log".
+        for (start, _) in source.match_indices("log::") {
+            assert!(
+                source[..start].ends_with(|c: char| c.is_alphanumeric() || c == '_'),
+                "log::"
+            );
+        }
         for word in [
             "print!",
             "println!",
             "dbg!",
-            "log::",
             "panic!",
             ".unwrap()",
             ".expect(",
@@ -3675,6 +3689,7 @@ fn nothing_writes_words_anywhere_else() {
         SOURCES[6],
         SOURCES[8],
         SOURCES[10],
+        RECIPES,
     ] {
         assert!(!code(source).contains("Debug"));
     }

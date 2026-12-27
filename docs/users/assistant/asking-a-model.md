@@ -20,6 +20,9 @@ sources:
   - user-std/logind/src/dialogue.rs
   - user-std/suzuri/src/client.rs
   - user-std/kokoro/src/
+  - share/skills/
+  - share/skills.txt
+  - xtask/src/image/skills.rs
   - user-std/workrun/src/line.rs
   - user-std/workrun/src/guest.rs
   - xtask/src/sdk/shop/kokoro/commands.rs
@@ -350,7 +353,7 @@ panel. You can also drag the lower edge to the top. An answer that runs then goe
 you open Kokoro again, the panel comes down to that answer, or says why there is none. If you have seen it all, it
 comes as one line, and gets higher with your next question. A question that you have not sent is still in the field then, and selected, so that the first letter you type takes its place. An arrow key keeps it. It is gone when you log out.
 
-**The menu of the name** `Kokoro` has **New conversation**, **What goes along** and **Move to a window**. In an
+**The menu of the name** `Kokoro` has **New conversation**, **What goes along**, **Move to a window** and **Skills**. In an
 ordinary window the labels, **Show** and where the question goes are above the field, and a press on a label takes it
 away. **Move to the top** in its menu makes a panel of it again. If you close the window, Kokoro goes back to the top,
 closed.
@@ -416,11 +419,33 @@ What to know before you ask:
   choose **New conversation**, close the window that was in front, or come to Kokoro from another window. After that all
   windows are in the label again, so look at it before you ask.
 
+**See the recipes Kokoro can use.** If an answer is running, wait for
+it to finish or press **Stop**. Open the menu under **Kokoro** and
+choose **Skills**. It lists the source of each recipe and whether the
+model can use it. Choose **Back** or press **Escape** to return to your
+question. Opening the list sends nothing.
+
+![Skills lists tidy-a-folder and totals-from-a-list. Both show Sumi and On. Back is at the top right.](assets/skills.png)
+
+**Figure 1. Check which recipes are available.** **Sumi** means the
+recipe came with the system. **On** means this model can ask for it.
+This is the Skills panel from the Kokoro host test build of 27 December
+2026, with a model that supports tools.
+
+With tools on, the model gets the names and short descriptions of the
+available recipes. It can read up to two recipes for each question.
+`tidy-a-folder` helps it ask whether you want a sorted view or a plan
+for moving files. A plan leaves your files where they are.
+`totals-from-a-list` helps it group rows and offer a CSV preview when
+you ask. You still choose which windows to share, whether to use the
+web and whether to save a file.
+
 Ask, for example, "What do I have open?", or select some orders and ask "Which of these is paid?". Or ask "What is my largest order?". Above the answer you
 see each step:
 
 | The step | What the model got |
 | --- | --- |
+| “Read the Sumi skill ‘tidy-a-folder’” | The instructions for planning how to organise files. Press **Show** to read what went to the model. |
 | "Looked which windows are open", "5 names" | The names of the windows, and which one was in front before Kokoro. Of that one also what is selected. |
 | "Print Shop: looked in “Orders”" | What is in that window at that moment. |
 | "Print Shop: all orders by Total, largest first", "3 of 5,000" | The first three rows. The app looked at all 5,000 orders. This text says what the app was asked, and does not come from the model. |
@@ -525,7 +550,7 @@ goes outside it. You cannot take it back once it has gone.
 
 ![Kokoro shows the search host html.duckduckgo.com and the word Amsterdam above Send and Don't.](assets/web-first.png)
 
-**Figure 1. Check what the search site will receive.** This first approval also covers later sites.
+**Figure 2. Check what the search site will receive.** This first approval also covers later sites.
 The aarch64 `kokoro-check` build from tree `dd4207bc` on 26 December 2026 used a test
 server on the same machine. The windows underneath contain test data.
 
@@ -545,7 +570,7 @@ server on the same machine. The windows underneath contain test data.
 
 ![The panel shows https://page.example/b and warns that Kokoro knows which windows are open. Send allows only this request.](assets/web-private.png)
 
-**Figure 2. A window title changes the next decision.** The same aarch64
+**Figure 3. A window title changes the next decision.** The same aarch64
 `kokoro-check` build has listed the open windows. In this example the person chose
 **Don't** and the test site received no request for that page.
 
@@ -583,7 +608,7 @@ suggests a name. The preview says when a command worked on the rows.
 
 ![Kokoro offers Worked customers.csv with six rows and two columns. The preview names Orders in Print Shop and says a command worked on the rows.](assets/command-offer.png)
 
-**Figure 3. Check how the totals were made.** West Print comes first.
+**Figure 4. Check how the totals were made.** West Print comes first.
 The preview shows five of the six customers. Choose **Show the steps** to
 inspect the calculation. The words `call work Orders` are for the test model
 in the x86_64 `kokoro-check` command trial of 26 December 2026. Ask your
@@ -603,7 +628,7 @@ terminal and run `mkdir -p ~/documents`. Leave an existing file named `documents
 
 ![A Documents box for org.sumi.kokoro offers Cancel (Esc) and Save (S). The name in this box is Spending by customer 2.csv. The preview behind it still shows Spending by customer.csv.](assets/confirm-numbered-csv.png)
 
-**Figure 4. Sumi checks the name again.** The original file already exists, so Sumi adds a 2.
+**Figure 5. Sumi checks the name again.** The original file already exists, so Sumi adds a 2.
 Read the final name in the **Documents** box before pressing **S**. This picture uses the test model
 in the aarch64 `kokoro-check` build of 26 December 2026.
 

@@ -20,6 +20,11 @@ sources:
   - user-std/appd/src/terminal.rs
   - user-std/appd/src/guest.rs
   - user-std/appd/src/system.rs
+  - share/skills/
+  - share/skills.txt
+  - xtask/src/image/skills.rs
+  - user-std/kokoro/src/recipes.rs
+  - frameworks/ai/src/skills.rs
   - user-std/workrun/src/
   - user-std/appd/src/driver/commands.rs
   - user-std/kokoro/src/clock.rs
@@ -285,6 +290,13 @@ called = "Qwen3.8 27B"
 **`llmd` runs no tool.** It passes the model's call to the program that asked, and that program decides
 what happens. A program that offers no tools gets the same answers as before, whatever this line says.
 `ask` offers none.
+
+With tools enabled, Kokoro can also offer instructions from the sealed
+system folder `/sys/share/skills`. Open **Kokoro** → **Skills** to check
+the list. An unavailable catalogue leaves other tools usable. No change
+to the model service, personal folder or network settings is needed
+for these recipes. Setting `tools = false` stops the model from asking
+for them along with the other tools.
 
 **With tools, more can leave this computer, and a question can become several requests.** The program sends what each call
 gave back to the same server, with the next question. In Kokoro's window the model can look into every window that the

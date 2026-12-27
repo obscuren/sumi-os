@@ -6,7 +6,7 @@
 //! ```
 
 use serde_json::{Value, json};
-use sumi_ai::{About, Code, Tools};
+use sumi_ai::{About, Code, Skills, Tools};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let tools = Tools::WINDOWS
@@ -15,7 +15,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         | Tools::SAVE
         | Tools::WEB_FETCH
         | Tools::WEB_SEARCH
-        | Tools::WORK;
+        | Tools::WORK
+        | Tools::SKILL;
+    // The host example uses the reviewed source files. Kokoro gets only the sealed directory.
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../share/skills");
+    let mut files = Vec::new();
+    for name in include_str!("../../../share/skills.txt").lines() {
+        if !Skills::valid_name(name) || files.len() == Skills::MAX {
+            return Err("invalid skill list".into());
+        }
+        let bytes = std::fs::read(root.join(name).join("SKILL.md"))?;
+        files.push((name.into(), bytes));
+    }
+    let skills = Skills::system(files)
+        .filter(|s| !s.is_empty())
+        .ok_or("invalid example recipes")?;
     let about = About {
         place: "another computer (My Mac)",
         called: Some("Qwen3.8 27B"),
@@ -27,7 +41,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Ok(json!({"type": "function", "function": function}))
     });
     let list = list.collect::<serde_json::Result<Vec<_>>>()?;
-    let all = json!({"code": code.secret(), "rules": tools.rules(&about, &code), "tools": list});
+    let rules = format!("{}\n\n{}", tools.rules(&about, &code), skills.catalogue());
+    let all = json!({"code": code.secret(), "rules": rules, "tools": list});
     println!("{}", serde_json::to_string_pretty(&all)?);
     Ok(())
 }

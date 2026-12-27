@@ -34,8 +34,10 @@ model runs on a server, and an administrator says which servers may be asked.
   question. It can list the windows the person left in the label, look inside one and search its tables,
   including rows outside the view. It can also offer a new CSV file from the results. The person checks
   the preview, presses **Save…** and confirms in Sumi's own box to write the file.
-  Kokoro shows each step, including calculations over the rows it kept. With
-  the web service and the command channel it can offer seven tools. See
+  Kokoro shows each step, including calculations over the rows it kept.
+  With the web service, the command channel and a valid system catalogue,
+  it offers eight tools. Open **Kokoro** → **Skills** to see which recipes
+  the model can read. A recipe gives instructions and grants no rights. See
   [the model checks](../../engineering/assistant/model-checks.md) for the guest runs.
   A new QEMU run disk enables tools for its `mac` model. On an older disk,
   check the model's `tools` setting. The page for

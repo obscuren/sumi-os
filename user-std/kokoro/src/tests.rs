@@ -28,6 +28,7 @@ mod news;
 mod online;
 mod panel;
 mod sending;
+mod skills;
 mod slip;
 mod talking;
 mod tools;

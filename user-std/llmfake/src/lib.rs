@@ -19,6 +19,7 @@
 //! results of the calls are there, it answers `Got: ` and the first line of the last one.
 //!
 //! - `call windows`: `windows`.
+//! - `call skill NAME`: read a system recipe and check that its name and steps arrive.
 //! - `call look WORD`: `windows`, and then `look` at the first `@name` in a line with `WORD`.
 //! - `call find WORD`: the same two, and then `find` in the first `@name` in a line with `WORD` of what
 //!   `look` gave. With `by COLUMN` after it, the largest there come first.
@@ -144,6 +145,7 @@ impl Keep {
         file.write_all(format!("{shown}\n").as_bytes())?;
         let mut line = "kept what Kokoro shows".to_string();
         for marker in [
+            "Skills open",
             "Web asks",
             "Web asks again",
             "Web refused",
@@ -435,6 +437,15 @@ fn with_tools(question: &str, results: &[&str]) -> Option<Turn> {
         ("save", call.to_string())
     };
     let calls = match (what, results.len()) {
+        ("skill", 0) => vec![("skill", json!({"name": word?}).to_string())],
+        ("skill", 1) => {
+            let prefix = format!("Sumi skill {}:\n", word?);
+            let steps = results[0].strip_prefix(&prefix)?;
+            if steps.trim().is_empty() {
+                return None;
+            }
+            Vec::new()
+        }
         ("search", 0) => vec![("WebSearch", json!({"query": word?}).to_string())],
         ("search", 1) if results[0].contains("https://page.example/a") => {
             vec![(

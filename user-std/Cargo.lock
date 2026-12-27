@@ -479,6 +479,7 @@ dependencies = [
  "sumi-ai",
  "sumi-exchange",
  "sumi-proto",
+ "sumi-rt",
  "sumi-shell",
  "sumi-tz",
  "workrun",

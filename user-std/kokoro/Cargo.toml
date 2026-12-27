@@ -37,6 +37,10 @@ sumi-proto = { path = "../../crates/sumi-proto" }
 # The desktop time zone at the moment of Enter.
 sumi-tz = { path = "../../crates/sumi-tz" }
 
+[target.'cfg(target_os = "sumi")'.dependencies]
+# Read system recipes with a deadline on the whole catalogue.
+sumi-rt = { path = "../../user/sumi-rt", features = ["std"] }
+
 [dev-dependencies]
 # The tests move the sheet as the desktop does.
 kami = { path = "../kami", features = ["testing"] }

@@ -13,7 +13,7 @@ use kami::find::{self, Refused};
 use kami::semantics::Snapshot;
 use kami::{At, Export, ReadError, Sheet, State, Unasked, WindowRow};
 use sumi::lifecycle::Event;
-use sumi_ai::{Context, Error, Listing, Model, Piece};
+use sumi_ai::{Context, Error, Listing, Model, Piece, Skills};
 
 use crate::apps::{Apps, Did, NO_LIST, Row, What as Means};
 use crate::slip::Card;
@@ -103,6 +103,7 @@ pub(crate) struct Face {
     /// Where the part of each window ends in it.
     ends: Vec<usize>,
     pub open: bool,
+    pub skills_enabled: bool,
     pub others: Vec<Other>,
     pub to: String,
     /// The next Enter agrees to what the notice says.
@@ -185,6 +186,10 @@ struct Inner {
     /// Where the window is, and how high it was when it had room to read.
     sheet: Sheet,
     reading: Cell<u32>,
+    /// A window without a place on the desktop can still offer Skills, even if loading failed.
+    skills_menu: State<bool>,
+    /// The person is reading the catalogue instead of the conversation.
+    skills_open: State<bool>,
     /// An answer ran while the person could not see it, and they have not seen since what came of it.
     unseen: State<bool>,
     /// The question whose answer is shown, by its number from 1.
@@ -277,6 +282,8 @@ impl Window {
             leaves: Cell::new(false),
             sheet,
             reading: Cell::new(READING),
+            skills_menu: State::new(false),
+            skills_open: State::new(false),
             unseen: State::new(false),
             picked: State::default(),
             next: RefCell::default(),
@@ -324,6 +331,14 @@ impl Window {
         self
     }
 
+    /// Supply Sumi's reviewed recipes before the window opens. Later changes are ignored.
+    #[must_use]
+    pub fn with_skills(self, skills: Skills) -> Window {
+        self.0.kokoro.borrow_mut().set_skills(skills);
+        self.0.skills_menu.set(true);
+        self
+    }
+
     /// Add the time at Enter to this question, also if its windows take a while to compare.
     #[must_use]
     pub fn with_clock(self, now: impl Fn() -> Option<Clock> + 'static) -> Window {
@@ -360,6 +375,7 @@ impl Window {
             // The desktop says it again after each word on the height of the runner.
             At::Closed if was == At::Closed => {}
             At::Closed => {
+                self.close_skills();
                 // Only the slip needed more room than the person had chosen.
                 if let Some((_, before, high)) = self.0.raised.take()
                     && self.0.reading.get() == high
@@ -575,6 +591,7 @@ impl Window {
             .chain(web)
             .chain(below.into_iter().flatten().flatten().map(String::as_str))
             .chain(slip.as_deref())
+            .chain(self.skills_open().then_some("Skills open"))
             .collect::<Vec<_>>()
             .join(" | ")
     }
@@ -860,7 +877,9 @@ impl Window {
 
     /// Escape elsewhere than in the field.
     pub(crate) fn leave(&self) {
-        if !self.closes() {
+        if self.skills_open() {
+            self.close_skills();
+        } else if !self.closes() {
             self.stop();
         }
     }
@@ -904,7 +923,9 @@ impl Window {
 
     /// Whether the answers are where the person can see them, if what goes along is `open` or not.
     fn talks(&self, open: bool) -> bool {
-        !open && matches!(self.0.sheet.at(), At::Conversation(_) | At::Window)
+        !open
+            && !self.skills_open()
+            && matches!(self.0.sheet.at(), At::Conversation(_) | At::Window)
     }
 
     /// More than one line has to be read, so the panel comes down further.
@@ -912,6 +933,27 @@ impl Window {
         if let At::Runner(_) = self.0.sheet.at() {
             self.move_out(false);
         }
+    }
+
+    pub(crate) fn has_menu(&self) -> bool {
+        self.sheet().has_place() || self.0.skills_menu.get()
+    }
+
+    pub(crate) fn skills(&self) -> std::cell::Ref<'_, Skills> {
+        std::cell::Ref::map(self.0.kokoro.borrow(), Kokoro::skills)
+    }
+
+    pub(crate) fn skills_open(&self) -> bool {
+        self.0.skills_open.get()
+    }
+
+    pub(crate) fn show_skills(&self) {
+        self.reads();
+        self.0.skills_open.set(true);
+    }
+
+    pub(crate) fn close_skills(&self) {
+        self.0.skills_open.set(false);
     }
 
     pub(crate) fn show(&self) {
@@ -1509,6 +1551,7 @@ impl Face {
             rules: kokoro.rules(),
             going: Text::of(names.unwrap_or(kokoro.going()), old.map(|old| &old.going)),
             open: kokoro.is_open(),
+            skills_enabled: kokoro.skills_enabled(),
             others: kokoro.others(),
             to: kokoro.to().into(),
             place: kokoro.place().cloned(),

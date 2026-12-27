@@ -9,6 +9,7 @@ use std::process::Command;
 use sumi_initrd::Writer;
 
 mod desktop;
+mod skills;
 
 use crate::qemu::Files;
 
@@ -2080,12 +2081,13 @@ fn arm_contents(
 /// ([`crate::kibi::syntax_files`], phase 7.6: `/sys/share/kibi/syntax.d/`), Fude's shell
 /// functions ([`crate::functions::files`]: `/sys/share/fude/functions/`) and the certificate
 /// authorities Mozilla trusts, with their licence, which asks for that (phase 12:
-/// `/sys/share/certs/`), `awk`'s licence (`/sys/share/awk/`), and the system's table of file
-/// types (`/sys/share/types.toml`).
+/// `/sys/share/certs/`), `awk`'s licence (`/sys/share/awk/`), the system's table of file
+/// types (`/sys/share/types.toml`) and reviewed recipes (`/sys/share/skills/`).
 fn made_sys_files(root: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
     let mut files = crate::completions::files();
     files.extend(crate::kibi::syntax_files(root)?);
     files.extend(crate::functions::files(root)?);
+    files.extend(skills::files(root)?);
     // Its licence asks for the notice in what comes with the program.
     let notice = root.join(crate::awk::SOURCE).join("LICENSE");
     let bytes = fs::read(&notice).map_err(|e| format!("cannot read {}: {e}", notice.display()))?;
@@ -3758,6 +3760,29 @@ mod tests {
         let theirs = fs::read(root.join("fude/share/functions/ls")).unwrap();
         assert_eq!(ours.data, theirs);
         assert_eq!(ours.mode, 0o644);
+    }
+
+    #[test]
+    fn the_image_holds_only_reviewed_system_skills() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let files = sys_files(&[], &made_sys_files(&root).unwrap(), None).unwrap();
+        assert!(!paths(&files).contains(&"share/skills.txt"));
+        let skills: Vec<_> = paths(&files)
+            .into_iter()
+            .filter(|p| p.starts_with("share/skills/"))
+            .collect();
+        let expected: Vec<_> = include_str!("../../share/skills.txt")
+            .lines()
+            .map(|name| format!("share/skills/{name}/SKILL.md"))
+            .collect();
+        assert_eq!(skills, expected);
+        assert!(skills.contains(&"share/skills/tidy-a-folder/SKILL.md"));
+        assert!(skills.contains(&"share/skills/totals-from-a-list/SKILL.md"));
+        for path in skills {
+            let file = sys_file(&files, path);
+            assert_eq!(file.mode, 0o644);
+            assert_eq!(file.data, fs::read(root.join(path)).unwrap());
+        }
     }
 
     /// The system's table of file types, byte for byte as in `user-std/appd/data`, is

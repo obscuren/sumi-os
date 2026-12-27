@@ -5,6 +5,8 @@
 mod guest_check;
 #[cfg(feature = "guest-hang")]
 mod hang;
+#[cfg(any(test, target_os = "sumi"))]
+mod recipes;
 
 #[cfg(feature = "guest-check")]
 use std::rc::Rc;
@@ -29,6 +31,8 @@ fn main() -> kami::Result<()> {
     // Only the Kokoro that the desktop starts by itself has this one. By it come the apps.
     let programs = app.line("programs");
     let window = Window::with_sheet(app.sheet(), move |window, act| look(&reader, window, act));
+    #[cfg(target_os = "sumi")]
+    let window = window.with_skills(recipes::load());
     let zone = zone(std::env::var("TZ").as_deref().ok());
     let window = window.with_clock(move || kokoro::clock(SystemTime::now(), &zone));
     let (sends, says) = (programs.clone(), window.clone());

@@ -16,6 +16,7 @@ use crate::{
 };
 use std::{fs, path::Path};
 mod commands;
+mod skills;
 mod web;
 
 /// Where `llmfake` keeps the questions, for `shelltest`'s shell.
@@ -572,8 +573,8 @@ fn looks_up() -> Vec<Act> {
         ),
         key("sendkey ret"),
         log(TALK),
-        llmfake("answered a call, 7 tools, 0 results"),
-        llmfake("answered a result, 7 tools, 1 results"),
+        llmfake("answered a call, 8 tools, 0 results"),
+        llmfake("answered a result, 8 tools, 1 results"),
         // Kokoro has all of it.
         llmfake("an answer is over after 1 step"),
         pause(REST),
@@ -623,8 +624,8 @@ fn looks_into() -> Vec<Act> {
         key("sendkey ret"),
         log(TALK),
         // No answer before had so many results.
-        llmfake("answered a call, 7 tools, 1 results"),
-        llmfake("answered a result, 7 tools, 2 results"),
+        llmfake("answered a call, 8 tools, 1 results"),
+        llmfake("answered a result, 8 tools, 2 results"),
         llmfake("an answer is over after 2 steps"),
         pause(REST),
         See("looked-into", vec![Colour(at((10, 200)), SHEET)]),
@@ -668,8 +669,8 @@ fn searches() -> Vec<Act> {
         See("find-asked", vec![Colour(at((10, 32)), SHEET)]),
         key("sendkey ret"),
         log(TALK),
-        llmfake("answered a call, 7 tools, 2 results"),
-        llmfake("answered a result, 7 tools, 3 results"),
+        llmfake("answered a call, 8 tools, 2 results"),
+        llmfake("answered a result, 8 tools, 3 results"),
         llmfake("an answer is over after 3 steps"),
         pause(REST),
         See("found", vec![Colour(at((10, 200)), SHEET)]),
@@ -763,6 +764,27 @@ fn ends_the_box_at(
     ]
 }
 
+fn ask_fresh(line: &'static str) -> Vec<Act> {
+    let mut acts = vec![
+        pause(REST),
+        key("sendkey meta_l-spc"),
+        log(RUNNER),
+        pause(2 * REST),
+        Corner,
+    ];
+    // Start fresh each time, so that no rows from a previous question are available.
+    acts.extend(click(SMALL.point(NAME)));
+    acts.extend([
+        pause(REST),
+        key("sendkey ret"),
+        pause(2 * REST),
+        Do(Step::Type(line)),
+        pause(REST),
+        key("sendkey ret"),
+    ]);
+    acts
+}
+
 /// The model offers a file, and the person decides.
 fn saves() -> Vec<Act> {
     let signals = |line, size| [Do(Step::Type(line)), log(size), log("retired launch")];
@@ -794,6 +816,7 @@ pub(crate) fn check(root: &Path, guest: Guest) -> Result<(), String> {
     let mut acts = walk();
     acts.extend(web::walk());
     acts.extend(commands::walk());
+    acts.extend(skills::walk());
     let words = words(&SMALL, acts, &shots);
     let ran = boot(
         root,
@@ -801,7 +824,7 @@ pub(crate) fn check(root: &Path, guest: Guest) -> Result<(), String> {
         SMALL.screen,
         added(root, guest)?,
         &steps(&words),
-        LIMIT + SAVES + 180 + 240,
+        LIMIT + SAVES + 180 + 240 + 60,
     );
     tidy(&words);
     ran
@@ -1082,8 +1105,8 @@ mod tests {
             gone(),
             frame("1280x87"),
             frame("1280x222"),
-            "75.100  llmfake  llmfake: answered a call, 7 tools, 0 results".to_string(),
-            "75.300  llmfake  llmfake: answered a result, 7 tools, 1 results".to_string(),
+            "75.100  llmfake  llmfake: answered a call, 8 tools, 0 results".to_string(),
+            "75.300  llmfake  llmfake: answered a result, 8 tools, 1 results".to_string(),
             over("75.500", "1 step"),
             frame("380x280"),
             gone(),
@@ -1091,15 +1114,15 @@ mod tests {
             frame("1272x738").replace("serial=1", "serial=5"),
             frame("1280x65").replace("serial=1", "serial=25"),
             frame("1280x222").replace("serial=1", "serial=26"),
-            "85.100  llmfake  llmfake: answered a call, 7 tools, 1 results".to_string(),
-            "85.300  llmfake  llmfake: answered a result, 7 tools, 2 results".to_string(),
+            "85.100  llmfake  llmfake: answered a call, 8 tools, 1 results".to_string(),
+            "85.300  llmfake  llmfake: answered a result, 8 tools, 2 results".to_string(),
             over("85.500", "2 steps"),
             frame("390x290"),
             gone(),
             frame("1280x65").replace("serial=1", "serial=37"),
             frame("1280x222").replace("serial=1", "serial=38"),
-            "95.100  llmfake  llmfake: answered a call, 7 tools, 2 results".to_string(),
-            "95.300  llmfake  llmfake: answered a result, 7 tools, 3 results".to_string(),
+            "95.100  llmfake  llmfake: answered a call, 8 tools, 2 results".to_string(),
+            "95.300  llmfake  llmfake: answered a result, 8 tools, 3 results".to_string(),
             over("95.500", "3 steps"),
             frame("400x300"),
             gone(),

@@ -42,8 +42,9 @@ intended server. In a fresh test account, run
 Check that Print Shop opens on Orders. Set
 [`tools = false`](../../administration/assistant/setting-up-models.md#say-that-a-model-can-use-tools-and-what-it-is)
 in the default model's entry in `/etc/models.toml` on that disk.
-Check the setting in the file and confirm the model is usable with
-`ask -l`. Stop if either prerequisite is missing.
+Check the setting in the file. Confirm that `ask -l` lists the intended
+default without an error, then [test the connection with `ask hello`](../../administration/assistant/setting-up-models.md#check-that-it-works).
+Stop if either prerequisite is missing.
 
 1. Record the revision, architecture, model, server version, generation
    settings and date. Follow the [model checks](model-checks.md) for a

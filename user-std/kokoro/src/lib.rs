@@ -29,6 +29,10 @@
 //! from nowhere stand in a line of their own ([`worked_out`]). The answer goes along with later
 //! questions, and the steps do not.
 //!
+//! **System skills** come from the sealed image. Only the names and descriptions go with
+//! the rules. A model with tools can read up to two recipes per question. Reading a recipe
+//! appears in the steps and grants no permission to use another tool.
+//!
 //! **WebFetch and WebSearch** go through the separate web service. The first call waits for
 //! approval in [`Kokoro::web_slip`]. Once the model has seen even one window title, every
 //! call waits for approval until [`Kokoro::new_conversation`]. Later parts of a page are local.
