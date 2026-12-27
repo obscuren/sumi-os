@@ -5,7 +5,7 @@ audience: developers
 subsystem: kami
 topic: long-windows
 status: current
-verified_at: "ff4feb79b7b60a6645c9cbc81a2c0f719061cc78"
+verified_at: "965dea272670dd8085c19cf36c242219cd710877"
 order: 30
 sources:
   - user-std/kami/src/view.rs
@@ -30,6 +30,8 @@ sources:
   - user-std/appd/src/guest.rs
   - apps/Shop/src/description.rs
   - xtask/src/sdk/shop.rs
+  - user-std/sumi-ui/src/text_marks.rs
+  - user-std/sumi-ui/src/tests/text_marks.rs
 ---
 
 # Scroll, and show thousands of elements
@@ -179,7 +181,10 @@ If the person should see the new text come, let the area [follow its end](#follo
 - **Code, lists and larger letters** are for `Paragraph::rich` and `.large()`. See [Show code and
   lists](text-and-fields.md#show-code-and-lists).
 - **A person can [select and copy](text-and-fields.md) text in it**, but not change it. A click gives it
-  the focus. **Tab** stops at it only if it is longer than its view.
+  the focus. **Tab** stops at the paragraph itself only if it is longer
+  than its view. It also visits each
+  [interactive reference](text-and-fields.md#put-numbered-references-in-a-paragraph)
+  in order, even in a short paragraph.
 - **An assistant gets [the lines in view](describing-your-window.md#a-text-that-is-not-all-in-view)**,
   and not the rest. The `.label(...)` is its name for a reader, and is not shown.
 - **Text that is added at the end is cheap.** Only the last lines are worked out again. If the text is

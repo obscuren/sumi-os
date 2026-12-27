@@ -89,6 +89,16 @@ pub struct Unasked {
     /// see what becomes of it, and go on from there. With a key it can still be pressed.
     pub clicked: bool,
 }
+/// An event for a numbered mark in a paragraph. See [`View::on_mark`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Touch {
+    /// The pointer or keyboard focus moved to this mark.
+    Over,
+    /// This mark lost its highlight.
+    Out,
+    /// A click or key press activated this mark.
+    Press,
+}
 pub struct View {
     pub(crate) window_title: Option<String>,
     pub(crate) checked: bool,
@@ -147,6 +157,7 @@ pub struct View {
     pub(crate) text_handler: Option<TextHandler>,
     pub(crate) context_point: Option<Box<dyn Fn(i32, i32)>>,
     pub(crate) point_handler: Option<Box<dyn Fn(i32, i32)>>,
+    pub(crate) mark_handler: Option<Rc<dyn Fn(u16, Touch)>>,
     pub(crate) menu: Option<Menu>,
     pub(crate) actions: Vec<Action>,
     pub(crate) rows: Vec<(Id, String)>,
@@ -225,6 +236,7 @@ impl View {
             text_handler: None,
             context_point: None,
             point_handler: None,
+            mark_handler: None,
             menu: None,
             actions: vec![],
             rows: vec![],
@@ -644,6 +656,40 @@ impl View {
     /// Receive a primary press in logical coordinates relative to the view.
     pub fn on_point(mut self, handler: impl Fn(i32, i32) + 'static) -> Self {
         self.point_handler = Some(Box::new(handler));
+        self
+    }
+    /// Receive the number and event for a [`Style::Mark`] in a [`Paragraph::rich`].
+    /// Without a handler Kami only draws the marks.
+    ///
+    /// Tab and Shift+Tab move between marks. Return or Space without modifiers sends one
+    /// [`Press`](Touch::Press), even if the key repeats. Clicking a mark leaves the focus on the
+    /// paragraph. Dragging to select text sends no press. Use [`only_as_shown`](Self::only_as_shown)
+    /// if a number can change meaning between pictures.
+    ///
+    /// The pointer takes precedence over keyboard focus when each is on a different mark.
+    /// Kami sends [`Out`](Touch::Out) before [`Over`](Touch::Over) for the next mark. It also
+    /// sends Out when the text disappears or the window closes.
+    ///
+    /// ```
+    /// use kami::{Style, Touch, keys, prelude::*};
+    ///
+    /// let text = "Order 1042 is not paid.";
+    /// let answer = Rich { text: text.into(), spans: [(0..10, Style::Mark(1))].into() };
+    /// let said = State::new(Vec::new());
+    /// let hears = said.clone();
+    /// let mut scene = Scene::new(move |_| {
+    ///     let said = hears.clone();
+    ///     let heard = move |number, touch| said.update(|all| all.push((number, touch)));
+    ///     Paragraph::rich(answer.clone()).on_mark(heard)
+    /// });
+    /// scene.update(300, 200, 1)?;
+    /// scene.key(keys::TAB, 0, false);
+    /// scene.key(keys::RETURN, 0, false);
+    /// assert_eq!(said.get(), [(1, Touch::Over), (1, Touch::Press)]);
+    /// # Ok::<(), kami::Error>(())
+    /// ```
+    pub fn on_mark(mut self, handler: impl Fn(u16, Touch) + 'static) -> Self {
+        self.mark_handler = Some(Rc::new(handler));
         self
     }
     /// Prepare a drawing's selection on secondary release, before commands
@@ -1210,9 +1256,10 @@ impl Paragraph {
         v.text = Some(text.into());
         v
     }
-    /// A text in which some parts are code or items of a list, see [`Style`]. In all else it is as one
-    /// from [`new`](Self::new): it wraps, scrolls, can be selected and copied, and may grow. A copy and a
-    /// description of the window have the plain text.
+    /// Text with code, list items or numbered marks. See [`Style`].
+    /// Like [`new`](Self::new), it wraps, scrolls, can be selected and copied, and may grow.
+    /// A copy and the paragraph's description contain the plain text. With [`View::on_mark`],
+    /// visible marks also appear as buttons in the description.
     ///
     /// ```
     /// use kami::prelude::*;

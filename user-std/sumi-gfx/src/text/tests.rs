@@ -488,8 +488,8 @@ fn wrap_and_layout_take_a_text_for_equally_wide() {
             let mut pen = Pen::new(face, 17, 1, Some(&FALLBACK)).unwrap();
             for _ in 0..2 {
                 assert_eq!(
-                    pen.first_line(text, 0, &mut Reading::new(&[]), u32::MAX),
-                    Ok(text.len())
+                    pen.first_line(text, 0, (&mut Reading::new(&[]), &[]), u32::MAX),
+                    Ok((text.len(), 0))
                 );
                 assert_eq!(pen.width(), layout(text, face, 17, 1).unwrap().width());
             }
@@ -572,8 +572,9 @@ fn a_letter_longer_than_a_line_is_not_read_to_its_end() {
         let mut at = 0;
         while at < text.len() {
             at += pen
-                .first_line(&text[at..], 0, &mut Reading::new(&[]), 100)
+                .first_line(&text[at..], 0, (&mut Reading::new(&[]), &[]), 100)
                 .unwrap()
+                .0
         }
         assert!(pen.read < 2 * text.len(), "{} of {}", pen.read, text.len());
     }
@@ -929,4 +930,252 @@ fn a_line_has_room_for_both_faces() {
             )
         }
     }
+}
+
+#[test]
+fn room_in_a_line_is_free_and_moves_what_is_behind_it() {
+    for scale in [1, 2] {
+        let mut mixed = Mixed::new(13, 14, scale).unwrap();
+        let text = "See order 1042 now";
+        let plain = mixed.layout_with_rooms(text, &[], &[]).unwrap();
+        for at in [0, 4, 7, 14, text.len()] {
+            let line = mixed.layout_with_rooms(text, &[], &[(at, 20)]).unwrap();
+            // The room begins at a whole pixel, so the rest can move by one more.
+            let more = line.width() - plain.width();
+            assert!((20..=22).contains(&more), "{at}: {more}");
+            if at > 0 {
+                assert_eq!(line.prefix_width(at), plain.prefix_width(at));
+            }
+            let ink = line.ink().unwrap();
+            let end = if at == text.len() { 0 } else { more as i32 };
+            let old = plain.ink().unwrap();
+            assert!((ink.x + ink.w as i32 - old.x - old.w as i32 - end).abs() <= 1);
+        }
+        let two = mixed
+            .layout_with_rooms(text, &[], &[(4, 20), (4, 10)])
+            .unwrap();
+        assert!(two.width() >= plain.width() + 30);
+        // A line with nothing else is as wide as the room.
+        assert_eq!(
+            mixed
+                .layout_with_rooms("", &[], &[(0, 20)])
+                .unwrap()
+                .width(),
+            20
+        );
+    }
+}
+#[test]
+fn room_stays_with_its_words() {
+    let mut mixed = Mixed::new(13, 14, 1).unwrap();
+    let mut wide = |text: &str| mixed.layout_with_rooms(text, &[], &[]).unwrap().width();
+    let (all, see) = (wide("See order now"), wide("See order"));
+    let mut mixed = Mixed::new(13, 14, 1).unwrap();
+    let mut line = |text: &str, at: usize, width: u32| {
+        let end = mixed
+            .first_line_with_rooms(text, 0, &[], &[(at, 20)], width)
+            .unwrap()
+            .0;
+        text[..end].to_owned()
+    };
+    // Before a word it goes to the next line with that.
+    assert_eq!(line("See order now", 10, all + 22), "See order now");
+    assert_eq!(line("See order now", 10, all + 10), "See order ");
+    assert_eq!(line("See order now", 10, see + 5), "See order ");
+    // Behind a word it takes that along, also at the end and before a space.
+    assert_eq!(line("See order", 9, see + 22), "See order");
+    assert_eq!(line("See order", 9, see + 10), "See ");
+    assert_eq!(line("See order now", 9, see + 10), "See ");
+    assert_eq!(line("See order ", 10, see + 10), "See ");
+    // A word as wide as the line gives its last letter.
+    assert_eq!(line("order", 5, wide("order") + 5), "orde");
+    assert_eq!(line("order ", 6, wide("order") + 5), "orde");
+    assert_eq!(line("order, now", 5, wide("order") + 5), "orde");
+    // Without a space before it no line ends there, also where one could.
+    let both = wide("注文") + 10;
+    assert_eq!(line("注文の", 6, both + 1), "注");
+    // More room than a line has cannot end in no letters.
+    assert_eq!(line("a", 1, 1), "a");
+    assert_eq!(line("a", 0, 1), "a");
+}
+/// More of it at one place than a line has goes on in the next lines, and what fits on a line of its own does
+/// not.
+#[test]
+fn rooms_at_one_place_wrap() {
+    let mut mixed = Mixed::new(13, 14, 1).unwrap();
+    let mut wide = |text: &str| mixed.layout_with_rooms(text, &[], &[]).unwrap().width();
+    let (see, order) = (wide("See "), wide("order"));
+    let mut mixed = Mixed::new(13, 14, 1).unwrap();
+    let mut lines = |text: &'static str, rooms: &[(usize, u32)], width: u32| {
+        let (mut all, mut at, mut passed) = (Vec::new(), 0, 0);
+        while at < text.len() || passed < rooms.len() {
+            let line = mixed.first_line_with_rooms(&text[at..], at, &[], &rooms[passed..], width);
+            let (bytes, more) = line.unwrap();
+            assert!(bytes + more > 0);
+            all.push((&text[at..at + bytes], more));
+            (at, passed) = (at + bytes, passed + more)
+        }
+        all
+    };
+    let five = |at: usize| [(at, 20); 5];
+    assert_eq!(lines("", &five(0), 50), [("", 2), ("", 2), ("", 1)]);
+    assert_eq!(lines("", &five(0), 5), [("", 1); 5]);
+    // The last one goes along with the word behind it.
+    assert_eq!(
+        lines("order", &five(0), 50 + order),
+        [("", 4), ("order", 1)]
+    );
+    assert_eq!(lines("order", &five(0), 101 + order), [("order", 5)]);
+    // The first one stays with the word before it.
+    assert_eq!(
+        lines("order", &five(5), 41 + order),
+        [("order", 2), ("", 3)]
+    );
+    // All of it goes to the next line if that has room for it.
+    let all = lines("See order", &five(9), 101 + order);
+    assert_eq!(all, [("See ", 0), ("order", 5)]);
+    let all = lines("See order", &five(4), 101 + order);
+    assert_eq!(all, [("See ", 0), ("order", 5)]);
+    let all = lines("See order now", &five(9), 101 + order);
+    assert_eq!(all, [("See ", 0), ("order ", 5), ("now", 0)]);
+    let all = lines("See order", &five(4), see + 45);
+    assert_eq!(all, [("See ", 2), ("", 2), ("order", 1)]);
+    // An address with a number that has no room on a line of its own is broken as one without.
+    let address = "at https://sumi.example/orders/1042";
+    let whole = mixed
+        .layout_with_rooms(&address[3..], &[], &[])
+        .unwrap()
+        .width();
+    let mut first = |room: u32| {
+        let rooms = [(11, room)];
+        mixed
+            .first_line_with_rooms(address, 0, &[], &rooms, whole + 10)
+            .unwrap()
+            .0
+    };
+    assert_eq!(first(5), 3);
+    assert!(first(20) > 11)
+}
+/// The accent goes with its letter, and the room is behind both.
+#[test]
+fn room_in_a_letter_is_behind_it() {
+    let mut mixed = Mixed::new(13, 14, 1).unwrap();
+    let text = "Cafe\u{301} now";
+    let line = mixed.layout_with_rooms(text, &[], &[(4, 20)]).unwrap();
+    let plain = mixed.layout_with_rooms(text, &[], &[]).unwrap();
+    assert_eq!(line.prefix_width(6), plain.prefix_width(6));
+    assert!(line.rooms()[0] >= line.prefix_width(6));
+    assert!(line.width() >= plain.width() + 20);
+    assert_eq!(
+        mixed.first_line_with_rooms(text, 0, &[], &[(4, 20)], 300),
+        Ok((10, 1))
+    )
+}
+
+/// Two numbers naming the same letter stay with it if a fresh line can hold them.
+/// A later letter must not reopen a break between the numbers either.
+#[test]
+fn rooms_before_one_letter_wrap_with_that_letter() {
+    for scale in [1, 2] {
+        let mut mixed = Mixed::new(13, 14, scale).unwrap();
+        let px = u32::from(scale);
+        for face in [Set::Text, Set::Code, Set::Block] {
+            let sets = [(0, face)];
+            let rooms = [(3, 21 * px); 2];
+            let line = |mixed: &mut Mixed, text: &str, from, width| {
+                mixed.first_line_with_rooms(text, from, &sets, &rooms, width)
+            };
+            let fresh = mixed
+                .layout_with_rooms("X", &sets, &[(0, 21 * px); 2])
+                .unwrap()
+                .width();
+            for w in [fresh, 54 * px] {
+                assert_eq!(line(&mut mixed, "abcX", 0, w), Ok((3, 0)), "{face:?} {w}");
+                assert_eq!(line(&mut mixed, "abcXY", 0, w), Ok((3, 0)), "{face:?} {w}");
+                assert_eq!(
+                    mixed.first_line_with_references("XY", 3, &sets, &rooms, w),
+                    Ok((1, 2)),
+                    "{face:?} {w}"
+                );
+            }
+            assert_eq!(line(&mut mixed, "X", 3, fresh - 1), Ok((0, 1)));
+        }
+    }
+}
+
+#[test]
+fn repeated_rooms_follow_a_growing_letter_in_both_faces() {
+    for scale in [1, 2] {
+        let mut mixed = Mixed::new(13, 14, scale).unwrap();
+        for text in ["Cafe", "Cafe\u{301}", "Cafe\u{301}\u{302}"] {
+            for face in [Set::Text, Set::Code, Set::Block] {
+                let sets = [(3, face)];
+                let rooms = [(4, 17), (4, 17), (4, 23)];
+                let plain = mixed.layout(text, &sets).unwrap();
+                let line = mixed.layout_with_rooms(text, &sets, &rooms).unwrap();
+                let x = line.rooms()[0];
+                assert!(x >= plain.width());
+                assert_eq!(line.rooms(), [x, x + 17, x + 34]);
+                assert_eq!(line.width(), x + 57);
+                assert_eq!(line.ink(), plain.ink());
+                assert_eq!(line.prefix_width(text.len()), plain.width());
+                let mut wrap = |width| mixed.first_line_with_rooms(text, 0, &sets, &rooms, width);
+                assert_eq!(wrap(line.width()), Ok((text.len(), 3)));
+                assert_eq!(wrap(line.width() - 1), Ok((text.len(), 2)));
+            }
+        }
+    }
+}
+
+#[test]
+fn an_empty_final_line_counts_only_its_rooms() {
+    let mut mixed = Mixed::new(13, 14, 1).unwrap();
+    let rooms = [(8, 17), (8, 21), (8, 17)];
+    assert_eq!(
+        mixed.first_line_with_rooms("Sources", 0, &[], &rooms, 200),
+        Ok((7, 0))
+    );
+    assert_eq!(
+        mixed.first_line_with_rooms("", 8, &[], &rooms, 38),
+        Ok((0, 2))
+    );
+    assert_eq!(
+        mixed.first_line_with_rooms("", 8, &[], &rooms[2..], 38),
+        Ok((0, 1))
+    );
+    let line = mixed
+        .layout_with_rooms("", &[], &[(0, 17), (0, 21)])
+        .unwrap();
+    assert_eq!(line.rooms(), [0, 17]);
+    assert_eq!(line.width(), 38);
+    assert_eq!(line.ink(), None);
+    assert_eq!(line.prefix_width(0), 0);
+    assert_eq!(line.prefix(line.width()), 0);
+}
+
+#[test]
+fn room_wider_than_a_glyph_position_is_rejected() {
+    let mut mixed = Mixed::new(13, 14, 1).unwrap();
+    let rooms = [(0, u32::MAX)];
+    let result = mixed.layout_with_rooms("H", &[], &rooms);
+    assert_eq!(result.err(), Some(Error::TooLong));
+    assert_eq!(
+        mixed.first_line_with_rooms("H", 0, &[], &rooms, u32::MAX),
+        Err(Error::TooLong)
+    );
+}
+
+#[test]
+fn repeated_rooms_wrap_before_a_letter_longer_than_a_line() {
+    let mut mixed = Mixed::new(13, 14, 1).unwrap();
+    let text = "e".to_owned() + &"\u{301}".repeat(MAX_LINE);
+    let rooms = [(0, 17); 3];
+    assert_eq!(
+        mixed.first_line_with_rooms(&text, 0, &[], &rooms, 34),
+        Ok((0, 2))
+    );
+    assert_eq!(
+        mixed.first_line_with_rooms(&text, 0, &[], &rooms[2..], 34),
+        Ok((text.floor_char_boundary(MAX_LINE), 1))
+    );
 }

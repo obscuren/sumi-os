@@ -445,6 +445,10 @@ impl Tree {
         let n = &self.nodes[&id];
         if self.focus == Some(id) && self.focused_column().is_some() {
             span(n.head_place((n.rect.x, n.rect.w)))
+        } else if self.focus == Some(id)
+            && let Some(mark) = self.mark_wanted()
+        {
+            mark
         } else {
             n.focal()
         }
@@ -461,7 +465,7 @@ impl Tree {
         n.clip != EMPTY && (whole || fills)
     }
     /// Scroll the areas around an element so that it can be seen, or of a list its chosen row, or
-    /// of a table its lead or the name that has the focus. A field with labels shows its text. Before a
+    /// of a table its lead or the name that has the focus, or of a text its mark that has it. A field with labels shows its text. Before a
     /// layout nothing has a place yet, and nothing happens.
     pub fn reveal(&mut self, id: Id) {
         if self.active(id) {

@@ -10,6 +10,7 @@ mod rich;
 mod scrolling;
 mod selecting;
 mod table;
+mod text_marks;
 mod walk;
 #[test]
 fn edit_clusters_and_repair_boundaries() {

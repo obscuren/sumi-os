@@ -1,13 +1,13 @@
 //! Texts of any length, in lines as wide as their place.
 use super::{
-    rich::{Item, Parts, Spans},
+    rich::{Item, Parts, Spans, TextMark},
     texts::{Look, Style},
     *,
 };
-use std::borrow::Cow;
+use std::{borrow::Cow, ops::RangeInclusive};
 use sumi_exchange::semantics::VALUE;
 use sumi_gfx::text::{self, Face, Line, MAX_LINE, Mixed, OPEN_LINES, Set};
-use unicode_segmentation::GraphemeCursor;
+use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
 /// How many bytes of a text are shown. An answer of the assistant can be as long.
 pub(super) const LIMIT: usize = 256 * 1024;
@@ -22,6 +22,9 @@ pub(super) const INSIDE: u32 = 4;
 #[derive(Clone)]
 struct Row {
     bytes: Range<usize>,
+    /// The marks whose numbers stand in it. If there are more at one place than a line has room for, the next
+    /// line starts at the same byte.
+    marks: Range<usize>,
     /// How far from the side it starts, in pixels of the screen.
     indent: u32,
 }
@@ -34,6 +37,8 @@ pub(super) struct Flow {
     pub(super) look: Look,
     /// How wide the sign of an item is.
     sign: u32,
+    /// How much room the number of each mark takes, in points.
+    numbers: Vec<u32>,
     scale: u32,
     /// Where the text is cut, if it is too long to be shown. A line `…` stands for the rest.
     cut: Option<usize>,
@@ -43,12 +48,13 @@ pub(super) struct Flow {
 }
 impl Flow {
     /// `before` has the lines of the text that this window had until now, in the same width and look.
-    /// Returns how many lines were wrapped, too.
+    /// `number_room` gives how much room a number takes, in points. Returns how many lines were wrapped, too.
     pub(super) fn new(
         (text, spans): (Rc<str>, Option<Spans>),
         width: u32,
         (style, look): (Style, Look),
         before: Option<Rc<Flow>>,
+        mut number_room: impl FnMut(u16) -> u32,
     ) -> (Self, usize) {
         let cut = cut(&text);
         let end = cut.unwrap_or(text.len());
@@ -59,9 +65,13 @@ impl Flow {
             let open = old.unchanged(&text[..end], &parts);
             (Rc::unwrap_or_clone(old).lines, open)
         });
-        let start = lines.get(open).map_or(0, |line| line.bytes.start);
+        let line = lines.get(open);
+        let start = line.map_or((0, 0), |line| (line.bytes.start, line.marks.start));
         lines.truncate(open);
+        let marks = parts.marks().iter();
+        let numbers = marks.map(|mark| number_room(mark.number)).collect();
         let mut flow = Self {
+            numbers,
             text,
             spans,
             parts,
@@ -73,9 +83,11 @@ impl Flow {
             lines,
         };
         if look == Look::default() {
+            let start = start.0;
             let more = wrap(&flow.text[start..end], width, style).into_iter();
             flow.lines.extend(more.map(|line| Row {
                 bytes: line.start + start..line.end + start,
+                marks: 0..0,
                 indent: 0,
             }))
         // `measure` has refused a size that cannot be.
@@ -97,15 +109,22 @@ impl Flow {
         };
         let same = same.min(self.parts.alike(parts));
         if same == old.len() {
-            return self.lines.len().saturating_sub(OPEN_LINES);
+            return self.before(self.lines.len()).saturating_sub(OPEN_LINES);
         }
         // As if the text had been cut there and got another end. Both ends can change the lines before
         // them, and in the old one these can be more.
         let last = self.lines.partition_point(|line| line.bytes.start <= same);
-        last.saturating_sub(2 * OPEN_LINES)
+        self.before(last).saturating_sub(2 * OPEN_LINES)
     }
-    /// The lines from here on, where one of them starts.
-    fn wrap_mixed(&mut self, start: usize, mixed: &mut Mixed) {
+    /// So many lines, but of the numbers at the last place in them only the first line. What comes behind them
+    /// can move them all.
+    fn before(&self, lines: usize) -> usize {
+        lines
+            .checked_sub(1)
+            .map_or(0, |last| self.first_of(last) + 1)
+    }
+    /// The lines from this byte and this mark on, where one of them starts.
+    fn wrap_mixed(&mut self, (start, first): (usize, usize), mixed: &mut Mixed) {
         let width =
             |mixed: &mut Mixed, text: &str| mixed.layout(text, &[]).map(|line| line.width());
         self.sign = width(mixed, SIGN).unwrap_or(0).next_multiple_of(self.scale);
@@ -117,12 +136,22 @@ impl Flow {
         let sets: Vec<_> = sets
             .map(|(at, set)| (to_drawn.find(at - start), set))
             .collect();
+        let mut to_drawn = Places::new(raw.char_indices().zip(drawn.char_indices()), &drawn);
+        let marks = self.parts.marks()[first..].iter();
+        let rooms: Vec<_> = marks
+            .zip(&self.numbers[first..])
+            .map(|(mark, wide)| (to_drawn.find(mark.words.start - start), wide * self.scale))
+            .collect();
         let mut to_raw = Places::new(drawn.char_indices().zip(raw.char_indices()), raw);
         // Where the words of the items start that were asked for. Two can take turns, so the last one
         // alone would be measured again for each line.
         let mut words = BTreeMap::new();
-        let mut at = 0;
-        for source in drawn.split_inclusive('\n') {
+        let (mut at, mut passed) = (0, 0);
+        // Behind the last line break there is a line only if a number stands in it.
+        let ended = drawn.is_empty() || drawn.ends_with('\n');
+        let more = rooms.last().is_some_and(|room| room.0 >= drawn.len());
+        let last = ended && (more || drawn.is_empty() && self.lines.is_empty());
+        for source in drawn.split_inclusive('\n').chain(last.then_some("")) {
             let line = source.strip_suffix("\r\n").or(source.strip_suffix('\n'));
             let line = line.unwrap_or(source);
             let mut from = 0;
@@ -131,22 +160,28 @@ impl Flow {
                 let indent = self.indent(place, &mut words, mixed);
                 let room = self.width.saturating_sub(indent);
                 // There are neither control characters nor other sizes.
-                let end = mixed.first_line(&line[from..], at + from, &sets, room);
-                from += end.unwrap_or(line.len() - from);
-                let bytes = place..start + to_raw.find(at + from);
-                self.lines.push(Row { bytes, indent });
-                if from == line.len() {
+                let end = mixed.first_line_with_references(
+                    &line[from..],
+                    at + from,
+                    &sets,
+                    &rooms[passed..],
+                    room,
+                );
+                let (bytes, numbers) = end.unwrap_or((line.len() - from, 0));
+                from += bytes;
+                let marks = first + passed..first + passed + numbers;
+                passed += numbers;
+                self.lines.push(Row {
+                    bytes: place..start + to_raw.find(at + from),
+                    marks,
+                    indent,
+                });
+                let more = rooms.get(passed).is_some_and(|room| room.0 <= at + from);
+                if from == line.len() && (!more || bytes + numbers == 0) {
                     break;
                 }
             }
             at += source.len()
-        }
-        if self.lines.is_empty() {
-            let indent = self.indent(0, &mut words, mixed);
-            self.lines.push(Row {
-                bytes: 0..0,
-                indent,
-            })
         }
     }
     /// How far from the side the line starts that starts at this place. The lines before it are there.
@@ -229,6 +264,65 @@ impl Flow {
         let behind = self.lines.partition_point(|line| line.bytes.start <= at);
         behind.saturating_sub(1)
     }
+    /// The line that has the number of this mark.
+    pub(super) fn line_of_mark(&self, mark: usize) -> usize {
+        self.lines.partition_point(|line| line.marks.end <= mark)
+    }
+    /// The first of the lines that start where this one does. All but the last of them have only numbers.
+    pub(super) fn first_of(&self, line: usize) -> usize {
+        let start = self.bytes(line).0.start;
+        self.lines.partition_point(|line| line.bytes.start < start)
+    }
+    /// Whether these lines have only numbers, which stand at the end of the line before them. So that is the
+    /// line that a place there is in.
+    fn is_behind(&self, lines: &RangeInclusive<usize>) -> bool {
+        let (place, before) = (self.bytes(*lines.end()).0, lines.start().checked_sub(1));
+        place.is_empty() && before.is_some_and(|before| self.bytes(before).0.end == place.start)
+    }
+    /// All lines that start where this one does.
+    fn at_one_place(&self, line: usize) -> RangeInclusive<usize> {
+        let start = self.bytes(line).0.start;
+        let end = self.lines.partition_point(|line| line.bytes.start <= start);
+        self.first_of(line)..=line.max(end.saturating_sub(1))
+    }
+    /// The line for the keys, of those at the place where this one starts. A place in the text cannot tell them
+    /// apart.
+    pub(super) fn line_for_keys(&self, line: usize) -> usize {
+        let lines = self.at_one_place(line);
+        if self.is_behind(&lines) {
+            lines.start() - 1
+        } else {
+            *lines.end()
+        }
+    }
+    /// The line for the keys that is so many lines further down, or up if `by` is less than 0. It is always
+    /// another one than `line`. None before the first line, and behind the last
+    /// one it is as many as there are.
+    pub(super) fn line_beside(&self, line: usize, by: i64) -> Option<usize> {
+        let to = line as i64 + by;
+        if by < 0 {
+            let before = self.first_of(line).checked_sub(1)?;
+            let to = usize::try_from(to).ok()?;
+            return Some(self.line_for_keys(to.min(before)));
+        }
+        let to = self.with_numbers(line).end.max(to as usize);
+        Some(if to < self.len() {
+            self.line_for_keys(to)
+        } else {
+            self.len()
+        })
+    }
+    /// This line for the keys with the lines of numbers before its first letter and behind its last one.
+    pub(super) fn with_numbers(&self, line: usize) -> Range<usize> {
+        let next = line + 1;
+        let goes_on = next < self.len() && self.line_for_keys(next) == line;
+        let end = if goes_on {
+            self.at_one_place(next).end() + 1
+        } else {
+            next
+        };
+        self.first_of(line)..end
+    }
     pub(super) fn len(&self) -> usize {
         self.lines.len() + usize::from(self.cut.is_some())
     }
@@ -236,8 +330,53 @@ impl Flow {
     fn has_letters(&self, mut lines: Range<usize>) -> bool {
         lines.any(|at| {
             let (bytes, rest) = self.bytes(at);
-            rest || !self.text[bytes].trim().is_empty()
+            rest || !self.text[bytes].trim().is_empty() || !self.numbers_in(at).is_empty()
         })
+    }
+    pub(super) fn marks(&self) -> &[TextMark] {
+        self.parts.marks()
+    }
+    /// Which of the marks have their numbers in this line.
+    fn numbers_in(&self, at: usize) -> Range<usize> {
+        self.lines.get(at).map_or(0..0, |line| line.marks.clone())
+    }
+    /// How much of a line has to stay free for these numbers, by the bytes of what is drawn.
+    pub(super) fn rooms(&self, at: usize) -> Vec<(usize, u32)> {
+        let start = self.bytes(at).0.start;
+        let (mut before, mut drawn) = (start, 0);
+        let rooms = self.numbers_in(at).map(|mark| {
+            let to = self.marks()[mark].words.start;
+            drawn += clean_line(&self.text[before..to], true).len();
+            before = to;
+            (drawn, self.numbers[mark] * self.scale)
+        });
+        rooms.collect()
+    }
+    /// The marks of which something is in this line: which one it is, how much room its number takes there,
+    /// in points, and which of the bytes of the line are its words. Those with a number come last, in the order
+    /// of [`rooms`](Self::rooms).
+    pub(super) fn marks_in(&self, at: usize) -> Vec<(usize, Option<u32>, Range<usize>)> {
+        let Some(Row { bytes, marks, .. }) = self.lines.get(at) else {
+            return Vec::new();
+        };
+        // They lie in each other, so all that go on here are around the last one before, or are that one. A
+        // line of numbers has no words.
+        let last = marks.start.checked_sub(1).filter(|_| !bytes.is_empty());
+        let before = last
+            .into_iter()
+            .flat_map(|last| std::iter::once(last).chain(self.parts.marks_around(last)));
+        let mut all: Vec<_> = before
+            .filter(|mark| self.marks()[*mark].words.end > bytes.start)
+            .map(|mark| (mark, None))
+            .collect();
+        all.reverse();
+        all.extend(marks.clone().map(|mark| (mark, Some(self.numbers[mark]))));
+        let all = all.into_iter().map(|(mark, number)| {
+            let words = &self.marks()[mark].words;
+            let start = words.start.max(bytes.start);
+            (mark, number, start..words.end.min(bytes.end).max(start))
+        });
+        all.collect()
     }
     /// A line as it is drawn, without the spaces at its end. In a block they stay.
     pub(super) fn line(&self, at: usize) -> String {
@@ -257,6 +396,9 @@ impl Flow {
         } else {
             0
         };
+        // The spaces before a number at the end stay too.
+        let number = self.rooms(at).last().map_or(0, |room| room.0);
+        let kept = kept.max(number.min(drawn.len()));
         drawn.truncate(kept + drawn[kept..].trim_end().len());
         drawn
     }
@@ -282,6 +424,9 @@ impl Flow {
     pub(super) fn sign(&self, at: usize) -> Option<(usize, u32)> {
         let Range { start, end } = self.lines.get(at)?.bytes;
         let item = self.parts.item_on(start).filter(|item| item.number == 0)?;
+        if self.first_of(at) < at {
+            return None;
+        }
         let away = (self.sign + self.inside(start)) / self.scale;
         Some((item.start.min(end), away))
     }
@@ -353,6 +498,36 @@ fn wrap(text: &str, width: u32, style: Style) -> Vec<Range<usize>> {
     lines
         .map(|line| back.find(line.start)..back.find(line.end))
         .collect()
+}
+/// Moves each place that is within a letter to the end of that. The letters are those that are drawn: an accent joins the
+/// `�` that is drawn for an odd character, but not the character itself.
+pub(super) fn to_letter_ends(text: &str, mut places: Vec<&mut usize>) {
+    if places.is_empty() {
+        return;
+    }
+    places.sort();
+    let drawn = clean_lines(text, true);
+    let mut to_drawn = Places::new(text.char_indices().zip(drawn.char_indices()), &drawn);
+    let mut to_raw = Places::new(drawn.char_indices().zip(text.char_indices()), text);
+    let bytes = drawn.as_bytes();
+    // Two of these are always two letters, so nothing before them matters.
+    let is_plain = |at: usize| bytes.get(at).is_none_or(|b| b.is_ascii() && *b != b'\n');
+    // Up to here all is known. A letter ends there.
+    let mut known = 0;
+    for place in places {
+        let at = to_drawn.find(*place);
+        if at > known {
+            let mut near = (known + 1..=at).rev();
+            known = near
+                .find(|at| is_plain(at - 1) && is_plain(*at))
+                .unwrap_or(known);
+            let mut letters = drawn[known..].graphemes(true);
+            while known < at {
+                known += letters.next().map_or(1, str::len)
+            }
+        }
+        *place = to_raw.find(known)
+    }
 }
 /// Finds the places of one text in another. Each character of one stands for one of the other, but the
 /// places differ, as a `�` can be longer. They are asked for in their order.
@@ -453,6 +628,13 @@ impl Node {
         (x, rtl)
     }
 }
+/// How many original bytes were included, and which ones may name a mark.
+/// A cut at the side can leave gaps between lines, so in that case we
+/// publish only the number as the name.
+pub(crate) struct PublishedText {
+    pub bytes: usize,
+    pub contiguous: Range<usize>,
+}
 impl Tree {
     /// The lines of a paragraph that are in view. One that is only partly in view is left out, as half a
     /// line cannot be read. But if no text around it has a whole one in view, nothing would be left of
@@ -514,7 +696,7 @@ impl Tree {
     /// stand, so there are some of each. A sign stands for the missing ones, and one in front for the
     /// lines above, as what is left can say the opposite. Also returns how many bytes of the text
     /// these are, without the signs. None if no line is in view.
-    pub(crate) fn paragraph_in_view(&self, id: Id) -> Option<(String, usize)> {
+    pub(crate) fn paragraph_in_view(&self, id: Id) -> Option<(String, PublishedText)> {
         let n = &self.nodes[&id];
         // One that is hidden has no place, so its lines would be wrapped anew.
         if n.clip.w == 0 {
@@ -537,15 +719,33 @@ impl Tree {
         if all.start > 0 {
             sign(&mut told)
         }
-        if n.clip.w == n.rect.w {
-            told += &text[all]
+        // The first glyph can be forced past the edge by its number
+        // even in a paragraph that has its entire width in view.
+        let mut contiguous = n.clip.w == n.rect.w;
+        if contiguous && !lines.clone().any(|at| !flow.numbers_in(at).is_empty()) {
+            told += &text[all.clone()]
         } else {
             for at in lines.clone() {
                 let drawn = flow.line(at);
                 let line = texts.look_line(&flow, at).ok()?;
                 let wide = line.width().div_ceil(scale);
                 let (x, _) = n.line_x(&flow, at, wide, self.rtl());
-                let seen = letters_in_view(&line, &drawn, x, n.clip, scale);
+                let mut seen = letters_in_view(&line, &drawn, x, n.clip, scale);
+                // prefix() counts letters. If the clip ends in a reserved
+                // space, the letter after it has not started yet.
+                let right = (i64::from(n.clip.x) + i64::from(n.clip.w) - i64::from(x)).max(0);
+                let right = (right as u32).saturating_mul(scale);
+                if right == 0 {
+                    seen = 0..0;
+                } else {
+                    for (&left, (byte, width)) in line.rooms().iter().zip(flow.rooms(at)) {
+                        if right <= left + width {
+                            seen.end = seen.end.min(byte);
+                            break;
+                        }
+                    }
+                }
+                contiguous &= seen == (0..drawn.len());
                 let start = |at| flow.part(at..at + 1).start;
                 let next = if at + 1 < lines.end {
                     start(at + 1)
@@ -576,7 +776,18 @@ impl Tree {
         told.truncate(told.floor_char_boundary(VALUE));
         let signs = signs.iter().filter(|at| **at < told.len()).count();
         let len = told.len() - signs * '…'.len_utf8();
-        Some((told, len))
+        let contiguous = if contiguous {
+            all.start..all.start + len
+        } else {
+            0..0
+        };
+        Some((
+            told,
+            PublishedText {
+                bytes: len,
+                contiguous,
+            },
+        ))
     }
     /// The part of a label that is told: all of a short one that is at least partly in view, and
     /// otherwise the letters in view. None if none of it is.

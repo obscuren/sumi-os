@@ -18,8 +18,8 @@ use sumi_gfx::{Canvas, Color, text::Text};
 const FRAME: u32 = 2;
 pub(super) const WIDE_FRAME: u32 = 4;
 /// Height and minimum width of a number in logical pixels.
-const BOX: u32 = 17;
-const BESIDE: u32 = 2;
+pub(super) const BOX: u32 = 17;
+pub(super) const BESIDE: u32 = 2;
 
 #[derive(Clone, Copy, PartialEq)]
 struct Placed {
@@ -200,8 +200,7 @@ impl Tree {
     }
     /// A number, and how wide and high its box is.
     fn number_width(&self, number: u16, scale: u8) -> Result<u32, Error> {
-        let line = self.texts.borrow_mut().number(number, false)?;
-        Ok(BOX.max(line.width().div_ceil(scale.into()) + 2 * BESIDE))
+        self.texts.borrow_mut().number_width(number, scale)
     }
     /// How wide and high all numbers of an element or a row are, beside each other. It is the same whether
     /// one of them stands out, so nothing moves then.
@@ -309,23 +308,34 @@ impl Tree {
         its: (Id, Option<Id>),
         place: Rect,
     ) -> Result<(), Error> {
-        let scale = u32::from(c.scale());
         let mut before = 0;
         for mark in self.marks_of(its) {
             let wide = self.number_width(mark.number, c.scale())?;
-            let line = self.texts.borrow_mut().number(mark.number, true)?;
             let x = place.x + s.locale.leading(place.w, wide, before) as i32;
-            c.fill(Rect::new(x, place.y, wide, BOX), Color::rgb(s.theme.seal));
-            let (w, h) = (line.width().div_ceil(scale), line.height().div_ceil(scale));
-            let at = (
-                x + (wide - w) as i32 / 2,
-                place.y + (BOX as i32 - h as i32) / 2,
-            );
-            text.draw(c, at, &line, Color::rgb(s.theme.title_text))
-                .map_err(|_| Error::Text)?;
+            self.paint_number(c, text, s, mark.number, Rect::new(x, place.y, wide, BOX))?;
             before += wide
         }
         Ok(())
+    }
+    /// The same box and bold digits on a control, a row or a line of text.
+    pub(super) fn paint_number(
+        &self,
+        c: &mut Canvas<'_>,
+        text: &mut Text,
+        s: &Snapshot,
+        number: u16,
+        place: Rect,
+    ) -> Result<(), Error> {
+        let scale = u32::from(c.scale());
+        let line = self.texts.borrow_mut().number(number, true)?;
+        c.fill(place, Color::rgb(s.theme.seal));
+        let (w, h) = (line.width().div_ceil(scale), line.height().div_ceil(scale));
+        let at = (
+            place.x + (place.w as i32 - w as i32) / 2,
+            place.y + (place.h as i32 - h as i32) / 2,
+        );
+        text.draw(c, at, &line, Color::rgb(s.theme.title_text))
+            .map_err(|_| Error::Text)
     }
     /// Where the numbers of the marked elements stand, of those in `shown`. If neither the element nor
     /// its surroundings have room, draw neither the frame nor the numbers until there is room again.

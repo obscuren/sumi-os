@@ -218,7 +218,7 @@ impl Tree {
     /// The lines of a paragraph in the picture that clicks are for, or before the first picture those
     /// that would be there.
     pub(super) fn text_shown(&self, id: Id) -> Option<Rc<selecting::SeenText>> {
-        if self.needs_layout || !self.is_selectable(id) {
+        if self.needs_layout || !self.is_selectable(id) && !self.has_text_marks(id) {
             return None;
         }
         let painted = self.pictures.painted.borrow();

@@ -90,16 +90,24 @@ impl Style {
         mixed.map_or(0, |mixed| mixed.height().div_ceil(self.scale.into()))
     }
     /// How high a line of a paragraph is, in points.
-    pub fn line_of(self, look: Look) -> u32 {
+    pub fn line_of(self, look: Look, marked: bool) -> u32 {
         if look == Look::default() {
             return self.line_height();
         }
         let letters = self.letters_of(look);
-        if !look.large || letters == 0 {
-            return letters;
+        let high = if look.large && letters > 0 {
+            let reading = f32::from(self.reading) * sumi_style::READING_LINE_HEIGHT;
+            letters.max(reading.round() as u32)
+        } else {
+            letters
+        };
+        if !marked || letters == 0 {
+            return high;
         }
-        let high = f32::from(self.reading) * sumi_style::READING_LINE_HEIGHT;
-        letters.max(high.round() as u32)
+        // Large type is centred. Use its existing space below the
+        // letters and make room only for what is missing.
+        let under = text_marks::UNDER;
+        high.max(letters + under).max(marks::BOX + under)
     }
     /// How much of a line that is so high is above its letters.
     pub fn above(self, look: Look, high: u32) -> u32 {
@@ -126,8 +134,10 @@ struct Known {
     /// The lines of the paint before, while painting.
     before: BTreeMap<Rc<str>, Rc<Line>>,
 }
+/// How a line in two faces is set, and the room that stays free in it.
+pub(super) type Setting = (Vec<(usize, Set)>, Vec<(usize, u32)>);
 /// A line in two faces: whether it is large, the text and how that is set.
-pub(super) type Key = (bool, Rc<str>, Vec<(usize, Set)>);
+pub(super) type Key = (bool, Rc<str>, Setting);
 #[derive(Default)]
 pub(super) struct Texts {
     style: Style,
@@ -230,14 +240,20 @@ impl Texts {
             kept.push(flow.clone());
             return flow.clone();
         }
+        let style = self.style;
+        let number_room = |number| {
+            self.number_width(number, style.scale).unwrap_or(marks::BOX) + 2 * marks::BESIDE
+        };
         let (flow, new) = flow::Flow::new(
             (text.clone(), spans.cloned()),
             width,
-            (self.style, look),
+            (style, look),
             before,
+            number_room,
         );
         self.measured = self.measured.saturating_add(new as u32);
         let flow = Rc::new(flow);
+        let kept = self.flows.entry(id).or_default();
         if kept.len() > 1 {
             kept.remove(0);
         }
@@ -269,6 +285,11 @@ impl Texts {
         let (line, new) = self.laid_out(face, text)?;
         self.measured = self.measured.saturating_add(new.into());
         Ok(line)
+    }
+    /// Width in logical pixels, with space on both sides of the digits.
+    pub(super) fn number_width(&mut self, number: u16, scale: u8) -> Result<u32, Error> {
+        let line = self.number(number, false)?;
+        Ok(marks::BOX.max(line.width().div_ceil(scale.into()) + 2 * marks::BESIDE))
     }
     /// The digits on a seal. A measurement alone draws nothing.
     pub fn number(&mut self, number: u16, draw: bool) -> Result<Rc<Line>, Error> {
@@ -357,15 +378,15 @@ impl Texts {
             self.note(Face::Ui, &text);
             return Ok(line);
         }
-        self.draw_mixed(flow.look, text, flow.sets(at))
+        self.draw_mixed(flow.look, text, (flow.sets(at), flow.rooms(at)))
     }
     pub fn draw_mixed(
         &mut self,
         look: Look,
         text: String,
-        sets: Vec<(usize, Set)>,
+        setting: Setting,
     ) -> Result<Rc<Line>, Error> {
-        let key = (look.large, text.into(), sets);
+        let key = (look.large, text.into(), setting);
         let (key, line) = match self.mixed.get_key_value(&key) {
             Some((key, line)) => (key.clone(), line.clone()),
             None => match self.mixed_before.remove_entry(&key) {
@@ -380,9 +401,14 @@ impl Texts {
         self.mixed.insert(key, line.clone());
         Ok(line)
     }
-    fn set_mixed(&self, look: Look, text: &str, sets: &[(usize, Set)]) -> Result<Rc<Line>, Error> {
+    fn set_mixed(
+        &self,
+        look: Look,
+        text: &str,
+        (sets, rooms): &Setting,
+    ) -> Result<Rc<Line>, Error> {
         let mixed = self.style.mixed(look);
-        let line = mixed.and_then(|mut mixed| mixed.layout(text, sets));
+        let line = mixed.and_then(|mut mixed| mixed.layout_with_rooms(text, sets, rooms));
         line.map(Rc::new).map_err(|_| Error::Text)
     }
     /// As `look`, for a line of a paragraph.
@@ -391,7 +417,8 @@ impl Texts {
         if flow.look == Look::default() {
             return self.look(Face::Ui, &text);
         }
-        let key = (flow.look.large, text.into(), flow.sets(at));
+        let setting = (flow.sets(at), flow.rooms(at));
+        let key = (flow.look.large, text.into(), setting);
         if let Some(line) = self.mixed.get(&key) {
             return Ok(line.clone());
         }

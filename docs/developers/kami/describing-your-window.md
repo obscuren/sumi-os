@@ -5,7 +5,7 @@ audience: developers
 subsystem: kami
 topic: describing-your-window
 status: current
-verified_at: "ff4feb79b7b60a6645c9cbc81a2c0f719061cc78"
+verified_at: "965dea272670dd8085c19cf36c242219cd710877"
 order: 20
 sources:
   - user-std/kami/src/describe.rs
@@ -30,6 +30,8 @@ sources:
   - user-std/appd/src/guest.rs
   - user-std/appd/src/driver/desktop/clients.rs
   - user-std/windowd/src/layers.rs
+  - user-std/sumi-ui/src/text_marks.rs
+  - user-std/sumi-ui/src/tests/text_marks.rs
 ---
 
 # Describe your window to an assistant or a screen reader
@@ -89,7 +91,7 @@ three numbers in `Surface` say which window is meant. In a test any numbers but 
 - How far an area is scrolled, and what has the focus.
 - What is scrolled out of sight too. Only the content of a `Text` or a `Paragraph`, the text of a
   field and the values in a drawing are then replaced by their length, and the rows of a list or a
-  table are left out. Labels, descriptions, things, states, progress, the word of a status and what the
+  table and interactive references in a paragraph are left out. Labels, descriptions, things, states, progress, the word of a status and what the
   [subject](#say-what-this-is) names are given, within the limits.
 - The numbers that you gave to rows and items: the ids of the rows in view, and the `key` of
   each drawn part and of each selected item. The printed text does not show them, but the
@@ -121,6 +123,12 @@ A person sees only a part of such a text, and an assistant gets no more than tha
 | A [`Paragraph`](long-windows.md#show-a-long-text) | The lines in view. Of a line that is cut off at a side, only the letters in view |
 | A `Text` or `Text::status` of more than 256 bytes | The letters in view |
 | A shorter one | All of it, as soon as any part of it is in view |
+
+With [`on_mark`](text-and-fields.md#put-numbered-references-in-a-paragraph),
+each reference in view also gives a button under the paragraph. The
+number belongs to that button. It adds no digits to the paragraph's
+value or to a selection. Use public numbers, since the reader can see
+them even where only part of the marked words is visible.
 
 Letters are told whole, also if only a part of one is in view. A `Paragraph` shows only whole lines, unless
 there is [room for none](long-windows.md#show-a-long-text), so only those are told. The reader learns how many bytes there are besides.

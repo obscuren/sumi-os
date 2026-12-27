@@ -183,7 +183,8 @@ fn spans_that_do_not_fit_are_ignored() {
         super::paint(t, &s, 1, true)
     };
     let look = pixels(&mut window(text, &[]));
-    for style in [Style::Code, Style::Block, Style::Item] {
+    let styles = [Style::Code, Style::Block, Style::Item, Style::Mark(7)];
+    for style in styles {
         for range in &odd {
             let mut t = window(text, &[(range.clone(), style)]);
             assert_eq!(show(&mut t, (200, 200), 1, &s), plain);
@@ -199,7 +200,7 @@ fn spans_that_do_not_fit_are_ignored() {
     let look = pixels(&mut window(text, std::slice::from_ref(&good)));
     assert!(look != without);
     for range in odd {
-        for style in [Style::Code, Style::Block, Style::Item] {
+        for style in styles {
             let bad = (range.clone(), style);
             for spans in [vec![bad.clone(), good.clone()], vec![good.clone(), bad]] {
                 assert!(pixels(&mut window(text, &spans)) == look, "{spans:?}")
@@ -210,8 +211,10 @@ fn spans_that_do_not_fit_are_ignored() {
     let look = pixels(&mut window(text, &[(2..8, Style::Block)]));
     assert!(look != without);
     for other in [7..12, 0..5] {
-        let spans = [(2..8, Style::Block), (other, Style::Code)];
-        assert!(pixels(&mut window(text, &spans)) == look)
+        for style in [Style::Code, Style::Mark(7)] {
+            let spans = [(2..8, Style::Block), (other.clone(), style)];
+            assert!(pixels(&mut window(text, &spans)) == look)
+        }
     }
 }
 #[test]

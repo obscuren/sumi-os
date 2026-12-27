@@ -5,7 +5,7 @@ audience: developers
 subsystem: kami
 topic: text-and-fields
 status: current
-verified_at: "ff4feb79b7b60a6645c9cbc81a2c0f719061cc78"
+verified_at: "965dea272670dd8085c19cf36c242219cd710877"
 order: 26
 sources:
   - user-std/kami/src/view.rs
@@ -38,6 +38,10 @@ sources:
   - user-std/sumi-ui/src/tests/chips.rs
   - user-std/sumi-ui/src/tests/rich.rs
   - user-std/sumi-ui/src/tests/selecting.rs
+  - user-std/kami/src/marks.rs
+  - user-std/kami/src/runtime/marks.rs
+  - user-std/sumi-ui/src/text_marks.rs
+  - user-std/sumi-ui/src/tests/text_marks.rs
 ---
 
 # Let people select and copy text
@@ -124,10 +128,11 @@ fn a_selection_is_for_its_letters() {
 
 If nothing is selected in view, the keys start at the first line in view.
 
-**Tab stops at a `Paragraph` only if it is longer than its view.** The view is the `Scroll` around it,
+**Tab stops at the paragraph itself only if it is longer than its view.** The view is the `Scroll` around it,
 or else the window. All of a shorter one can be read without any key, and a form with many would need
 many presses of Tab. So a short text is selected with the mouse, or by keys after your app called
-`Scene::focus`.
+`Scene::focus`. A short paragraph can still have
+[numbered references](#put-numbered-references-in-a-paragraph) with their own Tab stops.
 
 Buttons, names of columns, rows and cells are no `Paragraph`s, and a click on them does what it always
 did.
@@ -141,6 +146,9 @@ A click on a text takes the focus, also from a field. The person can still type 
 | A letter, Space, or a paste with **Super+V** or **Ctrl+V** | The focus goes to the field, and the letter or the text comes in there |
 | **Return** | The focus goes to the field, and nothing else. Your `.on_key(...)` of the field does not hear of it. The next Return is for the field |
 | All other keys of the [table above](#what-people-can-do-in-a-paragraph) | They stay with the text |
+
+When a [reference](#put-numbered-references-in-a-paragraph) has keyboard
+focus, Return and Space without modifiers press it instead.
 
 The field is the one in which the person was last, also if something else, such as a button, had the focus
 in between. When a `Dialog` with a field of its own closes, it is again the one from before the dialog. If
@@ -232,6 +240,7 @@ fn page() -> Scene {
 | `Code` | In the mono font, within a line |
 | `Block` | In the mono font, on a ground of its own. All spaces stay, and a line that is too long ends at any letter |
 | `Item` | An item of a list. Its later lines begin below its first word |
+| `Mark(number)` | A numbered box followed by the underlined words in the span |
 
 Selecting and all that this page says is as in any other `Paragraph`. The `- ` before an item is only drawn.
 It is not in your text, so it is in no copy either:
@@ -267,6 +276,74 @@ fn a_copy_has_no_signs() {
 `.large()` is for a text that people read, not only look at, such as an answer or a manual. Its letters
 have 18 pixels instead of 13, and its lines stand further apart. It works with `Paragraph::new` too. For
 any other view it does nothing. If a person has chosen another size of letters, these change as well.
+
+## Put numbered references in a paragraph
+
+To let someone follow a reference to an order, mark its words with
+`Style::Mark(number)`. Use a byte range in the original text. Kami draws
+the number before those words and a line beneath them. If the range
+starts with spaces before a word, the number follows the spaces.
+Selecting or copying the answer gives the original words. An empty range such as
+`20..20` draws the number alone.
+
+In this example **Tab** twice and **Return** pick the second order.
+
+```rust
+use kami::{Style, Touch, keys, prelude::*};
+
+fn answer(picked: State<u16>, shown: State<Option<u16>>) -> Scene {
+    Scene::new(move |_| {
+        let text = "Unpaid orders include 1042 and 1043.";
+        let reference = |order: &str, number| {
+            let at = text.find(order).unwrap();
+            (at..at + order.len(), Style::Mark(number))
+        };
+        let spans = [reference("1042", 1), reference("1043", 2)];
+        let answer = Rich { text: text.into(), spans: spans.into() };
+        let (picked, shown) = (picked.clone(), shown.clone());
+        Paragraph::rich(answer).label("Answer").on_mark(move |number, touch| {
+            match touch {
+                Touch::Over => shown.set(Some(number)),
+                Touch::Out => shown.set(None),
+                Touch::Press => picked.set(number),
+            }
+        })
+    })
+}
+
+#[test]
+fn the_second_reference() {
+    let (picked, shown) = (State::new(0), State::new(None));
+    let mut scene = answer(picked.clone(), shown.clone());
+    scene.update(300, 100, 1).unwrap();
+    scene.key(keys::TAB, 0, false);
+    scene.key(keys::TAB, 0, false);
+    assert_eq!(shown.get(), Some(2));
+    scene.key(keys::RETURN, 0, false);
+    assert_eq!(picked.get(), 2);
+}
+```
+
+With `on_mark`, each reference is a button. **Tab** follows the text
+order, **Shift+Tab** goes back, and **Return** or **Space** presses the
+focused reference. A click presses it and gives focus to the paragraph.
+Dragging from a reference selects text without pressing it.
+
+Only one reference has `Touch::Over` at a time. The pointer takes
+precedence over keyboard focus. The previous reference gets `Touch::Out`
+before the next one gets `Touch::Over`. Reuse a number only when both
+presses should have the same effect. The handler gets the number alone
+to identify the reference.
+
+A window reader gets a button for each interactive reference in view.
+If the paragraph can share the entire range, the button bears those
+words and its value gives the number when different. For an empty or
+partly hidden range the button bears just the number. Without
+`on_mark`, references are drawn only. They add no buttons or Tab stops.
+
+For an answer that can change between pictures, use `only_as_shown`
+with a version that changes when the targets change. The app chooses
+what a press does. Words from another app can be misleading.
 
 ## Put labels in a field
 

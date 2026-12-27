@@ -4,7 +4,7 @@
 //! Of a private part and a password field nothing is collected beyond what
 //! `sumi_exchange::semantics` lets them say. It checks that once more.
 use super::{
-    Id, Kind, Status, Tree,
+    Id, Kind, Status, TextMark, Tree,
     layout::clip,
     table::{COLUMNS, Table},
 };
@@ -79,6 +79,8 @@ pub struct Names {
     revision: u64,
     /// The columns of each table that the last description listed.
     columns: BTreeMap<Id, Vec<Id>>,
+    /// The marks of each text that the last description listed.
+    marks: BTreeMap<Id, Vec<TextMark>>,
     /// The sum of the last content, and what it is made with.
     content: u64,
     keys: RandomState,
@@ -90,6 +92,7 @@ impl Default for Names {
             told: BTreeMap::new(),
             revision: 0,
             columns: BTreeMap::new(),
+            marks: BTreeMap::new(),
             content: 0,
             keys: RandomState::new(),
         }
@@ -102,10 +105,12 @@ impl Names {
     pub fn forget_elements(&mut self) {
         self.told.clear();
         self.columns.clear();
+        self.marks.clear();
     }
 
     /// The element that has this number. A private part, a row and a part of a drawing are none, as
-    /// nothing can be done with them. For a column see [`column`](Self::column).
+    /// nothing can be done with them. For a column see [`column`](Self::column), and for a mark in a text
+    /// [`text_mark`](Self::text_mark).
     ///
     /// It also knows elements that the last description had no room for. Before anything is done
     /// for a reader, ask the snapshot whether it lists the number, as [`Snapshot::validate`] does.
@@ -123,6 +128,12 @@ impl Names {
         let table = self.element(number >> 32)?;
         let at = (number as u32 as usize).checked_sub(1)?;
         Some((table, *self.columns.get(&table)?.get(at)?))
+    }
+    /// The mark in a text that has this number: the text, and which one it is in that.
+    pub fn text_mark(&self, number: u64) -> Option<(Id, TextMark)> {
+        let text = self.element(number >> 32)?;
+        let at = (number as u32 as usize).checked_sub(1)?;
+        Some((text, self.marks.get(&text)?.get(at)?.clone()))
     }
     fn revise(&mut self, content: Content) -> Result<u64> {
         if self.revision == 0 || content.sum != self.content {
@@ -183,6 +194,12 @@ impl Content {
             self.add(("part", number, at, p.key, what))
         }
     }
+    fn text_marks(&mut self, marks: &[TextMark], number: u64) {
+        for (at, mark) in marks.iter().enumerate() {
+            let words = (mark.words.start, mark.words.end);
+            self.add(("mark", number, at, mark.number, words))
+        }
+    }
     /// What is in an element, in order, also the private parts. A button means something else
     /// beside another text.
     fn order(&mut self, of: u64, numbers: &[u64]) {
@@ -231,11 +248,13 @@ fn within(of: u64, at: usize) -> u64 {
     of << 32 | (at as u64 + 1)
 }
 /// What is to be pressed.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Pressed {
     Element(Id),
     /// The name of a column of this table, which means sorting by it.
     Column(Id, Id),
+    /// A mark in this text.
+    Mark(Id, TextMark),
 }
 pub struct Publisher {
     names: Names,
@@ -275,12 +294,18 @@ impl Publisher {
             let (table, column) = self.names.column(number)?;
             Some(Pressed::Column(table, column))
         };
-        let target = element.or_else(column).ok_or(Error::Stale)?;
+        let mark = || {
+            let (text, mark) = self.names.text_mark(number)?;
+            Some(Pressed::Mark(text, mark))
+        };
+        let target = element.or_else(column).or_else(mark);
+        let target = target.ok_or(Error::Stale)?;
         match action.request.action {
             FOCUS => {
                 match target {
                     Pressed::Element(id) => tree.focus(id),
                     Pressed::Column(table, column) => tree.focus_column(table, column),
+                    Pressed::Mark(text, mark) => tree.focus_mark(text, mark),
                 }
                 .map_err(|_| Error::Stale)?;
                 Ok(None)
@@ -426,6 +451,7 @@ impl<F: Fn(Id) -> About> Collector<'_, F> {
         if matches!(n.kind, Kind::Label | Kind::Status(_) | Kind::Paragraph)
             && n.label.is_empty()
             && text.is_empty()
+            && !tree.has_text_marks(id)
             && about == About::default()
         {
             return Ok(());
@@ -441,7 +467,9 @@ impl<F: Fn(Id) -> About> Collector<'_, F> {
             label: n.label.to_string(),
             states: states & given_states(n.kind),
             enabled,
-            focused: tree.focus == Some(id) && tree.focused_column().is_none(),
+            focused: tree.focus == Some(id)
+                && tree.focused_column().is_none()
+                && tree.focused_mark().is_none(),
             actions: match role {
                 _ if !enabled => 0,
                 Role::Canvas if n.label.is_empty() => 0,
@@ -522,9 +550,25 @@ impl<F: Fn(Id) -> About> Collector<'_, F> {
                 }
             }
             Kind::Paragraph => {
-                let (given, len) = tree.paragraph_in_view(id).unzip();
-                node.more = (text.len() - len.unwrap_or(0)) as u64;
-                node.value = given
+                let (given, published) = tree.paragraph_in_view(id).unzip();
+                node.more = (text.len() - published.as_ref().map_or(0, |p| p.bytes)) as u64;
+                node.value = given;
+                if tree.has_text_marks(id) {
+                    // A paragraph can have no layout when its scroll
+                    // area is out of sight. Its references still count
+                    // for the revision. No need to wrap its lines.
+                    let marks = if n.rect.w == 0 {
+                        let end = super::flow::cut(text).unwrap_or(text.len());
+                        let spans = n.spans.as_deref().unwrap_or_default();
+                        super::rich::Parts::new(text, end, spans).marks().to_vec()
+                    } else {
+                        tree.text_marks_of(id)
+                    };
+                    self.content.text_marks(&marks, node.id);
+                    let shown = published.map_or(0..0, |p| p.contiguous);
+                    inside = text_marks(tree, n, &marks, &node, shown);
+                    self.names.marks.insert(id, marks);
+                }
             }
             Kind::MenuBar
             | Kind::Row
@@ -615,6 +659,41 @@ fn table_rows(n: &super::Node, t: &Table, table: &Node) -> Vec<Node> {
     });
     all.filter(|row| row.bounds.is_some()).collect()
 }
+/// The marks in a text that can be pressed and are in view. The text itself does not show where they are.
+fn text_marks(
+    tree: &Tree,
+    n: &super::Node,
+    marks: &[TextMark],
+    text: &Node,
+    shown: Range<usize>,
+) -> Vec<Node> {
+    let focused = tree.focused_mark().filter(|_| tree.focus == Some(n.id));
+    let all = tree.marks_in_view(n.id).into_iter();
+    let all = all.filter_map(|(at, places)| {
+        let mark = marks.get(at)?;
+        let label = if shown.start <= mark.words.start && mark.words.end <= shown.end {
+            tree.name_of_mark(n.id, mark)
+        } else {
+            mark.number.to_string()
+        };
+        let number = mark.number.to_string();
+        Some(Node {
+            role: Role::Button,
+            // Its first visible pressable segment, clear of inner marks.
+            bounds: bounds(*places.first()?),
+            value: Some(number).filter(|number| *number != label),
+            label,
+            focused: focused == Some(mark),
+            actions: if text.enabled {
+                Role::Button.actions()
+            } else {
+                0
+            },
+            ..part(text, at)
+        })
+    });
+    all.collect()
+}
 fn parts(drawn: Vec<Drawn>, drawing: &Node) -> Vec<Node> {
     let all = drawn.into_iter().take(DRAWN).enumerate().map(|(at, p)| {
         let (value, more) = p.value.map_or((None, 0), |value| shown(drawing, &value));
@@ -632,8 +711,8 @@ fn parts(drawn: Vec<Drawn>, drawing: &Node) -> Vec<Node> {
     });
     all.collect()
 }
-/// A row or column of a table, a row of a list or a part of a drawing. It is no element. Only with a
-/// column that sorts something can be done.
+/// A row or column of a table, a row of a list, a mark in a text or a part of a drawing. It is no element.
+/// Only with a column that sorts and with a mark something can be done.
 fn part(of: &Node, at: usize) -> Node {
     Node {
         enabled: of.enabled,
@@ -831,6 +910,7 @@ impl Tree {
     ) -> Result<(Vec<Node>, Content, bool)> {
         let content = Content::new(names.keys.clone());
         names.columns.clear();
+        names.marks.clear();
         let mut all = Collector {
             tree: self,
             about,

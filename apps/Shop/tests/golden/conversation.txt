@@ -16,6 +16,9 @@ contents:
     item "Which papers are there?", 3 of 3
   scroll area
     text "Answer": "Two orders are not paid.\u{a}Order 1042 is from North Paper.\u{a}Order 1043 is from Studio Ink.\u{a}Both were sent on 2 June, and the invoices went out by mail on the same day."
+      button "Order 1042": "1"
+      button "Order 1043": "2"
+      button "3"
   field "Your question", focused, empty
     button "Order 1042"
       button "Remove Order 1042"

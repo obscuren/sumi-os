@@ -320,6 +320,7 @@ impl Tree {
                         let flow = self.flow(id, r.w);
                         let high = n.line_height;
                         let lower = Style::new(s, scale).above(flow.look, high);
+                        let reference = if focused { self.focused_mark() } else { None };
                         for at in self.lines_in_view(id, &flow) {
                             let line = self.texts.borrow_mut().draw_line(&flow, at)?;
                             let wide = line.width().div_ceil(scale.into());
@@ -345,6 +346,17 @@ impl Tree {
                                 };
                                 c.fill(Rect::new(x + from, y, wide, n.line_height), rgb(color))
                             }
+                            let marks = self.text_marks(&flow, at, &line);
+                            // Large type already has space below most glyphs.
+                            // Use the top margin if a descender needs that space.
+                            let lower = match line.ink() {
+                                Some(ink) if !marks.is_empty() => {
+                                    let bottom = (ink.y + ink.h as i32).max(0) as u32;
+                                    let used = bottom.div_ceil(scale.into()) + text_marks::UNDER;
+                                    lower.min(high.saturating_sub(used))
+                                }
+                                _ => lower,
+                            };
                             let y_text = y + lower as i32;
                             let mut draw = |c: &mut Canvas<'_>, x, line: &Line| {
                                 let drawn = text.draw(c, (x, y_text), line, ink);
@@ -356,7 +368,7 @@ impl Tree {
                                 let sign = self.texts.borrow_mut().draw_mixed(
                                     flow.look,
                                     sign,
-                                    Vec::new(),
+                                    Default::default(),
                                 )?;
                                 // Its space is between it and the words, on whichever side they are.
                                 let x = if rtl {
@@ -367,6 +379,9 @@ impl Tree {
                                 };
                                 draw(c, x, &sign)?
                             }
+                            let row = y..y + high as i32;
+                            let place = (x, row);
+                            self.paint_text_marks(c, text, s, &marks, reference, place)?;
                             // A key moves it, so a person has to see where it is.
                             if let Some(caret) = caret.filter(|_| focused) {
                                 let last = r.x + r.w.saturating_sub(1) as i32;
@@ -666,6 +681,7 @@ impl Tree {
             && let Some(id) = self.focus
             && let n = &self.nodes[&id]
             && matches!(n.kind, Kind::Scroll | Kind::Paragraph)
+            && self.focused_mark().is_none()
         {
             c.outline(self.frame(id), rgb(theme.outline))
         }

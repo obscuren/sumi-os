@@ -133,7 +133,9 @@ impl Scene {
             }
             // It moves the caret, and the letters after it belong there.
             (BUTTON, 1) => {
-                let on = seen.filter(|seen| seen.menu.is_none() && seen.bar.is_none());
+                let on = seen.filter(|seen| {
+                    seen.menu.is_none() && seen.bar.is_none() && seen.mark.is_none()
+                });
                 let view = on.and_then(|seen| self.controls.views.get(&seen.on.as_ref()?.id));
                 self.popup.is_none() && view.is_some_and(|v| takes_text(v) && v.click.is_none())
             }

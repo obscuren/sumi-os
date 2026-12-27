@@ -5,7 +5,7 @@ audience: internals
 subsystem: kami
 topic: rows-and-clicks
 status: current
-verified_at: "ff4feb79b7b60a6645c9cbc81a2c0f719061cc78"
+verified_at: "965dea272670dd8085c19cf36c242219cd710877"
 order: 15
 sources:
   - user-std/sumi-ui/src/pictures.rs
@@ -65,6 +65,10 @@ sources:
   - user-std/sumi-window/src/strip.rs
   - user-std/windowd/src/keyboard.rs
   - crates/sumi-proto/src/window.rs
+  - user-std/kami/src/marks.rs
+  - user-std/kami/src/runtime/marks.rs
+  - user-std/sumi-ui/src/text_marks.rs
+  - user-std/sumi-ui/src/tests/text_marks.rs
 ---
 
 # Rows: which are read, which stay, and which one a click is for
@@ -185,7 +189,9 @@ picture also keeps the lines that could be seen of it (`Shown::texts`): where ea
 the text it shows, and what these were (`SeenLine` in `selecting.rs`). `text_at` finds the letter at the
 point in that picture. If the text of now has the same bytes there, the press counts for them. If not, it
 selects nothing. After a dropped picture only the lines count that it and the one before show at the same
-place (`same_texts`).
+place (`same_texts`). When a number precedes a letter, a drag reaches
+the far side of the letter at its own midpoint. The width of the number
+does not count toward that midpoint.
 
 A selection is two places in the text, and stays as long as the bytes up to its later end are the same
 (`Selected::follow`). So more text behind it leaves it, and any other text ends it.
@@ -285,12 +291,23 @@ key](../../developers/kami/clicks-and-keys.md#give-each-row-a-key).
 | Label in a field (`Chip`), its `×` | At the release. The press gives the label the focus, and the release on the `×` gives it to the field. The second press of a double click on a `×` does nothing, whatever is there by then, such as the next label (`Scene::is_double_click`) | The same as for a button |
 | Field | At the press: the focus and the caret | It is another one, or behind a dialog |
 | `Paragraph` | At the press: the focus, and where a selection starts. It follows the pointer | It is another one, or behind a dialog. If there are other letters by now, it gets the focus and selects nothing. With `.on_point(...)` the app gets the press |
-| Drawing with `.on_point(...)` | At the press | The same |
+| Reference in a paragraph with `.on_mark(...)` | At release on the same reference | The person selected text, the reference disappeared, or the version required by `.only_as_shown(...)` changed |
+| Drawing with `.on_point(...)` | At the press | As for a paragraph |
 | Text to drag out of a drawing (`.on_text_drag(...)`) | The drag begins at the press | A scroll bar or a divider is there, a menu is open or a modifier key is held. It ends if the focus moves |
 | Scroll bar, divider | At the press, and it follows the pointer | It is another one, or not at that point any more |
 | Anything with a menu, by the right button | At the release | It or the row is gone, or the pointer has left it or was more than 4 pixels away |
 
 A `Text`, a picture and a progress bar take no press. Only a scroll area around them gets the focus.
+
+For a reference in the paragraph, `Scene::touch` compares the mark under
+the pointer with the one that has keyboard focus. The pointer wins when
+they differ. The scene keeps the previous handler long enough to send
+`Touch::Out` before the next `Touch::Over`, even if the old paragraph
+went away. A click gives focus to the paragraph. Tab gives it to a
+specific reference and Return or Space presses that one. If a number
+disappears and comes back, the new reference does not inherit keyboard
+focus. See `the_focus_does_not_return_to_a_reused_number` and
+`a_click_is_for_the_version_that_was_shown`.
 
 Which row or column it is, `Tree::table_at` says. It uses `row_at`, so it names the row on screen.
 For a name it goes by the layout. Kami asks it before it does anything with the press
@@ -613,6 +630,13 @@ that does not have the input yet (`may_ask`). It still makes text only for the w
 At its turn Kami looks who takes the text (`TextOwner`): a field or something else that takes text, or
 an open menu. If nobody does, the key is handled as the plain key. So a Space that waited still
 presses a button.
+
+For a focused reference, Space without modifiers is a button press.
+Shift+Space still delivers its text to the field.
+After a failed paste, `Scene::only_types` also excludes a click on a
+reference, even when the paragraph has a text handler. The distinction
+keeps the click from starting an action while [D7s](../../invariants.md)
+limits input to typing and navigation.
 
 **On a text to read it is a field.** A click on a `Paragraph` takes the focus, and so does one on the
 `Scroll` around it. Who has copied something there wants to type on, and the letter should not be lost. So

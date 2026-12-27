@@ -7,6 +7,7 @@ pub use document::DocumentApp;
 mod describe;
 pub use describe::Selected;
 pub mod keys;
+mod marks;
 mod menu;
 mod runtime;
 mod secrets;
@@ -148,6 +149,7 @@ impl Controls {
                 .private(v.private)
                 // The app takes the presses on it.
                 .selects(v.point_handler.is_none())
+                .marks_act(v.mark_handler.is_some())
                 .quiet(v.quiet)
                 .arrow(v.quiet && v.bar)
                 .beside(v.beside.as_deref())
@@ -281,6 +283,10 @@ pub struct Scene {
     /// What the first mouse button went down on, and the second one.
     held: Option<seen::Down>,
     held_second: Option<seen::Down>,
+    /// Where the pointer is, if it is over the window.
+    pointer: Option<(i32, i32)>,
+    /// The mark whose app has heard `Touch::Over` last, and no `Touch::Out` yet.
+    touched: Option<marks::Touched>,
     /// Where and when the last press on a text or on the `×` of a label ([`menu::CROSS`]) was, for a double
     /// click.
     pressed_text: Option<(Id, (i32, i32), u64)>,
@@ -343,6 +349,8 @@ impl Scene {
             other_letters: false,
             held: None,
             held_second: None,
+            pointer: None,
+            touched: None,
             pressed_text: None,
             clicked: false,
             since: BTreeMap::new(),
@@ -408,6 +416,7 @@ impl Scene {
         self.point(&[]);
         self.clear_passwords();
         self.closed = true;
+        self.touch();
         self.cancel();
         self.dirty = Rc::new(Cell::new(false))
     }
@@ -431,7 +440,10 @@ impl Scene {
             changed |= self.renew_rows(w, h, scale)?;
             // Nothing in here is what the person does.
             let moved = self.focused() != focused || menu && self.popup.is_none();
-            if !(moved && self.focus_unasked(unasked) && self.dirty.get()) {
+            let told = moved && self.focus_unasked(unasked);
+            // A text can have gone or moved under the pointer.
+            let told = self.touch() || told;
+            if !(told && self.dirty.get()) {
                 break;
             }
         }
@@ -694,6 +706,7 @@ impl Scene {
         self.tree.focus(id)?;
         self.tree.reveal(id);
         self.chose(id);
+        self.touch();
         Ok(())
     }
     /// Lay out again after something scrolled. Input that comes before the next picture needs to

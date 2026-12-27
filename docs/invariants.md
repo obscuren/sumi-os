@@ -1992,7 +1992,17 @@ name is tried, since the person agreed to the one in the box.
 `nothing_is_written_after_a_lock_or_a_cancel` and `no_proof_no_question`. **tested** on the host. Step 9 of `kokoro-check` checks that the protected box names a new file,
 that an existing file or folder is preserved and that a name taken during confirmation is left alone.
 
-**A numbered mark can only point.** Kami draws a frame and number on a
+**An interactive reference belongs to its paragraph.** An app may
+draw a number with `Style::Mark`. It adds no bytes to the paragraph,
+selection or copy. With `on_mark`, a reference in view can appear as
+a button. Its label cannot disclose text omitted from the paragraph
+value. Private parts publish no such buttons. A press goes to the
+app's handler and conveys no authority over another window. See
+`sumi-ui/src/text_marks.rs` and `kami/src/marks.rs` under `user-std`.
+Host tests include `a_copy_has_no_number`, `marks_are_described` and
+`making_the_paragraph_private_withdraws_its_mark`.
+
+**A reader's numbered mark can only point.** Kami draws a frame and number on a
 public element or row. It cannot mark a password, a private element or
 anything inside a private part. A mark never enters a description, changes
 the command revision, selects a row or invokes a handler. Only an explicit
@@ -3462,6 +3472,12 @@ person can type in and that is not behind a dialog, or the letter goes nowhere. 
 password takes no paste. If the app has a use of its own for the letter there, it keeps
 it, but not behind a lost paste. A Return on a text or an area gives the focus to that
 field and does nothing else, so it never sends a form in which the person was not.
+
+When a numbered reference in a paragraph has keyboard focus, unmodified
+Return or Space presses that reference once. While a failed paste still
+blocks actions, neither a key nor a click may press it, even in a
+paragraph with an `on_text` handler. See `Scene::only_types` and
+`behind_a_lost_paste_no_mark_is_pressed`.
 
 What is typed for a password does not appear in another field, where it could be read,
 only because the password goes away, and it presses nothing in a dialog that opens over

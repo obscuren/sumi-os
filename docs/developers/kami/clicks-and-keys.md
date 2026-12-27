@@ -5,7 +5,7 @@ audience: developers
 subsystem: kami
 topic: clicks-and-keys
 status: current
-verified_at: "ff4feb79b7b60a6645c9cbc81a2c0f719061cc78"
+verified_at: "965dea272670dd8085c19cf36c242219cd710877"
 order: 25
 sources:
   - user-std/kami/src/seen.rs
@@ -40,6 +40,8 @@ sources:
   - user-std/sumi-window/src/hold.rs
   - user-std/sumi-window/src/strip.rs
   - user-std/windowd/src/keyboard.rs
+  - user-std/kami/src/marks.rs
+  - user-std/kami/src/runtime/marks.rs
 ---
 
 # What a click or a key is for
@@ -356,6 +358,11 @@ A press is Return, Space or a click on that element. One that does not count doe
 three calls too, if Return in it sends. For a click the version has to be the same, and all has to be in
 view, up to the release.
 
+Use `.only_as_shown(version)` on a paragraph with
+[numbered references](text-and-fields.md#put-numbered-references-in-a-paragraph)
+when the meaning of a press can change. Change the version even if
+the new answer uses the same words and numbers for different targets.
+
 Here the button sends only to a name that was whole in view for half a second:
 
 ```rust
@@ -549,7 +556,8 @@ There are three cases in which **what was pressed is lost**:
 - **A paste got no text**, as the desktop refused it or did not answer in time. Then a Return, a
   shortcut or a click on a button does nothing until half a second (500 ms) after your window has
   shown the field without the text. A key that is still held down then does nothing until it is
-  pressed anew. So no form is sent without the text. Letters, Tab, Backspace and the arrow keys go
+  pressed anew. This also blocks pressing a reference, even if the
+  paragraph accepts typed text. So no form is sent without the text. Letters, Tab, Backspace and the arrow keys go
   on in the field, and so does a click into a field. In a `Drawing` with `.on_text(...)` the same
   keys and clicks go on. On a text to read or an area only Tab goes on, and letters, which go to the
   field. Your `.on_key(...)` there hears nothing but Tab. The person sees what is missing and pastes

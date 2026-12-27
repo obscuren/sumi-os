@@ -19,8 +19,14 @@ compares each request. The recipe is separate from the Kami description.
 | Orders | A table of 5,000 rows that sorts, with several rows selected, a splitter with details and a status bar |
 | Customer | Fields, a checkbox, a choice, a password with a dialog over it (**F1**) and a private part |
 | Drawing | A chart that the app draws and describes itself |
-| Conversation | Three texts to select in, plain, with code and as a long list, and a field with four labels |
+| Conversation | Three answers with numbered references, code and a long list, plus a field with four labels |
 | Description | What the page before says of itself, as text |
+
+On Conversation the first answer marks **Order 1042**, **Order 1043**
+and a number alone. From the field, press Shift+Tab three times and
+Return, or click the first order. Both paths show “Mark 1 was pressed.”
+The order stays unchanged. Copying an answer leaves out the numbers
+that Kami draws before the marked words.
 
 Nothing here depends on chance, the date or the language, as tests and checks name what they see.
 Two texts look wrong and are there on purpose:

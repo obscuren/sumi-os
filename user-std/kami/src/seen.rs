@@ -75,6 +75,8 @@ pub(crate) struct Seen {
     pub spot: Option<InTable>,
     /// In a paragraph, the letter there.
     pub letter: Option<sumi_ui::Letter>,
+    /// In a paragraph, the mark there.
+    pub mark: Option<sumi_ui::TextMark>,
     /// Where the button, the choice or the name of a column is that the point is on.
     place: Option<Rect>,
     /// Whose scroll bar or divider is there. A press is for that, then.
@@ -91,6 +93,7 @@ impl Seen {
             within: (0, 0),
             spot: None,
             letter: None,
+            mark: None,
             place: None,
             bar: None,
         }
@@ -133,6 +136,8 @@ pub(crate) struct Down {
     pub row: Option<Id>,
     /// In a table, the row or the column that the person saw there.
     pub spot: Option<InTable>,
+    /// In a text, the mark that the person saw there.
+    pub mark: Option<sumi_ui::TextMark>,
     /// Of a button, a choice or the name of a column, where the person saw it. A click on these acts at
     /// the release, also if the window has changed since, see [`Scene::holds`]. The others go by rules
     /// of their own.
@@ -243,6 +248,7 @@ impl Scene {
                 .unwrap_or_default(),
             spot: on.and_then(|id| self.tree.table_at(id, x, y)),
             letter: on.and_then(|id| self.tree.text_at(id, x, y)),
+            mark: on.and_then(|id| self.tree.mark_at(id, x, y)),
             on: on.and_then(element),
             bar: self.tree.bar_at(x, y).and_then(element),
         }
@@ -310,19 +316,33 @@ impl Scene {
         };
         // If somebody else has turned it over, a click would undo that.
         held.place.is_none()
-            || sorts
-                && held.on_then == self.is_on(id, held.spot)
-                && self.as_shown(id, held.saw)
-                && held.saw_all
-                && self.saw_all(id)
+            || sorts && held.on_then == self.is_on(id, held.spot) && self.pressed_as_shown(held)
+    }
+    /// Whether the person saw at the press what this stands for now, and all that has to be in view for it.
+    pub(crate) fn pressed_as_shown(&self, held: &Down) -> bool {
+        let id = held.on.id;
+        self.as_shown(id, held.saw) && held.saw_all && self.saw_all(id)
+    }
+    /// A change can cancel a click on a mark while the drag that selects text continues.
+    fn keep_mark(&self, held: &mut Down) {
+        if let Some(mark) = &held.mark
+            && (!self.there(&held.on)
+                || !self.pressed_as_shown(held)
+                || !self.tree.has_text_mark(held.on.id, mark))
+        {
+            held.mark = None
+        }
     }
     /// After the window was made anew: end a click that can not act any more. What was pressed then
     /// does not look so, and the release is for nothing, also if the same is there again by then.
     pub(crate) fn end_lost_click(&mut self) {
-        let lost = |held: &Down| held.place.is_some() && !self.holds(held);
-        if self.held.as_ref().is_some_and(lost) {
-            self.held = None;
-            self.tree.unpress()
+        if let Some(mut held) = self.held.take() {
+            if held.place.is_some() && !self.holds(&held) {
+                self.tree.unpress()
+            } else {
+                self.keep_mark(&mut held);
+                self.held = Some(held)
+            }
         }
     }
     pub(crate) fn hold(&self, on: &Option<Element>, seen: &Seen) -> Option<Down> {
@@ -334,17 +354,20 @@ impl Scene {
             InTable::Row(key) => row == Some(key),
         };
         let spot = seen.spot.filter(still);
-        Some(Down {
+        let mut held = Down {
             on_then: self.is_on(on.id, spot),
             saw: self.tree.saw(on.id),
             saw_all: self.saw_all(on.id) && self.saw_long(on.id),
             row,
             spot,
+            mark: seen.mark.clone(),
             place: seen.place,
             one: false,
             on,
             at: seen.at,
             responder: self.focused(),
-        })
+        };
+        self.keep_mark(&mut held);
+        Some(held)
     }
 }

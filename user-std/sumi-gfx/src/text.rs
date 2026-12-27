@@ -144,6 +144,7 @@ pub struct Line {
     missing: usize,
     glyphs: Vec<Glyph>,
     ends: Vec<(usize, u32)>,
+    rooms: Vec<u32>,
 }
 impl Line {
     pub fn width(&self) -> u32 {
@@ -160,6 +161,10 @@ impl Line {
     }
     pub fn missing(&self) -> usize {
         self.missing
+    }
+    /// Where each reserved space starts, in physical pixels from the start of the line.
+    pub fn rooms(&self) -> &[u32] {
+        &self.rooms
     }
     /// How wide so many bytes of it are.
     pub fn prefix_width(&self, bytes: usize) -> u32 {
@@ -267,6 +272,23 @@ pub enum Set {
 }
 /// From which byte on a text is set how, sorted by the bytes. Before the first one it is a text.
 pub type Sets = [(usize, Set)];
+/// Space for drawing inline content outside the text. Each pair gives a byte offset and
+/// a width in physical pixels. Sort by byte offset and keep coincident entries in drawing order.
+/// Space goes before the grapheme at the offset, after it if the offset falls inside it,
+/// or after the text at its end.
+///
+/// Keep consecutive rooms together with their word when they fit on a line.
+/// Otherwise the line can break between rooms, including on an empty final line.
+pub type Rooms = [(usize, u32)];
+/// The width of the next room if the pen has reached its byte offset.
+fn room_at(rooms: &Rooms, passed: usize, place: usize) -> Option<u32> {
+    let room = rooms.get(passed).filter(|room| room.0 <= place);
+    room.map(|room| room.1)
+}
+/// Counts of bytes and rooms consumed at a possible line break.
+type End = (usize, usize);
+/// A break here would consume neither bytes nor rooms.
+const NOWHERE: End = (0, 0);
 /// Goes through a text and the way it is set.
 struct Reading<'a> {
     sets: &'a Sets,
@@ -335,6 +357,21 @@ impl Pen {
             self.drawn = self.at;
             self.previous = None
         }
+    }
+    /// Reserve whole pixels and return the start of the space.
+    fn leave(&mut self, room: u32) -> Result<u32, Error> {
+        let start = self.at.max(self.drawn).ceil();
+        if room > 0 {
+            self.at = start + room as f32;
+            // Beyond this the pen cannot distinguish adjacent pixels, and an arbitrary
+            // reservation could even overflow the signed position of the next glyph.
+            if self.at >= (1 << f32::MANTISSA_DIGITS) as f32 {
+                return Err(Error::TooLong);
+            }
+            self.drawn = self.at;
+            self.previous = None
+        }
+        Ok(start as u32)
     }
     /// Go on by a letter that is `advance` wide.
     ///
@@ -483,15 +520,25 @@ impl Pen {
     fn width(&self) -> u32 {
         self.at.ceil() as u32
     }
-    /// How many bytes of a text without a line break go on its first line, see [`wrap`]. The text starts
-    /// at `from` in what the sets count.
+    /// How many bytes of a text without a line break go on its first line, see [`wrap`], and how many of the
+    /// rooms. The text starts at `from` in what the sets and the rooms count.
     fn first_line(
         &mut self,
         text: &str,
         from: usize,
-        sets: &mut Reading<'_>,
+        (sets, rooms): (&mut Reading<'_>, &Rooms),
         width: u32,
-    ) -> Result<usize, Error> {
+    ) -> Result<End, Error> {
+        self.fit_line(text, from, (sets, rooms), width, false)
+    }
+    fn fit_line(
+        &mut self,
+        text: &str,
+        from: usize,
+        (sets, rooms): (&mut Reading<'_>, &Rooms),
+        width: u32,
+        references: bool,
+    ) -> Result<End, Error> {
         self.restart();
         let all = text;
         // One letter can be as long as the text, and its end does not matter beyond a line. So much is
@@ -499,11 +546,13 @@ impl Pen {
         let text = &text[..text.floor_char_boundary(MAX_LINE + 4)];
         // Where the last word starts that is not the first, and the last place inside it where it can
         // be broken.
-        let (mut word, mut inside) = (0, 0);
-        // The letter before this one.
+        let (mut word, mut inside) = (NOWHERE, NOWHERE);
+        // The letter before this one, and where the last one starts that is no space.
         let mut last = "";
+        let mut solid = NOWHERE;
         let mut after_space = false;
         let mut block = false;
+        let mut passed = 0;
         for (at, letter) in text.grapheme_indices(true) {
             #[cfg(test)]
             {
@@ -514,55 +563,160 @@ impl Pen {
             }
             let set = sets.at(from + at);
             self.take(set);
+            let place = (at, passed);
             let was_block = std::mem::replace(&mut block, set == Set::Block);
             if block || was_block {
-                word = at
+                word = place
             }
             let space = !block && letter.chars().all(is_space);
-            if !space && at > 0 && !block {
+            let has_room = room_at(rooms, passed, from + at).is_some();
+            if (!space || has_room) && at > 0 && !block {
                 let gap = if after_space {
                     Gap::Word
+                } else if has_room {
+                    Gap::Closed
                 } else {
                     gap(&text[..at], last, letter)
                 };
                 match gap {
-                    Gap::Word => word = at,
-                    Gap::Hyphen | Gap::Address => inside = at,
+                    Gap::Word => word = place,
+                    Gap::Hyphen | Gap::Address => inside = place,
                     Gap::Closed => (),
                 }
             }
+            // What is drawn before this letter takes the one before it along.
+            let mut cut = if has_room && !after_space {
+                solid
+            } else {
+                NOWHERE
+            };
             (last, after_space) = (letter, space);
+            if !space {
+                solid = place
+            }
+            let mut too_wide = false;
+            while !too_wide && let Some(room) = room_at(rooms, passed, from + at) {
+                self.leave(room)?;
+                passed += 1;
+                too_wide = self.width() > width && (at, passed - 1) != NOWHERE
+            }
+            let several = passed - place.1 > 1;
+            // With general reservations a word can take just the last
+            // one along when the whole group makes the word too long.
+            // References all point at this letter, so once it fits we
+            // never reopen the group to make room for a later letter.
+            if several && !references && !block && at == 0 {
+                inside = (at, passed - 1);
+            }
             let too_long = at + letter.len() > MAX_LINE;
-            if too_long && at == 0 {
-                return Ok(text.floor_char_boundary(MAX_LINE));
+            // Wrap the rooms first, even if the following letter needs a forced byte break.
+            if too_long && at == 0 && !too_wide {
+                return Ok((text.floor_char_boundary(MAX_LINE), passed));
             }
-            if !too_long {
+            if !too_long && !too_wide {
                 self.skip(letter)?;
+                // A space may go beyond the width.
+                too_wide = !space && self.width() > width && (at > 0 || several)
             }
-            if too_long || !space && at > 0 && self.width() > width {
-                if space {
-                    return Ok(at);
+            if too_long && space {
+                return Ok(place);
+            }
+            if too_long || too_wide {
+                // A break between numbers is a last resort. Try the
+                // group with this letter on a fresh line. Once the
+                // letter fits, later letters cannot split the group.
+                if several {
+                    if at != 0 && self.group_fits(letter, from + at, &rooms[place.1..], width)? {
+                        cut = place;
+                    } else {
+                        inside = (at, passed - 1);
+                    }
                 }
-                // The first word is too wide for a line of its own, as this is one.
-                let broken = inside > word
-                    && (word == 0 || !self.is_whole(&all[word..], from + word, sets, width)?);
-                let end = if broken { inside } else { word };
-                return Ok(if end > 0 { end } else { at });
+                let ends = [word, inside, cut, place];
+                return self.end_line(all, from, (sets, rooms), width, ends);
             }
         }
-        Ok(text.len())
+        // What is at the end takes the last word along, or else the last letter.
+        let end = all.len();
+        let place = (end, passed);
+        while let Some(room) = room_at(rooms, passed, from + end) {
+            if passed > place.1 {
+                inside = (end, passed)
+            }
+            self.leave(room)?;
+            passed += 1;
+            if self.width() > width && (end, passed - 1) != NOWHERE {
+                let ends = [word, inside, solid, place];
+                return self.end_line(all, from, (sets, rooms), width, ends);
+            }
+        }
+        Ok((end, passed))
     }
-    /// Whether the word at the start of this text is an address and has room on a line of its own.
-    /// Any other word may break at a hyphen also if it has room there.
+    /// The current face is already that of the letter. Only called
+    /// when the line ends, so the pen can start over.
+    fn group_fits(
+        &mut self,
+        letter: &str,
+        at: usize,
+        rooms: &Rooms,
+        width: u32,
+    ) -> Result<bool, Error> {
+        self.restart();
+        for &(place, room) in rooms {
+            if place > at {
+                break;
+            }
+            self.leave(room)?;
+            if self.width() > width {
+                return Ok(false);
+            }
+        }
+        self.skip(letter)?;
+        Ok(self.width() <= width)
+    }
+    /// Break before the last word or inside it. If neither works, move the letter beside
+    /// the room to the next line when that leaves something on this one.
+    fn end_line(
+        &mut self,
+        all: &str,
+        from: usize,
+        (sets, rooms): (&mut Reading<'_>, &Rooms),
+        width: u32,
+        [word, inside, cut, place]: [End; 4],
+    ) -> Result<End, Error> {
+        // The first word is too wide for a line of its own, as this is one.
+        let broken = inside > word
+            && (word == NOWHERE || {
+                let rest = (sets, &rooms[word.1..]);
+                !self.is_whole(&all[word.0..], from + word.0, rest, width)?
+            });
+        let end = [if broken { inside } else { word }, cut, place];
+        Ok(end.into_iter().find(|end| *end != NOWHERE).unwrap_or(place))
+    }
+    /// Whether the word at the start of this text is an address, or has several rooms at one place, and fits
+    /// on a line of its own. Any other word may break at a hyphen also if it fits there.
     fn is_whole(
         &mut self,
         text: &str,
         from: usize,
-        sets: &mut Reading<'_>,
+        (sets, rooms): (&mut Reading<'_>, &Rooms),
         width: u32,
     ) -> Result<bool, Error> {
         self.restart();
-        let mut address = false;
+        let mut whole = false;
+        let mut passed = 0;
+        // The rooms before the letter at this place, or none if they are too wide.
+        let mut leave = |pen: &mut Self, at: usize| {
+            let before = passed;
+            while let Some(room) = room_at(rooms, passed, from + at) {
+                pen.leave(room).ok()?;
+                passed += 1;
+                if pen.width() > width {
+                    return None;
+                }
+            }
+            Some(passed - before)
+        };
         let mut last = "";
         for (at, letter) in text.grapheme_indices(true) {
             #[cfg(test)]
@@ -570,13 +724,20 @@ impl Pen {
                 self.read += letter.len()
             }
             let set = sets.at(from + at);
-            if set == Set::Block || letter.chars().all(is_space) {
-                break;
+            if set == Set::Block {
+                return Ok(whole);
             }
-            if at > 0 {
+            let Some(rooms) = leave(self, at) else {
+                return Ok(false);
+            };
+            whole |= rooms > 1;
+            if letter.chars().all(is_space) {
+                return Ok(whole);
+            }
+            if at > 0 && rooms == 0 {
                 match gap(&text[..at], last, letter) {
-                    Gap::Word => break,
-                    Gap::Address => address = true,
+                    Gap::Word => return Ok(whole),
+                    Gap::Address => whole = true,
                     Gap::Hyphen | Gap::Closed => (),
                 }
             }
@@ -590,7 +751,7 @@ impl Pen {
                 return Ok(false);
             }
         }
-        Ok(address)
+        Ok(leave(self, text.len()).is_some_and(|rooms| whole || rooms > 1))
     }
 }
 fn layout_run(
@@ -608,12 +769,12 @@ fn layout_run(
         return Err(Error::Control);
     }
     let (baseline, height) = face.font()?.line(pen.hand.size);
-    set_line(text, &mut pen, &[], (baseline, height), scale)
+    set_line(text, &mut pen, (&[], &[]), (baseline, height), scale)
 }
 fn set_line(
     text: &str,
     pen: &mut Pen,
-    sets: &Sets,
+    (sets, rooms): (&Sets, &Rooms),
     (baseline, height): (u32, u32),
     scale: u8,
 ) -> Result<Line, Error> {
@@ -628,10 +789,14 @@ fn set_line(
         missing: 0,
         glyphs: Vec::new(),
         ends: Vec::new(),
+        rooms: Vec::new(),
     };
     let mut bounds: Option<super::Bounds> = None;
     for (offset, cluster) in text.grapheme_indices(true) {
         pen.take(sets.at(offset));
+        while let Some(room) = room_at(rooms, line.rooms.len(), offset) {
+            line.rooms.push(pen.leave(room)?)
+        }
         let known = pen.letter(cluster, |face, index, px, m, at| {
             if m.width != 0 && m.height != 0 {
                 let x = at.round() as i32 + m.xmin;
@@ -649,6 +814,17 @@ fn set_line(
         })?;
         line.missing += usize::from(!known);
         line.ends.push((offset + cluster.len(), pen.width()))
+    }
+    let before = line.rooms.len();
+    while let Some(room) = room_at(rooms, line.rooms.len(), text.len()) {
+        line.rooms.push(pen.leave(room)?)
+    }
+    if line.rooms.len() > before {
+        // Keep the text prefix and the full width at the same final byte, even on an empty line.
+        if text.is_empty() {
+            line.ends.push((0, 0))
+        }
+        line.ends.push((text.len(), pen.width()))
     }
     line.ink = bounds.map(|b| {
         Rect::new(
@@ -714,7 +890,8 @@ pub fn wrap(
         }
         let mut at = 0;
         loop {
-            let end = at + pen.first_line(&line[at..], 0, &mut Reading::new(&[]), width)?;
+            let none = (&mut Reading::new(&[]), &[][..]);
+            let end = at + pen.first_line(&line[at..], 0, none, width)?.0;
             lines.push(start + at..start + end);
             at = end;
             if at == line.len() {
@@ -780,11 +957,65 @@ impl Mixed {
         sets: &Sets,
         width: u32,
     ) -> Result<usize, Error> {
+        Ok(self.first_line_with_rooms(text, from, sets, &[], width)?.0)
+    }
+    /// Wrap one line as in [`Self::first_line`], allowing space for [`Rooms`].
+    /// Returns the counts of text bytes and rooms consumed. A line of just rooms can consume
+    /// zero bytes. Advance both counts before wrapping the next line.
+    ///
+    /// Give text without a line break. Its first byte is `from` in the offsets of `sets` and
+    /// `rooms`. Pass only rooms left after the previous lines. A reservation that leaves
+    /// the pen unable to distinguish adjacent pixels returns [`Error::TooLong`].
+    ///
+    /// ```
+    /// use sumi_gfx::text::Mixed;
+    /// let mut mixed = Mixed::new(13, 14, 1)?;
+    /// let text = "Order";
+    /// let rooms = [(0, 17), (0, 20)];
+    /// let (bytes, count) = mixed.first_line_with_rooms(text, 0, &[], &rooms, 100)?;
+    /// assert_eq!((bytes, count), (text.len(), 2));
+    /// let line = mixed.layout_with_rooms(&text[..bytes], &[], &rooms[..count])?;
+    /// assert_eq!(line.rooms(), [0, 17]);
+    /// # Ok::<(), sumi_gfx::text::Error>(())
+    /// ```
+    pub fn first_line_with_rooms(
+        &mut self,
+        text: &str,
+        from: usize,
+        sets: &Sets,
+        rooms: &Rooms,
+        width: u32,
+    ) -> Result<(usize, usize), Error> {
         let sets = &mut Reading::new(sets);
-        self.pen.first_line(text, from, sets, width)
+        self.pen.first_line(text, from, (sets, rooms), width)
+    }
+    /// As in [`Self::first_line_with_rooms`], for numbered references
+    /// before a letter. Keep all the numbers with that first letter
+    /// when they fit together, even if the rest of the word must wrap.
+    pub fn first_line_with_references(
+        &mut self,
+        text: &str,
+        from: usize,
+        sets: &Sets,
+        rooms: &Rooms,
+        width: u32,
+    ) -> Result<(usize, usize), Error> {
+        let sets = &mut Reading::new(sets);
+        self.pen.fit_line(text, from, (sets, rooms), width, true)
     }
     /// A line of a text. The sets count from its start.
     pub fn layout(&mut self, text: &str, sets: &Sets) -> Result<Line, Error> {
+        self.layout_with_rooms(text, sets, &[])
+    }
+    /// Lay out one line, reserving space as in [`Self::first_line_with_rooms`].
+    /// Offsets in both `sets` and `rooms` count from this line's first byte.
+    /// [`Line::rooms`] gives the positions for drawing the inline content.
+    pub fn layout_with_rooms(
+        &mut self,
+        text: &str,
+        sets: &Sets,
+        rooms: &Rooms,
+    ) -> Result<Line, Error> {
         if text.len() > MAX_LINE {
             return Err(Error::TooLong);
         }
@@ -793,7 +1024,7 @@ impl Mixed {
         }
         self.pen.restart();
         let high = (self.baseline, self.height);
-        set_line(text, &mut self.pen, sets, high, self.scale)
+        set_line(text, &mut self.pen, (sets, rooms), high, self.scale)
     }
 }
 /// FIFO mask cache. A line holds neither cached data nor raster pointers.

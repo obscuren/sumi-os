@@ -5,7 +5,7 @@ audience: internals
 subsystem: kami
 topic: describing-windows
 status: current
-verified_at: "ff4feb79b7b60a6645c9cbc81a2c0f719061cc78"
+verified_at: "965dea272670dd8085c19cf36c242219cd710877"
 order: 20
 sources:
   - crates/sumi-style/src/lib.rs
@@ -69,6 +69,8 @@ sources:
   - user-std/suzuri/src/client.rs
   - user-std/suzuri/src/tests/selection/told.rs
   - user-std/suzuri/src/lib.rs
+  - user-std/sumi-ui/src/text_marks.rs
+  - user-std/sumi-ui/src/tests/text_marks.rs
 ---
 
 # How a window describes itself
@@ -348,6 +350,7 @@ before.
 | What is in an element | Which elements and private parts, in order | |
 | The rows of a list | The key and label of each, and whether it is selected, also out of sight | Their order |
 | The columns of a table | Name and order | The mark for how it is sorted |
+| Interactive references in a paragraph | Their order, numbers and ranges in the text | Wrapping, focus and which references are in view |
 | The rows of a table | The version that the app gives, and the keys of the selected rows that are there | Their order |
 | The parts of a drawing | All that the app says of them, in order, also of those after the first 256 | |
 | A private part | That it is there, its role, its place among the others | Anything in it |
@@ -595,6 +598,24 @@ This is a local lookup. A key alone cannot tell a reader whether a
 row still exists, whether it is unique outside this page or whether
 the reader may access the window. See [D7u](../../invariants.md)
 and the [tests for visible and selected rows](../../../user-std/sumi-ui/src/semantics/tests/table.rs).
+
+### How a reference appears in the answer
+
+Suppose the answer contains `See Paper` with `Style::Mark(7)` on
+bytes `4..9`. With `on_mark` the paragraph describes a child button.
+Its label is `Paper` and its value is `7`. The paragraph still says
+`See Paper`. The child's ID uses the reference's position in the
+paragraph, so the same number can appear twice.
+
+Under [D7h](../../invariants.md), a reference cannot reveal words
+omitted by the paragraph. `Tree::paragraph_in_view` tracks which
+bytes it published after truncation. For a side cut, it can have
+several disjoint pieces. In that case, or when part of the range
+is missing, the button bears just the number. Offscreen references
+have no button. They still count for the revision, even if a resize
+leaves the paragraph no room. See
+`the_button_respects_the_paragraph_limit` and
+`the_revision_of_a_reference_does_not_depend_on_its_layout`.
 
 ### How Kami points at an order
 

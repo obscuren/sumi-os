@@ -444,6 +444,19 @@ fn conversation_by_keys(place: &Place) -> Vec<Act> {
                 Colour((82, height - 84), INK),
             ],
         ),
+        // Back through the three marks in the answer to the first one.
+        key("sendkey shift-tab"),
+        key("sendkey shift-tab"),
+        key("sendkey shift-tab"),
+        key("sendkey ret"),
+        See(
+            "keys-mark",
+            // In "Mark 1 was pressed.": the M, and the 1 where another number has less ink.
+            vec![
+                Colour((64, height - 23), INK),
+                Colour((91, height - 23), [0x31, 0x31, 0x2e]),
+            ],
+        ),
         // To the list of questions.
         key("sendkey shift-tab"),
         key("sendkey down"),
@@ -510,7 +523,7 @@ fn conversation_by_keys(place: &Place) -> Vec<Act> {
         key("sendkey ret"),
         See(
             "keys-sent",
-            // The side of a letter in "Sent with 3 labels", where "Nothing was sent." has none.
+            // The side of a letter in "Sent with 3 labels", where "Mark 1 was pressed." has less ink.
             vec![Colour((72, height - 17), [0x37, 0x37, 0x35])],
         ),
     ]);
@@ -522,6 +535,12 @@ fn conversation_by_mouse(place: &Place) -> Vec<Act> {
     let text = place.text;
     let mut acts = Vec::from(click((257, 18)));
     acts.push(See("mouse-conversation", vec![page("keys-conversation")]));
+    // On the words of the first mark. The focus is on the text then, and not on the mark.
+    acts.extend(click((text + 60, 74)));
+    acts.push(See(
+        "mouse-mark",
+        vec![As("keys-mark", (60, height - 30), (340, 30))],
+    ));
     acts.extend(click((100, 72)));
     acts.push(See("mouse-code", vec![page("keys-code")]));
     acts.extend(click((100, 97)));
@@ -1213,6 +1232,7 @@ mod tests {
                 "filled",
                 "drawing",
                 "conversation",
+                "mark",
                 "description",
             ] {
                 for hand in ["keys", "mouse"] {

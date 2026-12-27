@@ -1,6 +1,6 @@
 //! Texts to select in, and a field with labels. It is what a window with questions and answers is made
 //! of, and says nothing of who answers.
-use kami::{Chip, Style, keys, prelude::*};
+use kami::{Chip, Style, Touch, keys, prelude::*};
 use std::rc::Rc;
 
 const FIELD: u64 = 10;
@@ -55,11 +55,19 @@ fn answer(question: u64) -> Rich {
             }
             add("That is all.", None);
         }
-        _ => add(
-            "Two orders are not paid.\nOrder 1042 is from North Paper.\nOrder 1043 is from Studio Ink.\n\
-             Both were sent on 2 June, and the invoices went out by mail on the same day.",
-            None,
-        ),
+        _ => {
+            add("Two orders are not paid.\n", None);
+            add("Order 1042", Some(Style::Mark(1)));
+            add(" is from North Paper.\n", None);
+            add("Order 1043", Some(Style::Mark(2)));
+            add(" is from Studio Ink.\n", None);
+            add(
+                "Both were sent on 2 June, and the invoices went out by mail on the same day.",
+                None,
+            );
+            // A number alone.
+            add("", Some(Style::Mark(3)))
+        }
     }
     Rich {
         text: text.into(),
@@ -89,7 +97,13 @@ impl Page {
         let questions = QUESTIONS.map(|(key, text)| (key, text.into())).to_vec();
         let list = FileTree::new(questions, self.question.binding()).label("Questions");
         // With the question as its key a new answer starts at its top, with nothing selected.
+        let shows = self.done.clone();
         let answer = Paragraph::rich(answer(question)).label("Answer").large();
+        let answer = answer.on_mark(move |number, touch| {
+            if touch == Touch::Press {
+                shows.set(format!("Mark {number} was pressed."))
+            }
+        });
         let answer = Scroll::new(answer).key(question);
         let labels = self.labels.get();
         let (send, keyed) = (self.clone(), self.clone());

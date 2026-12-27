@@ -886,6 +886,16 @@ impl Scene {
         self.popup.as_ref()?.spot(x, y)
     }
     pub fn motion(&mut self, x: i32, y: i32) {
+        self.track_pointer(x, y, true)
+    }
+    /// A drag still needs the point at which the pointer left, but nothing under it gets a hover.
+    pub(crate) fn track_pointer(&mut self, x: i32, y: i32, inside: bool) {
+        self.pointer = inside.then_some((x, y));
+        self.follow(x, y);
+        self.touch();
+    }
+    /// What is held goes along with the pointer.
+    fn follow(&mut self, x: i32, y: i32) {
         if self.tree.dragging().is_some() {
             if self.renew().is_err() {
                 return;
@@ -1258,6 +1268,16 @@ impl Scene {
                     if let (Some(b), Some(row)) = (&v.selected, self.tree.chosen(id)) {
                         b.set(vec![row])
                     }
+                }
+                // What a drag has selected is no click.
+                if let Some(mark) = held
+                    .mark
+                    .as_ref()
+                    .filter(|mark| seen.mark.as_ref() == Some(mark))
+                    && self.tree.selection(id).is_none_or(str::is_empty)
+                    && self.pressed_as_shown(&held)
+                {
+                    self.press_mark(id, mark)
                 }
                 match held.spot {
                     Some(InTable::Column(column)) => self.sort(id, column),

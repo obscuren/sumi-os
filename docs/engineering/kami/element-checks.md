@@ -5,7 +5,7 @@ audience: engineering
 subsystem: kami
 topic: element-checks
 status: current
-verified_at: "280a92be7fdc3301f64c82da685a34de6763c110"
+verified_at: "965dea272670dd8085c19cf36c242219cd710877"
 order: 10
 sources:
   - xtask/src/sdk/shop.rs
@@ -61,7 +61,7 @@ that, so look for it when you change a step.
 | Orders | **End** to the last of 5,000 orders, **Home**, two rows with **Shift**, the splitter with the arrows, sort by total and back | Scroll bar to the last order, wheel away and back, two rows with **Ctrl**, drag the splitter, sort by total and back |
 | Customer | Fill in three fields, checkbox, radio button, copy the name into a terminal. **F1** in the password opens a dialog: a **Return** right after it does nothing, and one after a pause presses "OK" | Click each element. The letters come from the keyboard. |
 | Drawing | Open it | Open it, same picture |
-| Conversation | Go through the three questions with the arrows, select two lines of an answer, copy them and paste them without going to the field first, mark the last label with **Backspace** and remove it with the next one, **Return** sends | Click each question, select the same lines by dragging, "Copy" and "Paste" from the menus, the `×` of the last label, "Send" |
+| Conversation | From the field, **Shift+Tab** three times and **Return** on the first reference. Visit the questions with the arrows, select two lines, copy and paste without moving to the field, remove the last label with **Backspace** twice and send with **Return** | Click the first reference, then each question. Select the same lines by dragging, use Copy and Paste from the menus, click the last label’s `×` and Send |
 | Description | **End** to the last line on the small screen | Wheel and scroll bar on the small screen |
 
 Each walk ends with **Close** from the window's menu.
@@ -145,10 +145,24 @@ the check passes. In a boot of less than 5 s only the rate is given. How the ker
 [rule X12](../../invariants.md#9-hardware).
 
 **Clean up.** The PNG pictures are in `target/sumi/boots/elements-shots-PID/` (on ARM in
-`target/arm-boots/`), 115 for a whole run. Keep them with the record of the run. The disk of the
+`target/arm-boots/`). The walk requests 65 pictures on the small screen
+and 62 on the large screen. Keep them with the record of the run. The disk of the
 last boot stays beside them, in `elements-PID/`, also after a run that failed. Remove both. Check
 with `ls target/sumi/boots` (on ARM `ls target/arm-boots`) that no `elements-` is left. `git status`
 does not show them, because Git ignores `target/`.
+
+### Numbered references in an answer
+
+The first answer on Conversation contains three references. Two have
+words and the last is a number alone. The keyboard walk goes back
+through all three to **Order 1042**. In `keys-mark` check for
+“Mark 1 was pressed.” at the bottom of the window. The mouse walk
+clicks the words of the first reference. In `mouse-mark` the same
+status must appear. Compare the status area, since the keyboard
+focus outlines the number while a click focuses the paragraph.
+The host test `a_mark_is_pressed_by_keys_and_by_mouse` also checks
+the number alone. These presses exercise the app's local handler.
+No call to a model or another window is involved.
 
 ### Letters right after Tab
 

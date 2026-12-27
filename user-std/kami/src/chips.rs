@@ -136,10 +136,10 @@ impl Scene {
         self.focused()
             .is_some_and(|id| self.tree.field_of(id).is_some())
     }
-    /// Whether this key presses the label with the focus, though it has a text.
+    /// Whether this key presses the label or the mark with the focus, though it has a text.
     #[cfg(any(test, target_os = "sumi"))]
-    pub(crate) fn presses_label(&self, code: u16) -> bool {
-        code == keys::SPACE && self.is_label()
+    pub(crate) fn presses_label(&self, code: u16, mods: u16) -> bool {
+        code == keys::SPACE && (self.is_label() || mods == 0 && self.tree.focused_mark().is_some())
     }
     /// Which field gets a letter or a paste, if what has the focus has no use for one: from a label its
     /// own field, and from a text or a scroll area the one that had the focus last, or if there is none,

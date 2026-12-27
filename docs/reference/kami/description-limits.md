@@ -5,7 +5,7 @@ audience: reference
 subsystem: kami
 topic: description-limits
 status: current
-verified_at: "ff4feb79b7b60a6645c9cbc81a2c0f719061cc78"
+verified_at: "965dea272670dd8085c19cf36c242219cd710877"
 order: 10
 sources:
   - crates/sumi-style/src/lib.rs
@@ -46,6 +46,10 @@ sources:
   - user-std/suzuri/src/client.rs
   - user-std/suzuri/src/tests/selection/told.rs
   - user-std/sumi-term/src/screen/select.rs
+  - user-std/sumi-ui/src/text_marks.rs
+  - user-std/sumi-ui/src/tests/text_marks.rs
+  - user-std/sumi-ui/src/rich.rs
+  - user-std/kami/src/view.rs
 ---
 
 # Limits of a window description
@@ -115,11 +119,28 @@ view. That means not scrolled away or cut off. What is under another window coun
 - A line of a `Paragraph` is given only if its whole height is in view, as no other is drawn. If no
   `Paragraph` in the same `Scroll`, or in the window without one, has a whole line with letters in view, the
   lines that are cut are drawn and given.
-- The styles of a `Paragraph::rich` are not given, and neither is the `- ` that is drawn before an item.
+- The paragraph value omits styles, the drawn `- ` before an item and reference numbers.
 - An accent that still waits for its letter is not given.
 
 A `Paragraph` shows at most 256 KiB, and then a line `…`. `more` counts what is behind that too. If only
 this line is in view, the value is `…`.
+
+**References in a paragraph.** `Style::Mark(u16)` draws a number. Only
+with `View::on_mark` does a reference in view contribute a child
+`Button`. Its bounds cover the first visible part that a person can
+press, usually the number. A nested reference takes precedence over
+the outer one where they overlap. A button offers
+focus and press when enabled. The ordinary node and description limits
+apply. The full sequence of interactive numbers and ranges counts for
+the revision. A change of focus or of visible lines alone does not.
+
+The button's label is the marked text on one line, trimmed and subject
+to the label limit. It falls back to the decimal number for a blank
+range, a paragraph clipped at a side or a range outside the bytes
+included in the paragraph value. The value is the decimal number if
+different from the label. A private part gives no such children.
+These buttons belong to the app. A [numbered mark](#numbered-marks)
+requested by a reader never adds a button.
 
 A field is `read only` if the app says so, or if its text takes more than 4096 bytes as it is
 drawn. A shorter text can reach that too, as each control character takes three bytes on the
@@ -372,7 +393,7 @@ letter.
 | `Group` | `Column`, `Row`, `MenuBar` | nothing |
 | `Dialog` | `Dialog` | nothing |
 | `Text` | `Text::new`, `Text::status`, `Paragraph::new`, `Paragraph::rich` | nothing |
-| `Button` | `Button`, a menu in a `MenuBar`, a row of what a search found (`Match`, with what is beside its name as the value), a label in a `TextEditor` (`Chip`) and its `×` | focus, press. Of a label without `press` only focus, and of a `×` only press |
+| `Button` | `Button`, a menu in a `MenuBar`, a row of what a search found (`Match`, with what is beside its name as the value), a label in a `TextEditor` (`Chip`) and its `×`, a numbered reference in a paragraph with `on_mark` | focus, press. Of a label without `press` only focus, and of a `×` only press |
 | `Field` | `TextEditor` | focus |
 | `Secret` | `Password` | focus |
 | `List` | `FileTree` | focus |

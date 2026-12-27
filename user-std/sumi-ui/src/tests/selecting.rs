@@ -56,6 +56,32 @@ fn width(text: &str, s: &Snapshot, scale: u8) -> u32 {
     line.unwrap().width()
 }
 
+/// The first pixel of a letter belongs to its left half, even with numbers before it.
+#[test]
+fn a_drag_to_the_start_of_a_mark_does_not_select_its_first_letter() {
+    let s = english();
+    for scale in [1, 2] {
+        let mut t = window("aX");
+        let spans = [(1..1, Style::Mark(1)), (1..2, Style::Mark(2))];
+        t.nodes.get_mut(&TEXT).unwrap().spans = Some(spans.into());
+        show(&mut t, (300, 160), scale, &s);
+        let n = &t.nodes[&TEXT];
+        let f = t.flow(TEXT, n.rect.w);
+        let line = t.line_now(TEXT, &f, 0).unwrap();
+        let right = line.line.rooms().last().unwrap() + f.rooms(0).last().unwrap().1;
+        let x = line.x + right.div_ceil(u32::from(scale)) as i32;
+        let y = line.y + 5;
+        press(&mut t, line.x, y, false, false);
+        t.drag_text(x, y);
+        assert_eq!(selected(&t), "a");
+        t.drag_text(
+            x + width("X", &s, scale).div_ceil(u32::from(scale)) as i32,
+            y,
+        );
+        assert_eq!(selected(&t), "aX");
+    }
+}
+
 #[test]
 fn no_letter_is_cut_wherever_a_drag_goes() {
     let whole = letters(ODD);

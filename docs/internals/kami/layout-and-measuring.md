@@ -5,7 +5,7 @@ audience: internals
 subsystem: kami
 topic: layout-and-measuring
 status: current
-verified_at: "ff4feb79b7b60a6645c9cbc81a2c0f719061cc78"
+verified_at: "965dea272670dd8085c19cf36c242219cd710877"
 order: 10
 sources:
   - user-std/sumi-ui/src/lib.rs
@@ -35,6 +35,9 @@ sources:
   - user-std/kami/src/view.rs
   - user-std/kami/tests/views.rs
   - user-std/kami/examples/keypress.rs
+  - user-std/sumi-ui/src/marks.rs
+  - user-std/sumi-ui/src/text_marks.rs
+  - user-std/sumi-ui/src/tests/text_marks.rs
 ---
 
 # Layout and measuring: only what changed
@@ -341,14 +344,15 @@ come before one picture count as two places, and the first is not seen. Two thin
 
 ### Code and lists
 
-A `Paragraph::rich` has spans, each with a `Style`: `Code`, `Block` or `Item`. An app gets them from
+A `Paragraph::rich` has spans with styles `Code`, `Block`, `Item` and `Mark`. An app gets them from
 outside, as when a model writes an answer. So they can be wrong in any way, and the text can come a letter at
 a time. It must stay cheap, and it must never fail.
 
 **From spans to parts.** `Parts::new` in `rich.rs` goes once through the text and the spans together. It
-leaves out what does not fit, and gives two flat lists: *runs*, each with its face and the innermost item
-that it is in, and *items*. Nothing after that knows that spans can lie in each other. A nesting of any depth
-costs no stack, and finding a place is a binary search.
+leaves out what does not fit. It records runs of letters with their
+face and innermost list item, the items themselves and any numbered
+references. Each nested reference records the index of the one around
+it. Walking these indices takes no recursive calls.
 
 **Two faces in a line.** `Mixed` in `text.rs` sets one line in the font of the window and the mono font. It
 is the same `Pen` as for plain text, which now can take up its other face, and does so at a whole pixel.
@@ -379,6 +383,48 @@ Code goes from left to right in every language, and its spaces say something onl
 **Larger letters.** `.large()` takes `Theme::reading_size`, 18 pixels, and a line of 1.55 times that. The
 letters stand in its middle. The size moves with the setting for the size of the letters, and the mono font
 gets as many pixels more.
+
+### Fitting a reference on a line
+
+Take `See Paper` with `Style::Mark(7)` on bytes `4..9`. The selection
+still ends at byte 9. A number needs space before byte 4. In the
+default theme its box is 17 logical pixels wide. With 2 pixels on
+each side that adds 21 pixels to the line, or 42 screen pixels at
+scale 2. Wider numbers take more room. The width comes from the same
+12 px bold face that draws the number on a control.
+
+`Flow::wrap_mixed` gives `Mixed::first_line_with_references` the byte
+offsets and widths. Leading spaces in a range stay before the number.
+The break leaves the number with its word where possible, or with
+the first letter of an overlong word. When several numbers refer to
+that letter, they move with it if they fit together on a fresh line.
+For general reservations, `Mixed::first_line_with_rooms` can instead
+split the group to keep the word whole. Layout uses
+`Mixed::layout_with_rooms` with those same widths. They form part of
+the cache key. The underline takes 2 logical pixels below the letters.
+At the usual reading size the 28 px line already has this space.
+Smaller lines grow as needed. The painter can use the space above
+the letters to keep a descender clear of the line.
+
+The original `Mixed::layout` and `Mixed::first_line` calls still
+work for lines without reserved space. The new methods take widths
+in physical pixels. A reservation that leaves too little precision
+to distinguish adjacent pixels returns `Error::TooLong`.
+
+A line can use up numbers without using up any bytes. Think of
+several empty ranges at the end of the last word. Two lines can now
+begin at the same byte, so a `Row` records a range of numbers as well
+as a range of bytes. `Flow::line_beside` lets the caret advance past
+such lines. Tab can still reach each number. When another character
+joins the preceding one to form a single letter, `to_letter_ends`
+adjusts the span boundaries. The original range and occurrence
+distinguish two otherwise identical references.
+
+See `the_line_under_a_reference_is_two_points_and_spares_descenders`,
+`a_number_uses_the_existing_space_in_reading_text`,
+`up_and_down_go_over_lines_of_numbers` and
+`numbers_in_a_letter_that_grows_are_as_in_a_new_text` in
+[`text_marks.rs`](../../../user-std/sumi-ui/src/tests/text_marks.rs).
 
 ### Scrolling
 

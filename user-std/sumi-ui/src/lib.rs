@@ -21,10 +21,11 @@ mod scrollbar;
 mod selecting;
 pub mod semantics;
 pub mod table;
+mod text_marks;
 mod texts;
 pub use edit::{Direction, Edit};
 pub use pictures::OnScreen;
-pub use rich::Style;
+pub use rich::{Style, TextMark};
 pub use scrollbar::Step;
 pub use selecting::{Letter, Toward};
 pub use texts::one_line;
@@ -197,6 +198,7 @@ pub struct Node {
     interactive_canvas: bool,
     private: bool,
     selects: bool,
+    marks_act: bool,
     quiet: bool,
     arrow: bool,
     beside: Option<Rc<str>>,
@@ -266,6 +268,7 @@ impl Node {
             interactive_canvas: false,
             private: false,
             selects: true,
+            marks_act: false,
             quiet: false,
             arrow: false,
             beside: None,
@@ -314,6 +317,11 @@ impl Node {
     /// on it.
     pub fn selects(mut self, yes: bool) -> Self {
         self.selects = yes;
+        self
+    }
+    /// The marks in the text of a paragraph can be pressed, see [`Style::Mark`]. Each is a stop of Tab then.
+    pub fn marks_act(mut self, yes: bool) -> Self {
+        self.marks_act = yes;
         self
     }
     /// Without a box around it, on the ground of what is around it. A field has that of a
@@ -514,6 +522,9 @@ pub struct Tree {
     /// If a table has the focus, the column whose name has it. Without one the rows have it. Ask
     /// [`focused_column`](Self::focused_column), as the columns can be other ones by now.
     column: Option<Id>,
+    /// If a text has the focus, the mark in it that has it. Ask [`focused_mark`](Self::focused_mark), as the
+    /// text can have others by now.
+    text_mark: Option<TextMark>,
     /// The list or table and the field that last had the focus and were not private then. A paragraph
     /// counts as a field if something is selected in it. What is selected there stays "this" while the
     /// person goes to a button. If something is selected in several lists they decide, see
@@ -581,6 +592,7 @@ impl Tree {
             tables: BTreeSet::new(),
             focus: None,
             column: None,
+            text_mark: None,
             last_list: None,
             last_field: None,
             field_later: false,
@@ -813,6 +825,7 @@ impl Tree {
             self.mark(self.frame(old))
         }
         self.column = None;
+        self.text_mark = None;
         self.remember_focus();
         self.mark(self.frame(id));
         Ok(())
@@ -880,12 +893,21 @@ impl Tree {
         }
     }
     /// Move the focus to the next element that takes it, and scroll that into view. In a table each
-    /// column that sorts is a stop of its own, before the rows.
+    /// column that sorts is a stop of its own, before the rows, and so is each mark in a text that can be
+    /// pressed.
     pub fn traverse(&mut self, back: bool) -> Option<Id> {
         if let Some(id) = self.focus
             && let Some(column) = self.column_beside(back)
         {
             self.column = column;
+            self.mark(self.frame(id));
+            self.reveal(id);
+            return Some(id);
+        }
+        if let Some(id) = self.focus
+            && let Some(mark) = self.mark_beside(back)
+        {
+            self.text_mark = mark;
             self.mark(self.frame(id));
             self.reveal(id);
             return Some(id);
@@ -915,6 +937,7 @@ impl Tree {
         }
         let id = next.or_else(|| self.stop(&[top], back))?;
         self.focus(id).ok()?;
+        self.text_mark = self.first_mark(id, back);
         if !back {
             let table = self.nodes[&id].table.as_ref();
             self.column = table.and_then(|t| t.sorting().next())
@@ -1006,7 +1029,10 @@ impl Tree {
     fn is_free(&self, x: i32, y: i32) -> bool {
         let takes = |id| {
             let n = &self.nodes[&id];
-            n.interactive_canvas || n.kind.focusable() || n.kind == Kind::Remove
+            n.interactive_canvas
+                || n.kind.focusable()
+                || n.kind == Kind::Remove
+                || self.reference_at(id, x, y).is_some()
         };
         !self.needs_layout && self.bar_at(x, y).is_none() && !self.under(x, y).is_some_and(takes)
     }

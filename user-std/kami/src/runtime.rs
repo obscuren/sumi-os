@@ -31,6 +31,8 @@ mod strip;
 #[cfg(any(test, target_os = "sumi"))]
 use sumi_window::hold::is_press;
 #[cfg(test)]
+mod marks;
+#[cfg(test)]
 mod menu_input;
 #[cfg(test)]
 mod pointer_input;
@@ -556,6 +558,9 @@ impl Scene {
         if self.label_key(code, modifiers, repeat) {
             return;
         }
+        if self.mark_key(code, modifiers, repeat) {
+            return;
+        }
         // The handler of a table is for its rows. On a name these keys sort, whatever they do there.
         if matches!(code, RETURN | SPACE)
             && self.tree.focused_column().is_some()
@@ -601,6 +606,7 @@ impl Scene {
             return;
         }
         if here && (self.text_key(code, modifiers) || self.go_to_label(code, modifiers, repeat)) {
+            self.touch();
             return;
         }
         if ctrl {
@@ -621,7 +627,8 @@ impl Scene {
                 let from = self.focused_key();
                 if let Some(id) = self.tree.traverse(shift) {
                     self.chose(id);
-                    self.focus_unseen(from)
+                    self.focus_unseen(from);
+                    self.touch();
                 }
             }
             (LEFT | RIGHT | HOME | END, Some((id, Kind::Split(_)))) => {
@@ -2288,7 +2295,7 @@ impl Scene {
         last: Option<Id>,
         proven: Option<usize>,
     ) -> Result<LastPress> {
-        use sumi_proto::window::{BUTTON, COMMIT_TEXT, KEY, MOTION, PREEDIT, SCROLL};
+        use sumi_proto::window::{BUTTON, COMMIT_TEXT, KEY, LEAVE, MOTION, PREEDIT, SCROLL};
         // As in the terminal.
         const WHEEL_LINES: i32 = 3;
         let mut edits = edits.into_iter().peekable();
@@ -2332,7 +2339,7 @@ impl Scene {
             }
             let astray = !dropped && press && self.goes_nowhere(&e);
             let edit = edit.and_then(|edit| {
-                let owner = if dropped || astray || self.presses_label(e.code) {
+                let owner = if dropped || astray || self.presses_label(e.code, e.mods) {
                     TextOwner::Nobody
                 } else {
                     self.text_owner()
@@ -2410,7 +2417,7 @@ impl Scene {
                 (MOTION, Some((x, y))) if e.code == SCROLL => {
                     self.wheel(x, y, e.value.saturating_mul(WHEEL_LINES))?
                 }
-                (MOTION, Some((x, y))) => self.motion(x, y),
+                (MOTION, Some((x, y))) => self.track_pointer(x, y, e.code != LEAVE),
                 _ => (),
             }
         }

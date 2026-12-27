@@ -46,12 +46,25 @@ impl Selected {
             column: None,
         }
     }
+    #[cfg(test)]
+    pub(super) fn caret(&self) -> usize {
+        self.caret
+    }
+    #[cfg(test)]
+    pub(super) fn at(caret: usize, at_end: bool) -> Self {
+        Self {
+            at_end,
+            ..Self::new(caret, caret)
+        }
+    }
     /// The line in which the next key goes on.
-    fn line(&self, flow: &Flow) -> usize {
+    pub(super) fn line(&self, flow: &Flow) -> usize {
         let line = flow.line_of(self.caret);
         let ends = |line: &usize| flow.bytes(*line).0.end == self.caret;
-        let before = line.checked_sub(1).filter(|_| self.at_end);
-        before.filter(ends).unwrap_or(line)
+        let before = flow.first_of(line).checked_sub(1).filter(|_| self.at_end);
+        before
+            .filter(ends)
+            .unwrap_or_else(|| flow.line_for_keys(line))
     }
     pub(super) fn range(&self) -> Range<usize> {
         self.anchor.min(self.caret)..self.anchor.max(self.caret)
@@ -118,12 +131,14 @@ fn word_from(anchor: usize, caret: usize) -> Selected {
 /// A line of a paragraph as it was shown.
 pub(super) struct SeenLine {
     /// Where it starts in the window.
-    x: i32,
-    y: i32,
+    pub(super) x: i32,
+    pub(super) y: i32,
+    /// What it shows of the marks in the text.
+    pub(super) marks: Vec<text_marks::SeenMark>,
     /// Which bytes of the text it shows, and what they were.
     at: Range<usize>,
     text: Rc<str>,
-    line: Rc<Line>,
+    pub(super) line: Rc<Line>,
     /// How its letters are set, if the text can have code. Then a tab shows as a space.
     sets: Option<Vec<(usize, Set)>>,
     /// It is the `…` for the rest of a text that is too long.
@@ -135,6 +150,7 @@ impl SeenLine {
         Self {
             x,
             y,
+            marks: Vec::new(),
             text: if rest { "" } else { flow.of(bytes.clone()) }.into(),
             at: bytes,
             line,
@@ -147,6 +163,7 @@ impl SeenLine {
             && self.at == other.at
             && self.text == other.text
             && self.sets == other.sets
+            && self.marks == other.marks
             && self.line.width() == other.line.width()
     }
     /// Whether this text has the same bytes there.
@@ -168,7 +185,7 @@ impl SeenLine {
         c.len_utf8()
     }
     /// How far a place of the text is from the start of the line, in pixels of the screen.
-    fn across(&self, at: usize) -> u32 {
+    pub(super) fn across(&self, at: usize) -> u32 {
         let drawn = if self.rest {
             usize::from(at > self.at.start) * '…'.len_utf8()
         } else {
@@ -233,9 +250,30 @@ impl SeenLine {
             Ok(x) if x >= wide => (self.behind(self.line.prefix(wide)), None),
             Ok(x) => {
                 let drawn = self.line.prefix(x);
+                // Only a number at the end of the line is behind all its letters.
+                if drawn == self.line.prefix(wide) {
+                    return Letter {
+                        line: self.clone(),
+                        gap: self.behind(drawn),
+                        over: None,
+                    };
+                }
                 let end = self.first(|prefix| prefix > drawn);
                 let start = self.first(|prefix| prefix >= drawn);
+                // The preceding letter and this one may have numbers
+                // between them. Measure the letter from the last number.
+                let at = self.marks.partition_point(|m| m.room_end <= end);
+                let start = at
+                    .checked_sub(1)
+                    .map_or(start, |i| start.max(self.marks[i].room_end));
                 let on = self.behind(drawn);
+                if x < start {
+                    return Letter {
+                        line: self.clone(),
+                        gap: on,
+                        over: None,
+                    };
+                }
                 if 2 * x < start + end {
                     (on, Some(on))
                 } else {
@@ -281,6 +319,12 @@ impl SeenText {
         let near = near.or(self.lines.first())?;
         let on_it = (0..i64::from(self.high)).contains(&down(near));
         (on_it || self.all).then(|| self.on_line(near, x))
+    }
+    /// The line at this point, and how far from its start the point is.
+    pub(super) fn line_under(&self, x: i32, y: i32) -> Option<(&SeenLine, i32)> {
+        let on = |line: &&Rc<SeenLine>| contains(Rect::new(0, line.y, 1, self.high), 0, y);
+        let line = self.lines.iter().find(on)?;
+        contains(self.view, x, y).then(|| (&**line, x.saturating_sub(line.x)))
     }
     fn on_line(&self, line: &Rc<SeenLine>, x: i32) -> Letter {
         line.letter((i64::from(x) - i64::from(line.x)) * i64::from(self.scale))
@@ -348,19 +392,25 @@ impl Tree {
     }
     /// Whether an element can have the focus, if it is [active](Self::active).
     pub fn takes_focus(&self, id: Id) -> bool {
-        self.nodes[&id].focusable() || self.is_selectable(id)
+        self.nodes[&id].focusable() || self.is_selectable(id) || self.has_text_marks(id)
     }
     /// Whether Tab stops here. A label is no stop, as the arrows go to it from its field, and a row beside
     /// a field is none, as the keys stay there. At a text it
-    /// does only if that is longer than its view. All of another one is there to be read, and a form of
-    /// many would take too many keys.
+    /// does only if that is longer than its view, or for its marks. All of another one is there to be read,
+    /// and a form of many would take too many keys.
     pub(super) fn is_stop(&self, id: Id) -> bool {
         let n = &self.nodes[&id];
         n.focusable() && n.kind != Kind::Chip && n.beside.is_none()
-            || n.rect.w > 0 && self.is_selectable(id) && {
-                let lines = self.flow(id, n.rect.w).len() as u64;
-                lines * u64::from(n.line_height) > self.view_around(id).into()
-            }
+            || self.is_long(id)
+            || self.has_stops(id)
+    }
+    /// Whether this is a text to select in that is longer than its view.
+    pub(super) fn is_long(&self, id: Id) -> bool {
+        let n = &self.nodes[&id];
+        n.rect.w > 0 && self.is_selectable(id) && {
+            let lines = self.flow(id, n.rect.w).len() as u64;
+            lines * u64::from(n.line_height) > self.view_around(id).into()
+        }
     }
     /// The innermost area around this element that has a bar.
     pub fn area_around(&self, id: Id) -> Option<Id> {
@@ -376,19 +426,21 @@ impl Tree {
         area.unwrap_or(self.viewport).h
     }
     /// A line of a paragraph where it is by now.
-    fn line_now(&self, id: Id, flow: &Flow, at: usize) -> Option<Rc<SeenLine>> {
+    pub(super) fn line_now(&self, id: Id, flow: &Flow, at: usize) -> Option<Rc<SeenLine>> {
         let (n, scale) = (&self.nodes[&id], u32::from(self.snapshot?.2));
         let line = self.texts.borrow_mut().look_line(flow, at).ok()?;
         let wide = line.width().div_ceil(scale);
         let (x, _) = n.line_x(flow, at, wide, self.rtl());
         let down = at as i64 * i64::from(n.line_height);
         let y = layout::place(i64::from(n.rect.y) + down);
-        Some(SeenLine::new(flow, at, line, (x, y)).into())
+        let mut line = SeenLine::new(flow, at, line, (x, y));
+        line.marks = line.marks_of(flow, at, scale);
+        Some(line.into())
     }
     /// The lines of a paragraph that can be seen, as they were last laid out.
     pub(super) fn text_seen(&self, id: Id) -> Option<Rc<SeenText>> {
         let n = self.nodes.get(&id)?;
-        if n.clip.w == 0 || !self.is_selectable(id) {
+        if n.clip.w == 0 || !self.is_selectable(id) && !self.has_text_marks(id) {
             return None;
         }
         let flow = self.flow(id, n.rect.w);
@@ -408,7 +460,7 @@ impl Tree {
     /// `None` if no text could be selected there, or where a dropped picture and the one before
     /// differ.
     pub fn text_at(&self, id: Id, x: i32, y: i32) -> Option<Letter> {
-        let seen = self.text_shown(id)?;
+        let seen = self.text_shown(id).filter(|_| self.is_selectable(id))?;
         contains(seen.view, x, y).then(|| seen.letter(x, y))?
     }
     /// The text of a paragraph that can be selected, unless a dialog is in front of it.
@@ -470,19 +522,19 @@ impl Tree {
         };
         if beyond != 0 {
             let flow = self.flow(id, self.nodes[&id].rect.w);
-            let line = flow.line_of(on.line.at.start) as i64 + beyond;
-            on = match usize::try_from(line) {
-                Err(_) => Letter {
+            let line = flow.line_of(on.line.at.start);
+            on = match flow.line_beside(line, beyond) {
+                None => Letter {
                     gap: 0,
                     over: None,
                     ..on
                 },
-                Ok(line) if line >= flow.len() => Letter {
+                Some(line) if line >= flow.len() => Letter {
                     gap: text.len(),
                     over: None,
                     ..on
                 },
-                Ok(line) => match self.line_now(id, &flow, line) {
+                Some(line) => match self.line_now(id, &flow, line) {
                     Some(line) => seen.on_line(&line, x),
                     None => return,
                 },
@@ -534,6 +586,16 @@ impl Tree {
         let Some((id, text)) = self.focus.and_then(|id| Some((id, self.text_of(id)?))) else {
             return false;
         };
+        // From a mark they go on in the text around it.
+        let mark = self.focused_mark().and_then(|mark| {
+            let marks = self.text_marks_of(id);
+            // Its letter can have grown since it got the focus.
+            let now = marks.iter().find(|its| *its == mark);
+            now.map(|its| its.words.start)
+        });
+        if self.text_mark.take().is_some() {
+            self.mark(self.frame(id))
+        }
         let n = &self.nodes[&id];
         let (rect, high) = (n.rect, n.line_height.max(1));
         if rect.w == 0 {
@@ -543,11 +605,14 @@ impl Tree {
         let seen = self.lines_in_view(id, &flow);
         // If none is in view, there is no better place than the last one.
         let goes_on = |old: &Selected| {
-            old.anchor != old.caret || seen.is_empty() || seen.contains(&old.line(&flow))
+            let lines = flow.with_numbers(old.line(&flow));
+            let is_seen = lines.start < seen.end && seen.start < lines.end;
+            old.anchor != old.caret || seen.is_empty() || is_seen
         };
-        let old = match n.selected.filter(goes_on) {
-            Some(old) => old,
-            None => {
+        let old = match (mark, n.selected.filter(goes_on)) {
+            (Some(mark), _) => Selected::new(mark, mark),
+            (None, Some(old)) => old,
+            (None, None) => {
                 let first = if seen.is_empty() { 0 } else { seen.start };
                 let start = flow.bytes(first).0.start;
                 let start = Selected::new(start, start);
@@ -592,10 +657,10 @@ impl Tree {
                 };
                 let across = || from.x - rect.x + (from.across(old.caret) / scale) as i32;
                 let across = old.column.unwrap_or_else(across);
-                let there = match usize::try_from(line as i64 + by) {
-                    Err(_) => to_place(0),
-                    Ok(line) if line >= flow.len() => to_place(text.len()),
-                    Ok(line) => match self.line_now(id, &flow, line) {
+                let there = match flow.line_beside(line, by) {
+                    None => to_place(0),
+                    Some(line) if line >= flow.len() => to_place(text.len()),
+                    Some(line) => match self.line_now(id, &flow, line) {
                         Some(line) => {
                             let x = i64::from(rect.x + across) - i64::from(line.x);
                             line.letter(x * i64::from(scale)).from(old.anchor)
@@ -619,9 +684,21 @@ impl Tree {
     fn reveal_caret(&mut self, id: Id) {
         let n = &self.nodes[&id];
         let Some(selected) = n.selected else { return };
-        let line = selected.line(&self.flow(id, n.rect.w)) as i64;
-        let top = i64::from(n.rect.y) + line * i64::from(n.line_height);
-        let end = top + i64::from(n.line_height);
+        let flow = self.flow(id, n.rect.w);
+        let line = selected.line(&flow);
+        let lines = flow.with_numbers(line);
+        // All its numbers too. If they have no room, the line itself counts, or behind all of the text the
+        // last one: whoever reads with the keys wants to see that.
+        let all = n.text.as_ref().map_or(0, |text| text.len());
+        let line = if selected.caret == all && !selected.at_end {
+            lines.end - 1
+        } else {
+            line
+        };
+        let have_room = lines.len() <= (self.view_around(id) / n.line_height.max(1)) as usize;
+        let lines = if have_room { lines } else { line..line + 1 };
+        let (y, high) = (i64::from(n.rect.y), i64::from(n.line_height));
+        let [top, end] = [lines.start, lines.end].map(|line| y + line as i64 * high);
         self.bring_into_view(id, (top, end), false)
     }
     /// Gives how far a place of the text is from the start of the line that is painted, in points.
@@ -652,6 +729,20 @@ impl Tree {
         let mut next = |place: Option<usize>| place.and_then(|_| across.next());
         let grounds = grounds.into_iter();
         grounds.map(|(from, to)| (next(from), next(to))).collect()
+    }
+    /// What a line that is painted shows of the marks in the text.
+    pub(super) fn text_marks(
+        &self,
+        flow: &Flow,
+        at: usize,
+        line: &Rc<Line>,
+    ) -> Vec<text_marks::SeenMark> {
+        if flow.marks().is_empty() {
+            return Vec::new();
+        }
+        let scale = self.snapshot.map_or(1, |s| s.2.into());
+        let line = SeenLine::new(flow, at, line.clone(), (0, 0));
+        line.marks_of(flow, at, scale)
     }
     /// What of a line that is painted now is selected, from the start of the line in points, and
     /// where in it the next key goes on.

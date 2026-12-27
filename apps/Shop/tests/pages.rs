@@ -473,6 +473,27 @@ fn a_conversation_works_by_keys_alone_and_by_mouse_alone() {
         assert!(!shop.text().contains("Studio Ink, address"));
     }
 }
+/// A mark in the answer, by keys and by the mouse. The last one is a number alone.
+#[test]
+fn a_mark_is_pressed_by_keys_and_by_mouse() {
+    let pressed = |number: u32| format!("Mark {number} was pressed.");
+    let mut keys = Shop::on("Conversation");
+    for number in [3, 2, 1] {
+        keys.key(TAB, SHIFT);
+        assert!(!keys.show().contains(&pressed(number)));
+        keys.key(RETURN, 0);
+        assert!(keys.show().contains(&pressed(number)))
+    }
+    let mut mouse = Shop::on("Conversation");
+    // The labels in the field use the order names too.
+    let answer = mouse.node(|n| n.label == "Answer").id;
+    for (name, number) in [("Order 1042", 1), ("Order 1043", 2), ("3", 3)] {
+        let mark =
+            mouse.node(|n| n.parent == Some(answer) && n.role == Role::Button && n.label == name);
+        mouse.click(&mark, 0);
+        assert!(mouse.show().contains(&pressed(number)))
+    }
+}
 #[test]
 fn the_details_and_the_total_follow_the_selection() {
     let mut shop = Shop::open();

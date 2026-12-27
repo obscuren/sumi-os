@@ -401,6 +401,13 @@ impl Tree {
         self.focus = self.first_of(keys);
         self.before_text = self.focus.and(keys.before_text);
         self.column = old.column;
+        // A missing reference must lose focus for good. A later one
+        // can have the same number at the same place in the paragraph.
+        self.text_mark = if self.focus == old.focus {
+            old.focused_mark().cloned()
+        } else {
+            None
+        };
         self.pictures = old.pictures.clone();
         self.marks = old.marks.clone();
         self.follow_marks();

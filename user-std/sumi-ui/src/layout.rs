@@ -242,7 +242,7 @@ impl Tree {
             n.line_height = Node::chip_line(style.map_or(0, Style::line_height))
         }
         if n.kind == Kind::Paragraph {
-            let line = style.map_or(0, |style| style.line_of(n.look()));
+            let line = style.map_or(0, |style| style.line_of(n.look(), n.has_mark_spans()));
             // None of its text is measured yet, so nobody else would hear of a wrong size.
             if line == 0 {
                 return Err(Error::Text);
