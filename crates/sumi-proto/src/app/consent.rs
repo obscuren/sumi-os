@@ -8,6 +8,7 @@ use crate::{
 };
 pub const PATH: &str = "/admin/display/consent";
 pub const REVIEW: u32 = 0x1506;
+// Assistant round 4 reserves consent message 0x150d for Act.
 pub const OVERLAY: u16 = 1;
 pub const GEOMETRY: u16 = 2;
 pub const BACKGROUND: u16 = 4;

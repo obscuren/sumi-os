@@ -328,6 +328,8 @@ impl Message {
             Read(..) => 50,
             ReadPart(..) => 51,
             ReadFailed(..) => 52,
+            // Assistant round 3 reserves 53–55 for pointing and 56–58 for Ask Kokoro.
+            // Round 4 reserves 59–69 for actions. Search uses 70–74 and leaves 75 free.
             Finds => 70,
             Find(..) => 71,
             Found(..) => 72,

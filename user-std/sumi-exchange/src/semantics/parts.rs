@@ -13,6 +13,7 @@ const HEADER: usize = 44;
 const RECORD: usize = 5;
 /// Records from here on are for later versions, and a reader that does not know them goes on.
 const LATER: u8 = 128;
+// Assistant round 4 reserves record 129 for callable commands. Pointing uses no record.
 /// What a column is worth, right after the node of its header. Readers from before this go on without it.
 const WORTH: u8 = 130;
 

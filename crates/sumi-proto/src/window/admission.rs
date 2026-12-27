@@ -115,6 +115,7 @@ pub const CONFIRM: u32 = 0x1315;
 /// Verify a live bound surface. A physical operation consumes the original
 /// gesture in exactly the same slot as activation and optional access.
 pub const EXCHANGE: u32 = 0x1316;
+// Assistant round 4 reserves admission message 0x132d for ActProof.
 /// Private issuer request. Only the bound panel's owner can publish this
 /// session's validated, bounded appearance file once per panel launch.
 pub const APPEARANCE: u32 = 0x1319;
@@ -150,6 +151,7 @@ pub enum Purpose {
     Hover,
     Drop,
     Deliver,
+    // The next two purposes are reserved for Ask (round 3) and Act (round 4), in that order.
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Evidence {
