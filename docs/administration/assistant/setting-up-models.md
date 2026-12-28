@@ -5,7 +5,7 @@ audience: administration
 subsystem: assistant
 topic: setting-up-models
 status: current
-verified_at: "494e04a2409495220acf1cf4e0cb610ed56904a1"
+verified_at: "f26a6c91e63d8c2da73bc77d0f6b2f72b9bd5c75"
 order: 10
 sources:
   - user-std/appd/src/recipes/bundle.rs

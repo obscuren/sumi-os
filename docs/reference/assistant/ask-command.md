@@ -5,7 +5,7 @@ audience: reference
 subsystem: assistant
 topic: ask-command
 status: current
-verified_at: "ff4feb79b7b60a6645c9cbc81a2c0f719061cc78"
+verified_at: "f26a6c91e63d8c2da73bc77d0f6b2f72b9bd5c75"
 order: 10
 sources:
   - user-std/assistant-settings/
