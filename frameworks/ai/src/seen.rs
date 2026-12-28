@@ -80,6 +80,21 @@ impl Names {
     pub fn observe_rows(&mut self, window: usize, what: &Snapshot) {
         self.direct().row_items(window, what);
     }
+
+    /// What [crate::Listed] may say of the selection. Call before dropping
+    /// the description, while it still has the headers and all the keys.
+    /// This also [observes](Self::observe_rows) the original description.
+    /// An invalid window gives no information about its selection.
+    #[must_use]
+    pub fn selection_for_list(&mut self, window: usize, what: &Snapshot) -> Option<Subject> {
+        what.check().ok()?;
+        self.observe_rows(window, what);
+        let mut selected = what.subject.clone();
+        if what.nodes.iter().any(private_header) {
+            mask_selection(what, &tables(what), &mut selected, true);
+        }
+        Some(selected)
+    }
 }
 
 impl crate::ResultNames<'_> {
@@ -175,7 +190,7 @@ impl Look<'_> {
         let end = code.write(END);
         let end = end.trim_end();
         let room = RESULT - begin.len() - end.len();
-        let masked = mask_private_columns(what, self.items.as_mut());
+        let masked = mask_private_columns(what, self.items.as_mut(), self.names.is_call());
         let what = masked.as_ref().unwrap_or(what);
         let mut body = inside(&app, &title, what, &mut self);
         if body.len() > room && what.check().is_ok() {
@@ -768,74 +783,46 @@ fn keep_simple_rows(items: &mut BTreeSet<Spot>, tables: &BTreeMap<u64, Table<'_>
     items.retain(|spot| public.contains(&spot.node));
 }
 
+/// A copy only if a custom description includes a private header.
+pub(crate) fn for_model(what: &Snapshot) -> Option<Snapshot> {
+    mask_private_columns(what, None, true)
+}
+
+fn private_header(n: &Node) -> bool {
+    n.role == Role::Header && is_private(n)
+}
+
 /// Kami omits private columns altogether. An app that sends a private
 /// header instead can leave cells in the corresponding positions. Clear
 /// those before either pass, while the original headers are still here.
 /// A selection can outlive the entire table in the shorter description.
-fn mask_private_columns(what: &Snapshot, items: Option<&mut BTreeSet<Spot>>) -> Option<Snapshot> {
-    let private = |n: &Node| n.role == Role::Header && is_private(n);
-    if !what.nodes.iter().any(private) || what.check().is_err() {
+fn mask_private_columns(
+    what: &Snapshot,
+    items: Option<&mut BTreeSet<Spot>>,
+    for_model: bool,
+) -> Option<Snapshot> {
+    if !what.nodes.iter().any(private_header) || what.check().is_err() {
         return None;
     }
     let tables = tables(what);
     // Retain the original exclusions even if a private header is
     // dropped with an offscreen group in the second pass.
-    let with_rows = items.is_some();
     if let Some(items) = items {
         keep_simple_rows(items, &tables);
     }
     let mut masked = what.clone();
-    // The selection goes in the head, before the nodes. If the owner
-    // did not fit we cannot tell which private columns apply to it.
-    if let Subject::Items { node, items, .. } = &mut masked.subject
-        && !what.nodes.iter().any(|n| n.id == *node)
-    {
-        for item in items {
-            item.cells.clear();
-        }
-    }
+    mask_selection(what, &tables, &mut masked.subject, false);
     let mut rows = BTreeMap::new();
     for table in tables.values().filter(|t| t.has_private_header) {
         // The ordinary description reports unplaced cells when the
         // original snapshot ended partway through its public headers.
-        // A writer that can name rows withholds uncertain cells too.
+        // Model requests withhold uncertain cells too.
         let unplaced = table.lacks_columns()
             && !table.has_other_headers
             && table.columns.iter().any(|n| !is_private(n));
-        if with_rows || !unplaced {
+        if for_model || !unplaced {
             for id in &table.row_ids {
                 rows.insert(*id, table);
-            }
-        }
-        if let Subject::Items { items, .. } = &mut masked.subject
-            && table.has_selection
-        {
-            // Selection cells can arrive in a different order. A public
-            // header without a title looks just like a private one.
-            let unnamed = table
-                .columns
-                .iter()
-                .any(|n| !is_private(n) && n.label.is_empty());
-            for item in items {
-                if table.uncertain_columns() {
-                    item.cells.clear();
-                    continue;
-                }
-                let titles = table.columns.iter().map(|n| &n.label);
-                if !unnamed && item.cells.iter().map(|(title, _)| title).eq(titles) {
-                    table.mask(item.cells.iter_mut().map(|(_, value)| value));
-                } else {
-                    // A partial or differently ordered selection has its
-                    // own titles. Only keep cells explicitly named by a
-                    // public column. A private header has no title.
-                    item.cells.retain(|(title, _)| {
-                        !title.is_empty()
-                            && table
-                                .columns
-                                .iter()
-                                .any(|n| !is_private(n) && n.label == *title)
-                    });
-                }
             }
         }
     }
@@ -845,6 +832,61 @@ fn mask_private_columns(what: &Snapshot, items: Option<&mut BTreeSet<Spot>>) -> 
         }
     }
     Some(masked)
+}
+
+fn mask_selection(
+    what: &Snapshot,
+    tables: &BTreeMap<u64, Table<'_>>,
+    selected: &mut Subject,
+    for_list: bool,
+) {
+    let Subject::Items { node, items, .. } = selected else {
+        return;
+    };
+    let Some(table) = tables
+        .values()
+        .find(|t| t.has_selection && t.has_private_header)
+    else {
+        // The selection goes in the head, before the nodes. If the owner
+        // did not fit we cannot tell which private columns apply to it.
+        if !what.nodes.iter().any(|n| n.id == *node) {
+            for item in items {
+                item.cells.clear();
+            }
+        }
+        return;
+    };
+    // Selection cells can arrive in a different order. A public
+    // header without a title looks just like a private one.
+    let unnamed = table
+        .columns
+        .iter()
+        .any(|n| !is_private(n) && n.label.is_empty());
+    for item in items {
+        if table.uncertain_columns() {
+            item.cells.clear();
+            continue;
+        }
+        let titles = table.columns.iter().map(|n| &n.label);
+        if !for_list && !unnamed && item.cells.iter().map(|(title, _)| title).eq(titles) {
+            table.mask(item.cells.iter_mut().map(|(_, value)| value));
+        } else {
+            if for_list {
+                // Only the original first cell can stand for an item.
+                // Drop it by title even when its private value is empty.
+                item.cells.truncate(1);
+            }
+            // Only keep cells explicitly named by a public column.
+            // A private header has no title.
+            item.cells.retain(|(title, _)| {
+                !title.is_empty()
+                    && table
+                        .columns
+                        .iter()
+                        .any(|n| !is_private(n) && n.label == *title)
+            });
+        }
+    }
 }
 
 impl Table<'_> {

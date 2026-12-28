@@ -264,8 +264,25 @@ Drop the table from the description and leave both orders selected
 with the same key. Check that the key stays retired on a later page.
 If the orders never appear together, the client can miss the duplicate.
 Check the live target with `Reader::point` before showing a number.
-Keep the host result
-separate from the guest check for drawing and following a mark.
+Keep the host result separate from the guest check for drawing and
+following a mark.
+
+For the list of windows, run the following host check from the checkout.
+It uses a synthetic description where the first cell says
+`Synthetic reference`. With a public first column, the result must
+include those words. Mark the column private and only the selected
+count may go. A customer in the second cell must stay out in both runs.
+
+```sh
+cargo test --offline --locked --manifest-path user-std/Cargo.toml -p kokoro --lib the_window_list_keeps_a_private_first_column_out_of_the_question
+```
+
+In the `sumi-ai` tests, repeat with an empty private first cell.
+The list must be identical whether that cell is empty or filled.
+Then hide a customer in a full description for a model without tools.
+Check the preview and the names used to match the reply.
+A hidden customer must be absent
+even when drawing a tag fails and the question goes without names.
 
 The tests of `ask` have the waiting line, with a clock of their own, and the file of `ask -c`: its
 rights, links, other users' files, damage, and what is said before an earlier part goes elsewhere. The

@@ -2224,3 +2224,171 @@ fn a_nested_holder_has_its_own_keys() {
         );
     }
 }
+
+fn window_list(s: Snapshot) -> String {
+    let mut ids = names();
+    let selected = ids.selection_for_list(0, &checked(s)).unwrap();
+    let listed = crate::Listed {
+        window: 0,
+        app: "Shop",
+        title: "Orders",
+        front: true,
+        selected: Some(&selected),
+    };
+    ids.for_call(1).list(&[listed], &k7qd())
+}
+
+#[test]
+fn the_window_list_cannot_repeat_a_masked_first_cell() {
+    let mut s = orders();
+    s.nodes[2] = Node::private(s.nodes[2].id, Some(TABLE), Role::Header);
+    let mut items = picked(&[0, 1]);
+    items[0].cells[0] = (String::new(), "Invisible order".into());
+    items[1].cells[0].0.clear();
+    items[1].thing = Some(Thing {
+        kind: "order".into(),
+        name: "Public name".into(),
+        ..Thing::default()
+    });
+    s.subject = Subject::Items {
+        node: TABLE,
+        total: 2,
+        items,
+    };
+    let written = window_list(s);
+    assert!(
+        written.contains("2 selected: \"Public name\"\n"),
+        "{written}"
+    );
+    assert!(!written.contains("Invisible order"), "{written}");
+    assert!(!written.contains("Ink & Co"), "{written}");
+}
+
+#[test]
+fn the_window_list_cannot_tell_whether_a_private_first_cell_is_empty() {
+    let list = |private: bool, value: &str| {
+        let mut s = orders();
+        let mut items = picked(&[0]);
+        let column = if private { 0 } else { 1 };
+        let header = &mut s.nodes[2 + column];
+        *header = Node::private(header.id, Some(TABLE), Role::Header);
+        items[0].cells[column].0.clear();
+        items[0].cells[0].1 = value.into();
+        s.subject = Subject::Items {
+            node: TABLE,
+            total: 1,
+            items,
+        };
+        window_list(s)
+    };
+    assert!(list(false, "").contains("1 selected: \"\""));
+    assert!(list(false, "1040").contains("1 selected: \"1040\""));
+    let hidden = list(true, "");
+    assert_eq!(hidden, list(true, "1040"));
+    assert!(hidden.contains("1 selected\n"), "{hidden}");
+}
+
+#[test]
+fn a_list_read_observes_the_window_before_taking_just_the_selection() {
+    let one = orders();
+    let mut ids = names();
+    let first = with_rows(&mut ids, 1, 0, &one);
+    ids.sent(1, &first);
+    let pending = with_rows(&mut ids, 2, 0, &one);
+    let other = with_rows(&mut ids, 3, 1, &one);
+    ids.sent(3, &other);
+    let mut both = one;
+    both.nodes[6].key = Some(1);
+    // Nothing in the subject itself suggests that the key is ambiguous.
+    assert_eq!(ids.selection_for_list(0, &both), Some(Subject::Nothing));
+    ids.sent(2, &pending);
+    assert_eq!(ids.of(row(0, 1)), None);
+    assert!(ids.of(row(1, 1)).is_some());
+    both.revision = 0;
+    assert_eq!(ids.selection_for_list(0, &both), None);
+}
+
+#[test]
+fn selected_items_in_a_window_list_can_reveal_a_duplicate() {
+    let mut ids = names();
+    let seen = with_rows(&mut ids, 1, 0, &orders());
+    ids.sent(1, &seen);
+    let old = ids.of(row(0, 1)).unwrap();
+    let selected = Subject::Items {
+        node: TABLE,
+        total: 2,
+        items: picked(&[0, 0]),
+    };
+    let listed = crate::Listed {
+        window: 0,
+        app: "Shop",
+        title: "Orders",
+        front: true,
+        selected: Some(&selected),
+    };
+    let written = ids.for_call(2).list(&[listed], &k7qd());
+    ids.sent(2, &written);
+    assert_eq!(ids.target(&old), None);
+    assert!(ids.of(row(0, 2)).is_some());
+}
+
+#[test]
+fn the_context_with_no_tools_must_not_repeat_a_private_column() {
+    let mut s = orders();
+    s.nodes[3] = Node::private(s.nodes[3].id, Some(TABLE), Role::Header);
+    let mut items = picked(&[0]);
+    items[0].cells[1] = (String::new(), "Selected customer".into());
+    s.subject = Subject::Items {
+        node: TABLE,
+        total: 1,
+        items,
+    };
+    let s = checked(s);
+    let views = [crate::Seen {
+        app: "Shop",
+        title: "Orders",
+        what: Some(&s),
+    }];
+    let (named, ids) = crate::Context::named(&views, &[], &mut || *b"abc");
+    let first = ids.of(row(0, 1)).unwrap();
+    let reply = crate::read(&format!("Ink & Co {first}."), &ids, true);
+    // Only the last word can match. A hidden customer is no three-word label.
+    assert_eq!(&reply.text[reply.spans[0].range.clone()], "Co");
+    let (fallback, none) = crate::Context::named(&views, &["@tuv1"], &mut || *b"abc");
+    assert!(none.is_empty());
+    assert_eq!(fallback.text(), crate::Context::of(&views).text());
+    for context in [crate::Context::of(&views), named, fallback] {
+        let written = context.text();
+        assert!(written.contains("1040"));
+        assert!(
+            !written.contains("Selected customer") && !written.contains("Ink & Co"),
+            "{written}"
+        );
+    }
+}
+
+#[test]
+fn a_tool_result_and_both_contexts_withhold_uncertain_private_cells() {
+    let mut s = orders();
+    s.nodes.remove(2);
+    s.nodes[3] = Node::private(s.nodes[3].id, Some(TABLE), Role::Header);
+    s.cut_short = true;
+    let s = checked(s);
+    let views = [crate::Seen {
+        app: "Shop",
+        title: "Orders",
+        what: Some(&s),
+    }];
+    let (named, _) = crate::Context::named(&views, &[], &mut || *b"abc");
+    let tool = names()
+        .for_call(1)
+        .look("Shop", "Orders", 0, &s, &k7qd(), &[]);
+    let plain = crate::Context::of(&views);
+    for written in [tool.as_str(), plain.text(), named.text()] {
+        assert!(written.contains("Orders"));
+        assert!(
+            !written.contains("Ink & Co") && !written.contains("€ 64.50"),
+            "{written}"
+        );
+    }
+}

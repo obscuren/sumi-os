@@ -16,7 +16,7 @@
 //! - What is shown has `…` for it. With signs between its letters it can be seen, as the text is shown while it
 //!   comes. [`Looking::found_code`] tells that too.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::fmt;
 
 use serde_json::Value;
@@ -898,7 +898,8 @@ pub struct Listed<'a> {
     pub title: &'a str,
     /// It is the one that the person works in.
     pub front: bool,
-    /// What is selected in it, if it was read.
+    /// What is selected in it, if it was read. Use [Names::selection_for_list]
+    /// before discarding the headers that identify private columns.
     pub selected: Option<&'a Subject>,
 }
 
@@ -926,6 +927,20 @@ impl crate::ResultNames<'_> {
         let s = if windows.len() == 1 { "" } else { "s" };
         let mut out = format!("{}{} window{s}\n", code.write(BEGIN), windows.len());
         for window in windows {
+            if let Some(Subject::Items { node, items, .. }) = window.selected {
+                let mut keys = BTreeSet::new();
+                for item in items {
+                    if !keys.insert(item.key) {
+                        self.exclude(
+                            window.window,
+                            Spot {
+                                node: *node,
+                                key: Some(item.key),
+                            },
+                        );
+                    }
+                }
+            }
             let (title, app) = (short(window.title).0, short(window.app).0);
             let target = Target::window(window.window);
             let (name, binding) = self.reserve(target, &[&title, &app]);

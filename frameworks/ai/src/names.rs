@@ -98,6 +98,10 @@ impl ResultNames<'_> {
         self.names.can_give()
     }
 
+    pub(crate) fn is_call(&self) -> bool {
+        self.call.is_some()
+    }
+
     pub(crate) fn exclude(&mut self, window: usize, spot: Spot) {
         if self.names.excluded.insert((window, spot))
             && let Some(number) = self.names.slots.get(&(window, spot))

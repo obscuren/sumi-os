@@ -180,6 +180,26 @@ pub struct Seen<'a> {
     pub what: Option<&'a Snapshot>,
 }
 
+// Keep the same descriptions for choosing the tag, writing the head
+// and shortening the contents. One extra window signals the limit.
+fn with_public_columns<T>(windows: &[Seen<'_>], write: impl FnOnce(&[Seen<'_>]) -> T) -> T {
+    let masks: Vec<_> = windows
+        .iter()
+        .take(WINDOWS)
+        .map(|w| w.what.and_then(crate::seen::for_model))
+        .collect();
+    if masks.iter().all(Option::is_none) {
+        return write(windows);
+    }
+    let mut public = windows[..windows.len().min(WINDOWS + 1)].to_vec();
+    for (window, masked) in public.iter_mut().zip(&masks) {
+        if let Some(what) = masked {
+            window.what = Some(what);
+        }
+    }
+    write(&public)
+}
+
 /// The windows that go along with one question, as the text that the model gets.
 ///
 /// ```
@@ -233,7 +253,7 @@ impl Context {
     /// The desktop has at most eight windows. More do not go along, not even as a name.
     #[must_use]
     pub fn of(windows: &[Seen<'_>]) -> Context {
-        Self::write(windows, None)
+        with_public_columns(windows, |windows| Self::write(windows, None))
     }
 
     /// The same text with a short name at the end of the line of each thing that an answer can point
@@ -276,6 +296,14 @@ impl Context {
         others: &[&str],
         random: &mut dyn FnMut() -> [u8; 3],
     ) -> (Context, Names) {
+        with_public_columns(windows, |windows| Self::give_names(windows, others, random))
+    }
+
+    fn give_names(
+        windows: &[Seen<'_>],
+        others: &[&str],
+        random: &mut dyn FnMut() -> [u8; 3],
+    ) -> (Context, Names) {
         let texts = windows.iter().take(WINDOWS).flat_map(|w| {
             let text = w.what.map(|what| semantics::text("", "", what).to_string());
             [w.app.into(), w.title.into(), text.unwrap_or_default()]
@@ -283,7 +311,7 @@ impl Context {
         let texts: Vec<String> = texts.collect();
         let texts = texts.iter().map(String::as_str);
         let Some(tag) = names::draw(texts.chain(others.iter().copied()), random) else {
-            return (Self::of(windows), Names::default());
+            return (Self::write(windows, None), Names::default());
         };
         let mut giving = Giving::new(tag);
         let context = Self::write(windows, Some(&mut giving));

@@ -797,6 +797,15 @@ What came of a call is an `Outcome` with the text for the model:
 - **Put each text of others in quotes, between the lines with the code.** `list` does so for the windows
   and `look` for what is in one. What your program says itself begins with `Sumi: `, and names things of
   others only in quotes.
+- **Prepare the selection before listing a window.** For the window
+  that was in front, use `names.selection_for_list(window, &snapshot)`
+  and pass the result's `as_ref()` to `Listed::selected`. An invalid
+  description gives `None`. Use the same position in the question
+  for `Listed::window`. The selection alone cannot tell you which
+  column is private. If the first cell is withheld, the list may
+  still give the item's own name. It never substitutes the next cell.
+  The helper also [checks row keys](#keep-a-reference-to-a-live-row)
+  before you discard the rest of the window.
 - **`look` takes the `Snapshot` of a window** and gives the text for `Good`. A table named in the result keeps
   its name when you look again during the same question. The text includes at most 20 rows in view and at most 64 that are
   selected. A column has what its cells are worth, such as `"Total" (amount in EUR)`, `(number)` or `(text)`.
@@ -953,7 +962,10 @@ window positions throughout one question. Start fresh for the next one.
 If your app supplies its own description, leave those cells out of
 both the rows and the selection. A private header alone cannot do
 that for you. The ordinary `look` can report unplaced values if your
-description ended before all the headers arrived.
+description ended before all the headers arrived. In a tool loop use
+`names.for_call(number).look`. It withholds cells with uncertain
+positions when a private header is present. Both `Context::of` and
+`Context::named` do the same for models without tools.
 
 Suppose two orders have the same customer. A search sorted by total
 puts the larger order first. When a later search returns the order

@@ -188,12 +188,20 @@ person asks "Which of these is paid?" with two orders selected:
 1. The model calls `windows`. Kokoro asks for the list, and then reads the window that was in front, 40. This is
    one step. The model gets five names, such as `@kqz1`, and learns that two rows are selected in the first window.
    `Search` keeps the link between each name and the window it describes.
+   Before dropping the description, Kokoro calls
+   `Names::selection_for_list` for window 40's position in this question.
+   The list can give up to three names. If an order has no name,
+   its first cell can stand for it. If that cell is in a private
+   column, the customer in the next column stays out of the list too.
+   The selected count still goes. The full description can also
+   reveal a repeated key that the selection alone would miss.
 2. The model calls `look` with `@kqz1`. Kokoro finds window 40 for it, reads it again, and sends the text that
    `sumi_ai::ResultNames::look` makes of the description.
 3. For "Which is the largest?" it calls `find` with the name of the table that `look` gave. `sumi_ai::Tables` makes the
    question for the app from the last description of that window, and Kokoro has [the table searched](#a-search-in-a-table).
    If the app says `Changed`, the description is old. Kokoro reads the window again before it tells the model, or the
-   same call would be refused each time.
+   same call would be refused each time. This refresh also calls
+   `Names::observe_rows` when no new description goes to the model.
 
 **When does a name start working?** Suppose the model calls `windows` and
 asks `look` for `@kqz1` in the same batch. Kokoro prepares the list first. Even if it
@@ -477,6 +485,11 @@ that owns it. If the owner no longer fits and a private header
 remains, the writer drops the selected cells before either pass.
 It can still reject repeated keys in the selection using the
 owner's number.
+
+The same masking applies to a model without tools. `Context`
+uses the masked descriptions when it chooses a tag, writes the
+selection and fits the contents into the available room. This keeps
+a private cell out of the words against which a reference is matched.
 A table with only private columns can still give an order's name.
 Kami cannot mark that row,
 so the writer gives it no short name.

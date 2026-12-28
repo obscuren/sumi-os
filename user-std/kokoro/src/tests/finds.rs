@@ -1219,3 +1219,32 @@ fn a_window_name_guessed_before_the_list_went_out_cannot_start_a_look() {
         "cannot read another window before sending even the list"
     );
 }
+
+#[test]
+fn the_window_list_keeps_a_private_first_column_out_of_the_question() {
+    for private in [false, true] {
+        let mut d = desk();
+        let mut inside = orders(EUROS);
+        let title = if private { "" } else { "Order" };
+        inside.hides = private.then_some("Order");
+        inside.subject = Subject::Items {
+            node: TABLE,
+            total: 1,
+            items: vec![Item {
+                key: 7654321,
+                thing: None,
+                cells: vec![
+                    (title.into(), "Synthetic reference".into()),
+                    ("Customer".into(), "West Print".into()),
+                    ("Total".into(), "€ 4,980.00".into()),
+                ],
+            }],
+        };
+        d.set(1, Ok(inside));
+        let (_, list) = knows(&mut d);
+        assert!(list.contains("1 selected"), "{list}");
+        assert_eq!(list.contains("Synthetic reference"), !private, "{list}");
+        assert!(!list.contains("7654321"));
+        assert!(!list.contains("West Print"), "{list}");
+    }
+}

@@ -1102,7 +1102,11 @@ impl Search {
                     rows.retain(|row| identity(row) != identity(&front));
                 }
                 // The list goes without it too.
-                self.lists(&rows, inside.ok().map(|its| its.subject), steps)
+                let selected = inside.ok().and_then(|what| {
+                    let window = place(&self.known, &front)?;
+                    self.names.selection_for_list(window, &what)
+                });
+                self.lists(&rows, selected, steps)
             }
             (At::Inside(place, row), Ok(inside)) => {
                 if crate::app_skills::eligible(&row)
@@ -1134,6 +1138,7 @@ impl Search {
             (At::Inside(_, row), Err(why)) => self.cannot_look(&row, why, steps),
             (At::Again(its, told), Ok(inside)) => {
                 let why = self.titles.refused(its.place, Refused::Changed, &its.query);
+                self.names.observe_rows(its.place, &inside);
                 self.knows(its.place, &inside);
                 self.not_found(&its, told, &why, steps)
             }
