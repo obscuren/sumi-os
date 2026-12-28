@@ -5,7 +5,7 @@ audience: internals
 subsystem: files
 topic: changing-files
 status: current
-verified_at: "a42f926d2d0e3fc8508609125aa8f3ea3501b34f"
+verified_at: "924f06dba1f1e9c4f1d459ce8fdef974bd2a3fac"
 order: 20
 sources:
   - user-std/sumi-files/

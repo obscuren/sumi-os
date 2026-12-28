@@ -5,7 +5,7 @@ audience: users
 subsystem: applications
 topic: install-apps
 status: current
-verified_at: "bebe607074594b7c4dd72b943251b9b87b36b53a"
+verified_at: "924f06dba1f1e9c4f1d459ce8fdef974bd2a3fac"
 order: 10
 sources:
   - user-std/appd/src/recipes/bundle.rs

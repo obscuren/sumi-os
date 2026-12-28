@@ -5,7 +5,7 @@ audience: internals
 subsystem: files
 topic: reading-a-folder
 status: current
-verified_at: "176f97e5d36fa6fa13f7e9de0549053630f63bf9"
+verified_at: "924f06dba1f1e9c4f1d459ce8fdef974bd2a3fac"
 order: 10
 sources:
   - user-std/sumi-files/

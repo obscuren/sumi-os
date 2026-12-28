@@ -6,7 +6,7 @@ subsystem: kurafs
 topic: space-and-alerts
 status: current
 order: 60
-verified_at: "2931d9e5ed6551861f9cd5bfe26cc6ff510f508b"
+verified_at: "924f06dba1f1e9c4f1d459ce8fdef974bd2a3fac"
 sources:
   - user-std/tools/src/bin/kura.rs
   - user-std/tools/src/bin/kura/online.rs
