@@ -5,7 +5,7 @@ audience: internals
 subsystem: kami
 topic: describing-windows
 status: current
-verified_at: "bebe607074594b7c4dd72b943251b9b87b36b53a"
+verified_at: "33d3dafeb9156ed29d7434865e54598b69a8d74e"
 order: 20
 sources:
   - crates/sumi-style/src/lib.rs

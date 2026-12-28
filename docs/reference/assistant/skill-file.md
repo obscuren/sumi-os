@@ -5,7 +5,7 @@ audience: reference
 subsystem: assistant
 topic: skill-file
 status: current
-verified_at: "f26a6c91e63d8c2da73bc77d0f6b2f72b9bd5c75"
+verified_at: "33d3dafeb9156ed29d7434865e54598b69a8d74e"
 order: 16
 sources:
   - apps/Shop/skills/order-note/SKILL.md
