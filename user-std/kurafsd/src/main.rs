@@ -91,7 +91,15 @@
 //!    go through `Fs::with_room` (items 55 and 58). Private clone batches reserve
 //!    space before mutation and commit individually. The memory rule: before each open and
 //!    each request `sumi_ramfs::needs_heap_room` names, the heap's room is probed
-//!    (`NO_SPACE` rather than an abort; also before a `GET_SLICE`). **Versions** (stage 4,
+//!    (`NO_SPACE` rather than an abort; also before a `GET_SLICE`). **`REPLACE`** (F3) swaps a
+//!    file's contents if it still has the version that the client read, and is answered after
+//!    the commit; it and a folder's `PUBLISH` may come in parts
+//!    (`sumi_proto::file::transfer`). Before either enters `Fs::with_room`, the heap probe
+//!    includes the old contents, one full extent, the new contents, pending releases,
+//!    the lists of volumes, files, chunks and ranges, the walk of a removed
+//!    volume, retention tree paths and the snapshot indexes for checking reserves.
+//!    A quota trial on a limited volume needs extra room. The probe reserves nothing. Later library
+//!    allocations, including commit work, can still fail. **Versions** (stage 4,
 //!    `versions.rs`; R88, R89): `GET_SNAPSHOT` (execute permission) answers the file's shared
 //!    frozen version, one memory object per version of a file, made at its first ask and
 //!    charged to one of two quotas `kurafsd` makes on its own job at start (the served
@@ -384,7 +392,7 @@ fn main() -> std::process::ExitCode {
         admins,
         home_created: false,
         syncs: Vec::new(),
-        stages: BTreeMap::new(),
+        transfers: Default::default(),
         copies: Default::default(),
         adopting: Vec::new(),
         wall: maintenance.wall(),

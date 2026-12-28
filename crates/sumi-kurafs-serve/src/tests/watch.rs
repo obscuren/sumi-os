@@ -3,13 +3,13 @@ use sumi_proto::{BUSY, NO_SPACE, dir::watch as w};
 fn request(op: u8, seq: u64, cursor: u64) -> w::Request {
     w::Request { op, seq, cursor }
 }
-fn register(fs: &mut Fs<SimDisk>, key: u64, d: Node, who: &Who) -> u64 {
+pub(super) fn register(fs: &mut Fs<SimDisk>, key: u64, d: Node, who: &Who) -> u64 {
     fs.watch(key, d, who, request(w::REGISTER, 0, 0))
         .unwrap()
         .unwrap()
         .seq
 }
-fn next(fs: &mut Fs<SimDisk>, key: u64, d: Node, seq: &mut u64) -> w::Event {
+pub(super) fn next(fs: &mut Fs<SimDisk>, key: u64, d: Node, seq: &mut u64) -> w::Event {
     let e = fs
         .watch(key, d, &test(), request(w::WAIT, *seq, 0))
         .unwrap()

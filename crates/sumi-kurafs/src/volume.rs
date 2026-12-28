@@ -589,6 +589,19 @@ impl Volumes {
     pub(crate) fn has_dead(&self) -> bool {
         !self.dead.is_empty()
     }
+
+    /// Heap allowance for copying the volume tables into a quota trial.
+    /// A commit walks just one removed volume, but the trial copies every
+    /// queued root and cursor. Include space for sparse B-tree nodes.
+    pub(crate) fn projection_bytes(&self) -> u128 {
+        let live = self
+            .live
+            .values()
+            .map(|v| crate::BLOCK as u128 + v.let_go.len() as u128 * size_of::<BlockPtr>() as u128)
+            .sum::<u128>();
+        live + self.dead.len() as u128 * 512 + self.updating.len() as u128 * crate::BLOCK as u128
+    }
+
     pub(crate) fn validate_cursors<D: Disk>(
         &self,
         store: &mut crate::store::Store<D>,
@@ -762,6 +775,14 @@ impl<D: Disk> Pool<D> {
             self.check_attached(v)?;
         }
         Ok(id)
+    }
+
+    /// The kind of one live volume without collecting all volume names.
+    /// As for a lookup by name, a detached volume returns `Busy`.
+    pub fn volume_kind(&self, vol: VolId) -> Result<VolumeKind, Error> {
+        self.usable()?;
+        self.check_attached(vol)?;
+        Ok(self.vol(vol)?.kind)
     }
 
     /// Every live volume, by id.

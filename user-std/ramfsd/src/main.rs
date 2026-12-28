@@ -31,10 +31,10 @@
 //!
 //! Requests: a directory connection answers `ReadDir`, `Stat`, `Mkdir`, `Unlink`, `Rename` and
 //! `SetMode`; a file connection `Stat`, `Read` (if it was opened by someone who may read),
-//! `Write`, `SetSize` (if opened with `WRITE` by someone who may write), `SetTimes` (Linux's
-//! rule: `Fs::set_mtime`), `Sync` and
-//! `GetSnapshot` (below); anything else is `UNSUPPORTED` (`GetVmo` and `GetSlice` too: its
-//! files are written, never shared as objects; ruling 78-D3), and what does not decode
+//! `Write`, `SetSize` (if opened with `WRITE` by someone who may write), `Replace` (both, whole
+//! or in parts: `sumi_proto::file::transfer`), `SetTimes` (Linux's rule: `Fs::set_mtime`),
+//! `Sync` and `GetSnapshot` (below); anything else is `UNSUPPORTED` (`GetVmo` and `GetSlice`
+//! too: its files are written, never shared as objects; ruling 78-D3), and what does not decode
 //! `BAD_MESSAGE`. Only `GetSnapshot` carries a handle (its quota); every other request's
 //! handles are closed unread.
 //!
@@ -69,9 +69,10 @@ use std::process::ExitCode;
 use std::time::SystemTime;
 
 use sumi_proto::dir::{self, Entry, Mkdir, NODE, ReadDir, ReadDirReply, Rename, SetMode, Unlink};
+use sumi_proto::file::transfer::{Target, Transfers, Turn};
 use sumi_proto::file::{
-    self, GetSnapshot, GetSnapshotReply, READ_MAX, Read, ReadReply, SET_TIMES_NOW, SetSize,
-    SetTimes, Stat, StatReply, Sync, Write, WriteReply,
+    self, GetSnapshot, GetSnapshotReply, READ_MAX, Read, ReadReply, Replace, SET_TIMES_NOW,
+    SetSize, SetTimes, Stat, StatReply, Sync, Write, WriteReply,
 };
 use sumi_proto::header::{HEADER_LEN, Header, set_txid};
 use sumi_proto::{
@@ -111,6 +112,13 @@ struct Conn {
     write: bool,
 }
 
+impl Conn {
+    /// Whether it can replace its file's contents (`REPLACE`): opened to read and to write.
+    fn saves(&self) -> bool {
+        self.read && self.write
+    }
+}
+
 struct Ramfsd {
     log: Handle,
     fs: Fs,
@@ -119,8 +127,8 @@ struct Ramfsd {
     conns: BTreeMap<u64, Conn>,
     /// The owners whose limit was logged.
     warned: BTreeSet<u32>,
-    /// What `Stat` names this server by (phase 7.7): random, drawn at start, never 0.
-    service_id: u64,
+    /// The requests that come in parts and are not whole yet.
+    transfers: Transfers,
     /// The code authority (phase 7.8), with which snapshots are frozen; none: no snapshots.
     code: Option<Handle>,
 }
@@ -250,7 +258,7 @@ impl Ramfsd {
                     mode: st.mode,
                     mtime_ns: st.mtime_ns,
                     file_id: st.file_id,
-                    service_id: self.service_id,
+                    service_id: st.service_id,
                 }
                 .encode(b)
             }),
@@ -295,6 +303,7 @@ impl Ramfsd {
                 Ok(s) => status(header, self.fs.set_size(c.ino, s.size, now())),
                 Err(s) => Reply::status(header, s),
             },
+            file::REPLACE => self.replace(c, header, msg),
             // Linux's rule (`Fs::set_mtime`, invariant F1): "now" by the owner or a connection
             // opened for writing, a given time by the owner only.
             file::SET_TIMES => status(
@@ -306,6 +315,45 @@ impl Ramfsd {
             ),
             file::SYNC => status(header, Sync::decode(msg).map(drop)),
             _ => Reply::status(header, UNSUPPORTED),
+        }
+    }
+
+    /// `REPLACE` of the file that `c` reaches.
+    fn replace(&mut self, c: &Conn, header: &Header, msg: &[u8]) -> Reply {
+        let q = match Replace::decode(msg) {
+            Ok(_) if !c.saves() => {
+                return Reply::status(header, from_error(Error::AccessDenied));
+            }
+            Ok(q) => q,
+            Err(s) => return Reply::status(header, s),
+        };
+        match self.fs.replace(c.ino, q, now()) {
+            Ok(done) => reply_with(header, HEADER_LEN + 8, |b| done.encode(b)),
+            Err(s) => {
+                self.note_full(c.ino, s);
+                Reply::status(header, s)
+            }
+        }
+    }
+
+    /// A part (`STAGE`) of a file's `Replace`, and with the last one the request itself.
+    fn stage(
+        &mut self,
+        turn: Turn,
+        c: &Conn,
+        header: &Header,
+        msg: &[u8],
+        handles: usize,
+    ) -> Reply {
+        let target = Target::File { allowed: c.saves() };
+        let clock = sumi_rt::clock_get();
+        let whole = self
+            .transfers
+            .part(turn, target, c.access, msg, handles, clock);
+        match whole {
+            Ok(None) => Reply::status(header, OK),
+            Ok(Some(whole)) => self.replace(c, header, &whole),
+            Err(s) => Reply::status(header, s),
         }
     }
 
@@ -395,6 +443,10 @@ impl Ramfsd {
 }
 
 impl Handler for Ramfsd {
+    fn before_open(&mut self, conn: u64) {
+        self.transfers.discard(conn);
+    }
+
     /// Every flag: it writes, makes and cuts files.
     fn open_flags(&self) -> u32 {
         dir::OPEN_FLAGS
@@ -461,6 +513,7 @@ impl Handler for Ramfsd {
     }
 
     fn request(&mut self, conn: u64, msg: &[u8], _: &MsgInfo, handles: &[Handle]) -> Option<Reply> {
+        let turn = self.transfers.begin(conn);
         let header = match Header::decode(msg) {
             Ok(h) => h,
             Err(_) => {
@@ -474,7 +527,8 @@ impl Handler for Ramfsd {
             return None;
         };
         if !c.node {
-            if let Some(code) = c.access.intercept(header, msg, handles.len()) {
+            let saves = c.saves();
+            if let Some(code) = c.access.intercept(header, msg, handles.len(), saves) {
                 close(handles);
                 self.conns.insert(conn, c);
                 return Some(Reply::status(&header, code));
@@ -505,6 +559,8 @@ impl Handler for Ramfsd {
             self.dir_request(&c, &header, msg)
         } else if snapshot {
             self.snapshot(&c, &header, msg, handles)
+        } else if header.ordinal == dir::publish::STAGE {
+            self.stage(turn, &c, &header, msg, handles.len())
         } else {
             self.file_request(&c, &header, msg)
         };
@@ -514,6 +570,7 @@ impl Handler for Ramfsd {
 
     fn closed(&mut self, conn: u64) {
         self.conns.remove(&conn);
+        self.transfers.discard(conn);
     }
 }
 
@@ -551,6 +608,8 @@ fn main() -> ExitCode {
     };
     let limits = Limits::of_cap(cap);
     let mut fs = Fs::new(limits);
+    // What `Stat` names this server by (phase 7.7): random, never 0.
+    fs.serve_as(sumi_rt::file::service_id());
     wait_for_clock(log);
     let t = now();
     // The root: nothing is there yet, so it is made.
@@ -582,7 +641,7 @@ fn main() -> ExitCode {
         tmp,
         conns: BTreeMap::new(),
         warned: BTreeSet::new(),
-        service_id: sumi_rt::file::service_id(),
+        transfers: Transfers::default(),
         code,
     };
     // A `STOP` on its `lifecycle` (shutdown spec §6.5): files in RAM, nothing to save.

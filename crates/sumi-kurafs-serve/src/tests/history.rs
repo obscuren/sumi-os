@@ -5,7 +5,7 @@ use std::string::String;
 use sumi_kurafs::{SnapshotId, SnapshotKind, SnapshotRequest};
 use sumi_proto::{BUSY, UNSUPPORTED, dir::TRUNCATE};
 
-fn point(fs: &mut Fs<SimDisk>, n: u8) -> (SnapshotId, String) {
+pub(super) fn point(fs: &mut Fs<SimDisk>, n: u8) -> (SnapshotId, String) {
     let v = fs.pool_mut().volume("home/test").unwrap().unwrap();
     let id = fs
         .pool_mut()

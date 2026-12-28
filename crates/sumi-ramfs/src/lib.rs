@@ -36,6 +36,9 @@
 //!   `the_cap_holds_the_worst_case`). Past any limit the answer is `NO_SPACE` and nothing
 //!   changes. A node's bytes count for its owner, whoever made or wrote it; root counts like
 //!   anyone else.
+//! - [`Fs::replace`] (F3) changes the whole file in one step if it still has
+//!   the version the caller read. The cap allows both versions to coexist
+//!   during the swap. Only the final pages count against the owner's quota.
 //! - **The heap** ([`heap_room`]): before each change that may grow the heap, a
 //!   [`HEAP_PROBE`] block is asked for fallibly and given back at once (`std`'s allocator on
 //!   Sumi keeps what it got), so the allocations that follow are served without growing it, and
@@ -44,7 +47,8 @@
 //!   small reply are not probed ([`needs_heap_room`]): at the cap, files can still be removed
 //!   and shrunk.
 //!
-//! Statuses: `NOT_FOUND`, `NOT_DIR`, `BAD_PATH`, `EXISTS`, `NOT_EMPTY`, `NO_SPACE`, and the
+//! Statuses: `NOT_FOUND`, `NOT_DIR`, `BAD_PATH`, `EXISTS`, `NOT_EMPTY`, `NO_SPACE`,
+//! `BAD_MESSAGE` for an oversized replacement, `BUSY` for a stale version, and the
 //! kernel's `AccessDenied` and `Invalid` (a request that makes no sense: writing a directory,
 //! flags that do not go together, past [`MAX_FILE_SIZE`]).
 #![no_std]
@@ -62,8 +66,9 @@ use alloc::vec::Vec;
 
 use sumi_abi::{Error, Stamp};
 use sumi_proto::dir::{self, CREATE, DIRECTORY, EXCLUSIVE, TRUNCATE, WRITE};
+use sumi_proto::file::{Replace, ReplaceReply};
 use sumi_proto::{
-    BAD_PATH, EXISTS, NO_SPACE, NOT_DIR, NOT_EMPTY, NOT_FOUND, Status, from_error, kind, path,
+    BAD_PATH, BUSY, EXISTS, NO_SPACE, NOT_DIR, NOT_EMPTY, NOT_FOUND, Status, from_error, kind, path,
 };
 
 /// The unit files are kept and counted in.
@@ -107,7 +112,7 @@ pub const START_BYTES: u64 = 3 << 20;
 /// The block [`heap_room`] asks for: more than one request can make the heap hold besides its
 /// pages (a read's data and its reply, 32 KiB each; a node, its name and the index nodes a
 /// split adds): 128 KiB (task 3 re-review N1; `the_cap_holds_the_worst_case`).
-pub const HEAP_PROBE: usize = 128 << 10;
+pub const HEAP_PROBE: usize = sumi_proto::file::transfer::SPARE;
 /// What a page costs its owner: the page, `dlmalloc`'s 16 bytes around it, and at most a
 /// fifth of an index leaf (a page index's leaf holds 11 entries and never fewer than 5 but in
 /// its first leaf, which [`NODE_COST`] pays) and the inner nodes above (host-measured,
@@ -261,16 +266,21 @@ pub const fn node_cost(name: &str) -> u64 {
 /// Whether a request of `ordinal` on a connection of kind `kind` must find heap room first
 /// ([`heap_room`]): those that can grow the heap or need a large reply (a directory's
 /// `ReadDir`, `Mkdir` and `Rename`; a file's `Read` and `Write`, and `GetSnapshot`, which reads
-/// the file into a buffer piece by piece, phase 7.8). `Unlink`, `SetSize` (which
-/// only frees pages, or changes a number), `SetMode`, `Sync` and `Stat` allocate nothing but
-/// their small reply, so a user at the cap can still give room back (task 3 re-review N2).
+/// the file into a buffer piece by piece, phase 7.8; `Replace`, whole or in parts). `Unlink`,
+/// `SetSize` (which only frees pages, or changes a number), `SetMode`, `Sync` and `Stat`
+/// allocate nothing but their small reply, so a user at the cap can still give room back
+/// (task 3 re-review N2).
 pub fn needs_heap_room(kind: u32, ordinal: u32) -> bool {
     if kind == sumi_proto::kind::DIR {
         matches!(ordinal, dir::READ_DIR | dir::MKDIR | dir::RENAME)
     } else {
         matches!(
             ordinal,
-            sumi_proto::file::READ | sumi_proto::file::WRITE | sumi_proto::file::GET_SNAPSHOT
+            sumi_proto::file::READ
+                | sumi_proto::file::WRITE
+                | sumi_proto::file::GET_SNAPSHOT
+                | sumi_proto::file::REPLACE
+                | dir::publish::STAGE
         )
     }
 }
@@ -326,8 +336,16 @@ impl core::fmt::Display for Room {
 /// `NO_SPACE`: called before each change that may grow it, so the small allocations that follow
 /// (which cannot fail softly) are served from the block just given back.
 pub fn heap_room() -> Result<(), Status> {
+    heap_room_for(0)
+}
+
+/// [`heap_room`] with room for `bytes` additional bytes. `kurafsd` probes before
+/// staging a file's new contents for `Replace` or `Publish`.
+pub fn heap_room_for(bytes: usize) -> Result<(), Status> {
     let mut probe: Vec<u8> = Vec::new();
-    probe.try_reserve_exact(HEAP_PROBE).map_err(|_| NO_SPACE)
+    probe
+        .try_reserve_exact(bytes.saturating_add(HEAP_PROBE))
+        .map_err(|_| NO_SPACE)
 }
 
 /// A node's size, kind, owner, mode and time (the file protocol's `Stat`).
@@ -346,6 +364,8 @@ pub struct Stat {
     /// Which file it is (phase 7.7): the node's number. Never 0, never another live node's,
     /// and never given again once the node is removed; a rename keeps it.
     pub file_id: Ino,
+    /// Which service it is in ([`Fs::serve_as`]).
+    pub service_id: u64,
 }
 
 /// What [`Fs::open`] reached, and what the connection may do with it.
@@ -425,6 +445,16 @@ fn invalid() -> Status {
     from_error(Error::Invalid)
 }
 
+/// Whether a file with these `pages` reads as `bytes`, as far as they go.
+fn holds(pages: &BTreeMap<u64, alloc::boxed::Box<[u8]>>, bytes: &[u8]) -> bool {
+    (0u64..)
+        .zip(bytes.chunks(PAGE))
+        .all(|(i, want)| match pages.get(&i) {
+            Some(page) => page.starts_with(want),
+            None => want.iter().all(|&b| b == 0),
+        })
+}
+
 /// The tree, its owners' usage and its limits (see the crate docs).
 pub struct Fs {
     nodes: BTreeMap<Ino, Inode>,
@@ -433,6 +463,8 @@ pub struct Fs {
     limits: Limits,
     /// The next node number (never reused).
     next: Ino,
+    /// What [`Fs::serve_as`] set; 0 before.
+    service_id: u64,
 }
 
 impl Fs {
@@ -444,7 +476,14 @@ impl Fs {
             total: Usage::default(),
             limits,
             next: 1,
+            service_id: 0,
         }
+    }
+
+    /// Gives the service its number (never 0): what [`Fs::stat`] names it by, and what the
+    /// version in a [`Fs::replace`] must name. Without one no file can be replaced.
+    pub fn serve_as(&mut self, service_id: u64) {
+        self.service_id = service_id;
     }
 
     /// The node `ino`, if it is there.
@@ -1001,6 +1040,7 @@ impl Fs {
             mode: node.mode,
             mtime_ns: node.mtime_ns,
             file_id: ino,
+            service_id: self.service_id,
         })
     }
 
@@ -1095,6 +1135,61 @@ impl Fs {
         *mtime_ns = now;
         self.charge(owner, more, 0, more * PAGE_COST, true);
         Ok(bytes.len())
+    }
+
+    /// Replace the contents of `ino` if both IDs, time, size and every byte match
+    /// `q.prior`. A mismatch returns `BUSY`. The inode follows renames and deletion
+    /// returns `NOT_FOUND`. The caller checks read and write access.
+    /// A quota refusal or allocation failure returns `NO_SPACE` before the swap.
+    pub fn replace(&mut self, ino: Ino, q: Replace<'_>, now: u64) -> Result<ReplaceReply, Status> {
+        q.check_sizes()?;
+        let node = self.nodes.get(&ino).ok_or(NOT_FOUND)?;
+        let Body::File { size, pages } = &node.body else {
+            return Err(invalid());
+        };
+        let prior = q.prior;
+        if prior.service == 0
+            || prior.service != self.service_id
+            || prior.file != ino
+            || prior.mtime_ns != node.mtime_ns
+            || *size != prior.bytes.len() as u64
+            || !holds(pages, prior.bytes)
+        {
+            return Err(BUSY);
+        }
+        let owner = node.uid;
+        let old = pages.len() as u64;
+        let new = q.bytes.len().div_ceil(PAGE) as u64;
+        self.room(owner, new.saturating_sub(old) * PAGE_COST, 0)?;
+        // As in write(), make the pages fallibly and probe for the index
+        // after they have taken their space. Nothing in the inode has changed.
+        let mut fresh = Vec::new();
+        fresh
+            .try_reserve_exact(new as usize)
+            .map_err(|_| NO_SPACE)?;
+        for (i, bytes) in q.bytes.chunks(PAGE).enumerate() {
+            let mut page = Vec::new();
+            page.try_reserve_exact(PAGE).map_err(|_| NO_SPACE)?;
+            page.extend_from_slice(bytes);
+            page.resize(PAGE, 0u8);
+            fresh.push((i as u64, page.into_boxed_slice()));
+        }
+        heap_room()?;
+        let fresh = fresh.into_iter().collect();
+        let Some(Inode {
+            body: Body::File { size, pages },
+            mtime_ns,
+            ..
+        }) = self.nodes.get_mut(&ino)
+        else {
+            return Err(NOT_FOUND);
+        };
+        *pages = fresh;
+        *size = q.bytes.len() as u64;
+        *mtime_ns = now;
+        self.charge(owner, old, 0, old * PAGE_COST, false);
+        self.charge(owner, new, 0, new * PAGE_COST, true);
+        Ok(ReplaceReply { mtime_ns: now })
     }
 
     /// Makes the file `ino` `size` bytes long: pages wholly past it are given back, and the

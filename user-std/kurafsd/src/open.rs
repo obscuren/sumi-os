@@ -14,7 +14,7 @@
 use std::collections::BTreeMap;
 
 use sumi_abi::Stamp;
-use sumi_kurafs::Disk;
+use sumi_kurafs::{Disk, Mode};
 use sumi_kurafs_serve::{Fs, Node, status};
 use sumi_proto::dir::{self, CREATE, NODE, TRUNCATE};
 use sumi_proto::{IO, NOT_DIR, NOT_FOUND, Status, kind};
@@ -127,6 +127,13 @@ pub struct Conn {
 }
 
 impl Conn {
+    /// Whether it can replace its file's contents (`REPLACE`): opened to read and to write, on
+    /// a pool that takes changes. A pool mounted read-only opens a file for writing too, and
+    /// refuses the change.
+    pub fn saves<D: Disk>(&self, fs: &Fs<D>) -> bool {
+        self.read && self.write && fs.pool().mode() == Mode::ReadWrite
+    }
+
     /// A connection that reaches no file: a node or a homes connection.
     fn bare(at: At, kind: u32) -> Conn {
         Conn {
@@ -383,12 +390,16 @@ mod tests {
     thread_local! {
         static COUNTING: Cell<bool> = const { Cell::new(false) };
         static HELD: Cell<isize> = const { Cell::new(0) };
+        static PEAK: Cell<isize> = const { Cell::new(0) };
     }
 
     fn count(delta: isize) {
         let _ = COUNTING.try_with(|on| {
             if on.get() {
-                let _ = HELD.try_with(|held| held.set(held.get() + delta));
+                let _ = HELD.try_with(|held| {
+                    held.set(held.get() + delta);
+                    let _ = PEAK.try_with(|peak| peak.set(peak.get().max(held.get())));
+                });
             }
         });
     }
@@ -464,13 +475,17 @@ mod tests {
 
     /// A fresh pool with root's home, `home/root` (root's, 0700), holding the file `note`.
     pub(super) fn fs() -> Fs<SimDisk> {
+        with_disk(64 << 20)
+    }
+
+    fn with_disk(bytes: u64) -> Fs<SimDisk> {
         let opts = FormatOptions {
             pool_uuid: [1; 16],
             device_uuid: [2; 16],
             install_uuid: [0x49; 16],
             now_ns: NOW,
         };
-        let mut pool = Pool::format(SimDisk::new(64 << 20), &opts).unwrap();
+        let mut pool = Pool::format(SimDisk::new(bytes), &opts).unwrap();
         let owner = Owner {
             uid: 0,
             gid: 0,
@@ -485,6 +500,369 @@ mod tests {
             .unwrap();
         fs.pool_mut().commit(NOW).unwrap();
         fs
+    }
+
+    #[test]
+    fn replace_probe_covers_the_measured_peak() {
+        use sumi_kurafs::{BIG, BLOCK, quota::Limits};
+        use sumi_proto::{
+            dir::publish::{LIMIT, Prior},
+            file::Replace,
+        };
+        for limited in [false, true] {
+            let mut fs = fs();
+            let root = Who::new(0, 0, &[]);
+            let dir = fs.volume_root("home/root").unwrap();
+            let note = fs.lookup(dir, "note", &root).unwrap();
+            let old = if limited {
+                let v = fs.pool_mut().volume("home/root").unwrap().unwrap();
+                let other = fs
+                    .open(dir, "other", WRITE | CREATE, 0o600, &root, NOW)
+                    .unwrap()
+                    .node;
+                fs.write(note, 0, b"x", NOW).unwrap();
+                let limits = Limits {
+                    limit: 1 << 20,
+                    ..Default::default()
+                };
+                fs.pool_mut().set_limits(v, limits, NOW).unwrap();
+                fs.write(other, 0, &vec![7; 256 << 10], NOW).unwrap();
+                vec![b'x']
+            } else {
+                fs.write(note, 0, &vec![7; usize::from(BIG) * BLOCK], NOW)
+                    .unwrap();
+                fs.commit(NOW).unwrap();
+                fs.set_size(note, LIMIT as u64, NOW).unwrap();
+                fs.commit(NOW).unwrap();
+                vec![7; LIMIT]
+            };
+            let s = fs.stat(note).unwrap();
+            let q = Replace {
+                prior: Prior {
+                    service: s.service_id,
+                    file: s.file_id,
+                    mtime_ns: s.mtime_ns,
+                    bytes: &old,
+                },
+                bytes: if limited { b"y" } else { b"" },
+            };
+            // Count only the work after the probe. SimDisk also buffers the sync's writes.
+            let mut requested = 0;
+            let result = fs.replace_and_sync(note, q, NOW, |extra| {
+                requested = extra + sumi_ramfs::HEAP_PROBE;
+                HELD.set(0);
+                PEAK.set(0);
+                COUNTING.set(true);
+                Ok(())
+            });
+            COUNTING.set(false);
+            result.unwrap();
+            let peak = PEAK.get();
+            println!("limited={limited}, peak={peak} bytes, probe={requested} bytes");
+            assert!(peak > 160 << 10 && peak <= requested as isize);
+        }
+    }
+
+    #[test]
+    fn replace_probe_covers_the_first_save_with_cold_volume_kinds() {
+        use sumi_kurafs::Mode;
+        use sumi_proto::{
+            dir::publish::{Prior, Publish},
+            file::Replace,
+        };
+        let mut fs = with_disk(128 << 20);
+        let owner = Owner {
+            uid: 0,
+            gid: 0,
+            mode: 0o700,
+        };
+        for i in 1..=4096u128 {
+            fs.pool_mut()
+                .create_volume(
+                    &format!("{i:064}"),
+                    i.to_le_bytes(),
+                    VolumeKind::File,
+                    owner,
+                    NOW,
+                )
+                .unwrap();
+            if i % 32 == 0 {
+                fs.commit(NOW).unwrap();
+            }
+        }
+        let root = Who::new(0, 0, &[]);
+        let mut now = NOW;
+        let mut peaks = Vec::new();
+        for publish in [false, true] {
+            // Age out pending blocks and reopen before each first save. Opening
+            // an existing file for writing defers the sealed-volume check.
+            for _ in 0..70 {
+                now += 301_000_000_000;
+                fs.commit(now).unwrap();
+            }
+            assert_eq!(fs.pool().usage().pending_blocks, 0);
+            let pool = Pool::open(fs.into_pool().into_disk(), Mode::ReadWrite).unwrap();
+            fs = Fs::new(pool, [1; 16], || Ok([4; 16]));
+            let dir = fs.lookup(Node::Homes, "root", &root).unwrap();
+            let note = fs
+                .open(Node::Homes, "root/note", WRITE, 0, &root, now)
+                .unwrap()
+                .node;
+            let s = fs.stat(note).unwrap();
+            let prior = Prior {
+                service: s.service_id,
+                file: s.file_id,
+                mtime_ns: s.mtime_ns,
+                bytes: if publish { b"x" } else { b"" },
+            };
+            let mut requested = 0;
+            let probe = |extra| {
+                requested = extra + sumi_ramfs::HEAP_PROBE;
+                HELD.set(0);
+                PEAK.set(0);
+                COUNTING.set(true);
+                Ok(())
+            };
+            let result = if publish {
+                let q = Publish {
+                    name: "note",
+                    prior: Some(prior),
+                    bytes: b"y",
+                };
+                fs.publish_and_sync(dir, q, "stage", &root, now, probe)
+            } else {
+                fs.replace_and_sync(note, Replace { prior, bytes: b"x" }, now, probe)
+                    .map(|_| ())
+            };
+            COUNTING.set(false);
+            result.unwrap();
+            let peak = PEAK.get();
+            println!("cold publish={publish}, peak={peak} bytes, probe={requested} bytes");
+            peaks.push((peak, requested));
+        }
+        assert!(
+            peaks
+                .iter()
+                .all(|&(peak, requested)| peak > 0 && peak <= requested as isize)
+        );
+        // Check the cold lookup by itself as well. The metadata allowance
+        // for the sync must not hide a copy of every other volume's name.
+        let mut fs = Fs::new(fs.into_pool(), [1; 16], || Ok([4; 16]));
+        let home = fs.pool_mut().volume("home/root").unwrap().unwrap();
+        HELD.set(0);
+        PEAK.set(0);
+        COUNTING.set(true);
+        let sealed = fs.sealed(home);
+        COUNTING.set(false);
+        assert_eq!(sealed, Ok(false));
+        assert_eq!(PEAK.get(), 0);
+    }
+
+    #[test]
+    fn replace_probe_covers_a_dead_volume_and_the_later_release() {
+        use sumi_kurafs::{BIG, BLOCK, SnapshotKind, SnapshotRequest, quota::Limits};
+        use sumi_proto::{NO_SPACE, dir::publish::Prior, file::Replace};
+        const PAGES: u64 = 3600;
+        let mut fs = fs();
+        let root = Who::new(0, 0, &[]);
+        let home = fs.pool_mut().volume("home/root").unwrap().unwrap();
+        let dir = fs.volume_root("home/root").unwrap();
+        let note = fs.lookup(dir, "note", &root).unwrap();
+        fs.write(note, 0, &[0], NOW).unwrap();
+        let owner = Owner {
+            uid: 0,
+            gid: 0,
+            mode: 0o700,
+        };
+        fs.pool_mut()
+            .create_volume("home/old", [5; 16], VolumeKind::File, owner, NOW)
+            .unwrap();
+        fs.commit(NOW).unwrap();
+        let old = fs.pool_mut().volume("home/old").unwrap().unwrap();
+        let sparse = fs
+            .open(Node::Homes, "old/sparse", WRITE | CREATE, 0o600, &root, NOW)
+            .unwrap()
+            .node;
+        for i in 0..PAGES {
+            fs.write(sparse, 2 * i * BLOCK as u64, &[1], NOW).unwrap();
+            if i % 64 == 63 {
+                fs.commit(NOW).unwrap();
+            }
+        }
+        fs.commit(NOW).unwrap();
+        fs.pool_mut()
+            .set_limits(
+                home,
+                Limits {
+                    reserve: 1 << 20,
+                    ..Default::default()
+                },
+                NOW,
+            )
+            .unwrap();
+        for n in 40..72 {
+            fs.pool_mut()
+                .create_snapshot_set(
+                    SnapshotRequest {
+                        principal: 0,
+                        members: &[home],
+                        set: [n; 16],
+                        utc_ns: Some(NOW),
+                        kind: SnapshotKind::Manual,
+                        bucket: 0,
+                        label: b"",
+                    },
+                    NOW,
+                    || Ok([n + 100; 16]),
+                )
+                .unwrap();
+        }
+        fs.pool_mut().remove_volume(old).unwrap();
+        fs.commit(NOW).unwrap();
+        // The first save walks the dead tree. Later saves move the oldest
+        // kept root past that commit and return those extents to the pool.
+        let mut released = false;
+        let mut largest = 0;
+        for i in 0..80u8 {
+            let now = NOW + (u64::from(i) + 1) * 301_000_000_000;
+            let s = fs.stat(note).unwrap();
+            let q = Replace {
+                prior: Prior {
+                    service: s.service_id,
+                    file: s.file_id,
+                    mtime_ns: s.mtime_ns,
+                    bytes: &[i],
+                },
+                bytes: &[i + 1],
+            };
+            let commit = fs.pool().last_commit();
+            let pending = fs.pool().usage().pending_blocks;
+            let mut requested = 0;
+            let result = fs.replace_and_sync(note, q, now, |extra| {
+                requested = extra + sumi_ramfs::HEAP_PROBE;
+                let ordinary = sumi_ramfs::HEAP_PROBE + usize::from(BIG) * BLOCK + 2;
+                if requested < ordinary + PAGES as usize * 24 {
+                    Ok(())
+                } else {
+                    Err(NO_SPACE)
+                }
+            });
+            assert_eq!(result, Err(NO_SPACE), "step {i}, probe {requested}");
+            assert_eq!(fs.pool().last_commit(), commit);
+            assert_eq!(fs.read(note, 0, 1).unwrap(), [i]);
+            let result = fs.replace_and_sync(note, q, now, |extra| {
+                assert_eq!(requested, extra + sumi_ramfs::HEAP_PROBE);
+                HELD.set(0);
+                PEAK.set(0);
+                COUNTING.set(true);
+                Ok(())
+            });
+            COUNTING.set(false);
+            result.unwrap();
+            let peak = PEAK.get();
+            let left = fs.pool().usage().pending_blocks;
+            largest = largest.max(peak);
+            if i == 0 || pending >= left + PAGES {
+                println!(
+                    "step={i}, pending={pending} to {left}, peak={peak} bytes, probe={requested} bytes"
+                );
+            }
+            assert!(peak <= requested as isize);
+            if pending >= left + PAGES {
+                released = true;
+                break;
+            }
+        }
+        assert!(released && largest > 256 << 10);
+    }
+
+    #[test]
+    fn replace_probe_covers_cold_snapshot_lists_on_an_unlimited_volume() {
+        use sumi_kurafs::{BLOCK, Mode, SnapshotKind, SnapshotRequest};
+        use sumi_proto::{dir::publish::Prior, file::Replace};
+        let mut fs = with_disk(192 << 20);
+        let root = Who::new(0, 0, &[]);
+        let v = fs.pool_mut().volume("home/root").unwrap().unwrap();
+        let dir = fs.volume_root("home/root").unwrap();
+        let note = fs.lookup(dir, "note", &root).unwrap();
+        fs.write(note, 0, b"x", NOW).unwrap();
+        let make = |fs: &mut Fs<SimDisk>, name: &str| {
+            fs.open(dir, name, WRITE | CREATE, 0o600, &root, NOW)
+                .unwrap()
+                .node
+        };
+        let mut fillers = Vec::new();
+        // Interleave lifetimes so unrelated blocks fill the retention
+        // leaves between successive blocks of the files truncated below.
+        for i in 0..12 {
+            let f = make(&mut fs, &format!("file{i}"));
+            for j in 0..12 {
+                fs.write(f, 2 * j * BLOCK as u64, &[1], NOW).unwrap();
+                fs.commit(NOW).unwrap();
+                let filler = make(&mut fs, &format!("gap{i}-{j}"));
+                for k in 0..32 {
+                    fs.write(filler, 2 * k * BLOCK as u64, &[1], NOW).unwrap();
+                }
+                fs.commit(NOW).unwrap();
+                fillers.push(filler);
+            }
+        }
+        fs.pool_mut()
+            .create_snapshot_set(
+                SnapshotRequest {
+                    principal: 0,
+                    members: &[v],
+                    set: [40; 16],
+                    utc_ns: Some(NOW),
+                    kind: SnapshotKind::Manual,
+                    bucket: 0,
+                    label: b"",
+                },
+                NOW,
+                || Ok([140; 16]),
+            )
+            .unwrap();
+        for f in fillers {
+            fs.set_size(f, 0, NOW).unwrap();
+            fs.commit(NOW).unwrap();
+        }
+        let mut now = NOW;
+        for _ in 0..70 {
+            now += 301_000_000_000;
+            fs.commit(now).unwrap();
+        }
+        let pool = Pool::open(fs.into_pool().into_disk(), Mode::ReadWrite).unwrap();
+        let mut fs = Fs::new(pool, [1; 16], || Ok([4; 16]));
+        let dir = fs.volume_root("home/root").unwrap();
+        for i in 0..12 {
+            let f = fs.lookup(dir, &format!("file{i}"), &root).unwrap();
+            fs.set_size(f, 0, now).unwrap();
+        }
+        let note = fs.lookup(dir, "note", &root).unwrap();
+        let s = fs.stat(note).unwrap();
+        let q = Replace {
+            prior: Prior {
+                service: s.service_id,
+                file: s.file_id,
+                mtime_ns: s.mtime_ns,
+                bytes: b"x",
+            },
+            bytes: b"y",
+        };
+        let mut requested = 0;
+        let result = fs.replace_and_sync(note, q, now, |extra| {
+            requested = extra + sumi_ramfs::HEAP_PROBE;
+            HELD.set(0);
+            PEAK.set(0);
+            COUNTING.set(true);
+            Ok(())
+        });
+        COUNTING.set(false);
+        result.unwrap();
+        let peak = PEAK.get();
+        println!("cold retention peak={peak} bytes, probe={requested} bytes");
+        assert!(peak > 256 << 10 && peak <= requested as isize);
+        assert_eq!(fs.read(note, 0, 1).unwrap(), b"y");
     }
 
     #[test]
@@ -672,6 +1050,68 @@ mod tests {
         open_on(&mut fs, &mut conns, Some(3), 4, "note", 0, None).unwrap();
         assert_eq!(conns[&4].access, dir::Access::ReadOnly);
         assert_eq!(conns[&1].access, dir::Access::Normal);
+    }
+
+    /// `CONFINE` to `Replace` answers `OK` only if the holder can save. A refusal leaves the
+    /// connection as it was, and `ReadOnly` can still be asked for.
+    #[test]
+    fn replace_is_refused_where_nothing_can_be_saved() {
+        use sumi_proto::header::set_txid;
+        use sumi_proto::{Header, OK, file};
+        fn confine(fs: &Fs<SimDisk>, c: &mut Conn, to: dir::Access) -> Status {
+            let mut b = to.request().unwrap();
+            set_txid(&mut b, 4).unwrap();
+            let (h, saves) = (Header::decode(&b).unwrap(), c.saves(fs));
+            c.access.intercept(h, &b, 0, saves).unwrap()
+        }
+        let denied = from_error(Error::AccessDenied);
+        let user = stamp(CLIENT, 501, 0);
+        let mut rw = fs();
+        let owner = Owner {
+            uid: 501,
+            gid: 501,
+            mode: 0o700,
+        };
+        rw.pool_mut()
+            .create_volume("home/user", [5; 16], VolumeKind::File, owner, NOW)
+            .unwrap();
+        let home = rw.volume_root("home/user").unwrap();
+        let who = Who::from_stamp(&user);
+        for (name, mode) in [("both", 0o600), ("no-read", 0o200)] {
+            rw.open(home, name, WRITE | CREATE, 0o600, &who, NOW)
+                .unwrap();
+            rw.set_mode(home, name, mode, &who, NOW).unwrap();
+        }
+        rw.commit(NOW).unwrap();
+        // `writable`: the pool takes changes. Mounted read-only it still opens for writing.
+        let check = |fs: &mut Fs<SimDisk>, writable: bool| {
+            for (path, flags, saves) in [
+                ("user/both", WRITE, writable),
+                ("user/both", 0, false),
+                ("user/no-read", WRITE, false),
+                ("user", 0, false),
+            ] {
+                let mut conns = BTreeMap::new();
+                open_on(fs, &mut conns, None, 1, "home", NODE, None).unwrap();
+                open_on(fs, &mut conns, Some(1), 2, path, flags, Some(&user)).unwrap();
+                let c = conns.get_mut(&2).unwrap();
+                let (answer, level) = match saves {
+                    true => (OK, dir::Access::Replace),
+                    false => (denied, dir::Access::Normal),
+                };
+                for _ in 0..2 {
+                    let what = (path, flags, writable);
+                    assert_eq!(confine(fs, c, dir::Access::Replace), answer, "{what:?}");
+                    assert_eq!(c.access, level, "{what:?}");
+                }
+                let read = Header::new(file::READ);
+                assert_eq!(c.access.intercept(read, &[], 0, saves), None);
+                assert_eq!(confine(fs, c, dir::Access::ReadOnly), OK);
+            }
+        };
+        check(&mut rw, true);
+        let pool = Pool::open(rw.into_pool().into_disk(), Mode::ReadOnly).unwrap();
+        check(&mut Fs::new(pool, [1; 16], || Ok([4; 16])), false);
     }
 
     /// Task 11: the node `storage` (a `NODE` open on `outgoing`) takes only opens of `""`

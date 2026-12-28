@@ -4,7 +4,7 @@
 use super::*;
 use sumi_kurafs_serve::{HistoryPin, RecoveryScope, RestorePlan};
 use sumi_proto::{
-    BUSY,
+    BUSY, UNAVAILABLE,
     kura::recovery::{Report, Transaction, WIRE},
 };
 
@@ -41,6 +41,10 @@ impl Task {
 /// use normal opener checks and protocol handling. Close always makes progress.
 pub struct Reading<'a>(&'a mut Kurafsd);
 impl Handler for Reading<'_> {
+    fn before_open(&mut self, conn: u64) {
+        self.0.before_open(conn);
+    }
+
     fn open_flags(&self) -> u32 {
         dir::OPEN_FLAGS
     }
@@ -65,6 +69,8 @@ impl Handler for Reading<'_> {
         info: &MsgInfo,
         handles: &[Handle],
     ) -> Option<Reply> {
+        // Every message ends the connection's transfer, as none is its next part here.
+        self.0.transfers.discard(conn);
         let Ok(h) = Header::decode(msg) else {
             close(handles);
             return Some(Reply::status(&Header::new(0), BAD_MESSAGE));
@@ -77,6 +83,13 @@ impl Handler for Reading<'_> {
                 .is_some_and(|c| matches!(c.at, At::Tree(_)))
         {
             close(handles);
+            // `BUSY` would say that the file to replace has another version, and it was not
+            // looked at.
+            let replace = matches!(h.ordinal, file::REPLACE | dir::publish::STAGE);
+            let conn = self.0.conns.get(&conn);
+            if replace && conn.is_some_and(|c| c.kind == kind::FILE) {
+                return Some(Reply::status(&h, UNAVAILABLE));
+            }
             return Some(Reply::status(&h, BUSY));
         }
         self.0.request(conn, msg, info, handles)

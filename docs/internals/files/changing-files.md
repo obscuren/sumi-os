@@ -20,6 +20,12 @@ sources:
   - crates/sumi-proto/src/dir/cloning.rs
   - crates/sumi-proto/src/dir/publish.rs
   - crates/sumi-proto/src/file.rs
+  - crates/sumi-proto/src/file/replace.rs
+  - crates/sumi-kurafs-serve/src/tree.rs
+  - crates/sumi-kurafs/src/pool/projection.rs
+  - crates/sumi-kurafs/src/volume.rs
+  - crates/sumi-kurafs-serve/src/tests/replace.rs
+  - user-std/kurafsd/src/conn.rs
   - docs/superpowers/specs/2026-12-23-files-app-design.md
 ---
 
@@ -218,10 +224,31 @@ and the time that it got last. Each step that trusts an earlier one was looked a
 | A new name, but not that the old file went to the Trash for it | That is found as above. The old file gets its name back, if nothing else has it by then. If it cannot, or if that is taken back as well, `elsewhere` says where it is in the Trash |
 | That a replaced file went to the Trash | The new name came later, so it is gone too. The old file is in its old place |
 | A copy of folders without a file, as a whole | It is looked for later. The next copy can have got its identity and its name by then, so two copies with one identity mean that the first one is `Lost` |
-| Something after the outcome | A new folder, a rename or a move within one volume can still be gone a few seconds later, as after any change to a file. Then the thing has its old name. A copy can be under its `.part-` name again. What replaced something keeps its name, as told below |
+| Something after the outcome | A new folder, a rename or a move within one volume can still be gone a few seconds later, as after an ordinary write that has yet to reach disk. Then the thing has its old name. A copy can be under its `.part-` name again. What replaced something keeps its name, as told below |
 
 **Table 1. Changes that a restart takes back.** If a copy lost its name and is at its `.part-` place
 again, it is taken away there.
+
+Replacing **the contents of an open file** is a different operation. Suppose an
+editor read `old` from file 42. A rename within the volume leaves 42 in place.
+If another writer saves `new`, even with the same length and time, the file
+service compares the bytes too and refuses the editor's `REPLACE` with `BUSY`.
+If all the version checks pass, the service changes the contents in one turn.
+On KuraFS, `Fs::replace_and_sync` checks for room to compare the file,
+try the change against any volume limit and commit pending work. Looking
+up the target volume needs only its ID. A quota trial also copies the
+records of all volumes awaiting removal. If the estimated work cannot fit,
+the service answers `NO_SPACE` before changing the file. The estimate can
+be conservative, especially when snapshots retain earlier changes.
+The service calls `Fs::sync` before `kurafsd` reports success. A lost
+reply or an `IO` error leaves the caller unsure which bytes survived.
+For publication by name, KuraFS rejects the reserved name `.versions`
+before lookup. It also refuses publication in the homes list, a sealed
+volume, a history directory or a saved view. It never needs the snapshot
+list to refuse a save in `.versions`. See
+[F3 and K-C1](../../invariants.md) and the simulated power cut in
+`replace_and_sync_survive_a_power_cut`. The moves in this table use names
+and separate syncs, as described below.
 
 *Later* is at the end of the request. A person can choose more files than there is memory for their
 names, so it is also after each 1,000 items: then one `sync` makes safe what has its name so far, it

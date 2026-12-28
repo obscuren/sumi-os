@@ -8,10 +8,14 @@ use std::vec;
 use std::vec::Vec;
 
 use sumi_abi::Error;
+use sumi_proto::dir::publish::{LIMIT, MAX_REQUEST, Prior};
 use sumi_proto::dir::{CREATE, DIRECTORY, EXCLUSIVE, TRUNCATE, WRITE};
+use sumi_proto::file::{Replace, transfer::TRANSFERS};
 use sumi_proto::{BAD_PATH, EXISTS, NO_SPACE, NOT_DIR, NOT_EMPTY, NOT_FOUND, from_error, kind};
 
 use crate::*;
+
+mod replace;
 
 const DENIED: Status = from_error(Error::AccessDenied);
 const INVALID: Status = from_error(Error::Invalid);
@@ -816,7 +820,9 @@ fn random_operations_keep_the_accounting() {
         total_bytes: 30 * PAGE_COST + 12 * NODE_COST,
     };
     let World { mut fs, tmp, home } = world(limits);
+    fs.serve_as(9);
     let mut open: Vec<Ino> = Vec::new();
+    let mut replaced = 0;
     for _ in 0..20_000 {
         let who = &users[(next() % 3) as usize];
         let at = if next() % 2 == 0 { tmp } else { home };
@@ -824,7 +830,7 @@ fn random_operations_keep_the_accounting() {
         let q = names[(next() % names.len() as u64) as usize];
         let off = next() % (6 * PAGE as u64);
         let len = (next() % (3 * PAGE as u64)) as usize;
-        match next() % 9 {
+        match next() % 10 {
             0 => {
                 let flags = (next() % 64) as u32 & !sumi_proto::dir::NODE;
                 if let Ok(o) = fs.open(at, p, flags, CREATE_MODE, who, NOW) {
@@ -853,6 +859,32 @@ fn random_operations_keep_the_accounting() {
                     let _ = fs.set_size(ino, off, NOW);
                 }
             }
+            8 => {
+                if let Some(&ino) = open.get((next() % (open.len() as u64 + 1)) as usize)
+                    && fs.node(ino).is_some_and(|n| n.kind() == kind::FILE)
+                {
+                    let old = read_all(&fs, ino);
+                    let current = next() % 4 != 0;
+                    let q = Replace {
+                        prior: Prior {
+                            service: 9,
+                            file: ino,
+                            mtime_ns: if current { NOW } else { NOW + 1 },
+                            bytes: &old,
+                        },
+                        bytes: &vec![2u8; len],
+                    };
+                    let r = fs.replace(ino, q, NOW);
+                    if !current {
+                        assert_eq!(r, Err(sumi_proto::BUSY));
+                    } else if let Err(status) = r {
+                        assert_eq!(status, NO_SPACE);
+                    }
+                    let expected = if r.is_ok() { q.bytes } else { &old };
+                    assert_eq!(read_all(&fs, ino), expected);
+                    replaced += usize::from(r.is_ok());
+                }
+            }
             _ => {
                 if let Some(&ino) = open.get((next() % (open.len() as u64 + 1)) as usize) {
                     let mut buf = vec![0u8; len];
@@ -877,6 +909,7 @@ fn random_operations_keep_the_accounting() {
         assert_eq!(fs.total(), total);
         assert!(total.bytes <= limits.total_bytes);
     }
+    assert!(replaced > 100, "{replaced} files replaced");
     let _: BTreeMap<u32, Usage> = fs.recount().0;
     let _ = String::new();
 }
@@ -1017,6 +1050,16 @@ mod counting {
     std::thread_local! {
         static ON: Cell<bool> = const { Cell::new(false) };
         static LIVE: Cell<i64> = const { Cell::new(0) };
+        static REFUSE: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+    }
+
+    /// Simulate a full heap at a particular fallible allocation on this thread.
+    pub fn refuse<T>(size: usize, nth: usize, f: impl FnOnce() -> T) -> T {
+        REFUSE.with(|r| r.set((size, nth)));
+        let result = f();
+        let (_, remaining) = REFUSE.with(|r| r.replace((0, 0)));
+        assert_eq!(remaining, 0, "missed allocation {nth} of {size} bytes");
+        result
     }
 
     fn chunk(size: usize) -> i64 {
@@ -1046,9 +1089,20 @@ mod counting {
 
     struct Counting;
 
-    // SAFETY: every call goes to `System` unchanged; only the counts are kept beside.
+    // SAFETY: all allocations come from System. A simulated refusal returns null.
     unsafe impl GlobalAlloc for Counting {
         unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            let refuse = REFUSE.try_with(|r| {
+                let (size, nth) = r.get();
+                if size != layout.size() || nth == 0 {
+                    return false;
+                }
+                r.set((size, nth - 1));
+                nth == 1
+            });
+            if matches!(refuse, Ok(true)) {
+                return core::ptr::null_mut();
+            }
             add(chunk(layout.size()));
             // SAFETY: the caller's contract, passed on.
             unsafe { System.alloc(layout) }
@@ -1131,6 +1185,12 @@ fn the_cap_holds_the_worst_case() {
         let cap = frames * PAGE as u64;
         let slack = l.total_bytes / 4;
         let need = l.total_bytes + START_BYTES + HEAP_PROBE as u64 + slack;
+        // The receive buffers, temporary page list and new pages coexist with the old file.
+        let pages = LIMIT.div_ceil(PAGE);
+        let need = need
+            + TRANSFERS as u64 * dl_chunk(MAX_REQUEST)
+            + dl_chunk(pages * size_of::<(u64, std::boxed::Box<[u8]>)>())
+            + pages as u64 * PAGE_COST;
         assert!(need <= cap, "{need} bytes needed, a cap of {cap}");
     }
     let l = Limits::of_cap(CAP_FRAMES);
@@ -1167,7 +1227,7 @@ fn only_growth_is_probed() {
     for ordinal in [dir::UNLINK, dir::SET_MODE, file::STAT] {
         assert!(!needs_heap_room(kind::DIR, ordinal), "{ordinal:#x}");
     }
-    for ordinal in [file::READ, file::WRITE] {
+    for ordinal in [file::READ, file::WRITE, file::REPLACE, dir::publish::STAGE] {
         assert!(needs_heap_room(kind::FILE, ordinal), "{ordinal:#x}");
     }
     for ordinal in [file::SET_SIZE, file::SYNC, file::STAT] {

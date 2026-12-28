@@ -124,6 +124,11 @@ pub trait Handler {
         dir::NODE | dir::DIRECTORY
     }
 
+    /// An OPEN interrupted the request stream on an accepted connection. Called
+    /// before admission, even for a malformed open, so a handler can discard
+    /// unfinished transfers. The open itself reaches only [`Handler::open`].
+    fn before_open(&mut self, _conn: u64) {}
+
     /// An open: `Ok(kind)` accepts it (the server writes `OnOpen { OK, kind }` and serves the
     /// connection as `open.conn`), `Err(status)` refuses it.
     fn open(&mut self, open: &OpenRequest<'_>) -> Result<u32, Status>;
@@ -536,6 +541,9 @@ impl Server {
         handles: &[Handle],
         handler: &mut impl Handler,
     ) {
+        if let Some(conn) = from {
+            handler.before_open(conn);
+        }
         // Nothing to answer on without a server end.
         let Some((&end, extra)) = handles.split_first() else {
             return;

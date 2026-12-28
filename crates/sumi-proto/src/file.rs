@@ -1,5 +1,6 @@
 //! The file protocol (spec §10.5), spoken by a connection to a file (`/boot`'s files,
-//! `ramfsd`'s, the system image's under `/sys`). Replies carry their request's ordinal. The
+//! `ramfsd`'s, the system image's under `/sys`). Replies carry their request's ordinal
+//! except for the final part of a multipart [`Replace`] (see [`mod@replace`]). The
 //! write side ([`Write`], [`SetSize`], [`Sync`]; plan 7d Task 3) is answered on a connection
 //! opened with `dir::WRITE`; a read-only server answers `UNSUPPORTED`. [`SetTimes`] (phase
 //! 7.6) sets the time of the last change; its server decides who may. [`GetSlice`] (phase 7.7)
@@ -10,6 +11,7 @@
 //! still has the version that the caller read.
 
 pub mod replace;
+pub mod transfer;
 pub use replace::{REPLACE, Replace, ReplaceReply};
 
 use crate::header::{Body, Header, Reader, Writer, codec, empty_message};

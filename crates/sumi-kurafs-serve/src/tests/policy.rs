@@ -31,7 +31,7 @@ fn touch<D: Disk>(fs: &mut Fs<D>, node: Node, who: &Who, when: u64) -> Result<()
 
 /// Changing calls of `who` on `node`, without a commit, until the pool refuses one: what the
 /// calls since the last commit reserve then holds the pool's room (item 55).
-fn exhaust<D: Disk>(fs: &mut Fs<D>, node: Node, who: &Who) -> u32 {
+pub(super) fn exhaust<D: Disk>(fs: &mut Fs<D>, node: Node, who: &Who) -> u32 {
     for n in 0..10_000 {
         match touch(fs, node, who, NOW + u64::from(n)) {
             Ok(()) => {}
@@ -173,7 +173,7 @@ fn sync_commits_only_changes() {
 }
 
 /// A pool of 32 MiB, the smallest, with the scratch volume `tmp-test` (root's, 1777).
-fn small_world() -> (Fs<SimDisk>, Node) {
+pub(super) fn small_world() -> (Fs<SimDisk>, Node) {
     scratch_world(false)
 }
 
@@ -204,7 +204,7 @@ fn scratch_world(duplicate: bool) -> (Fs<SimDisk>, Node) {
 }
 
 /// Writes `data` to the new file `name` in `tmp` as `kurafsd` would: through `with_room`.
-fn put_mib(
+pub(super) fn put_mib(
     fs: &mut Fs<SimDisk>,
     tmp: Node,
     name: &str,
@@ -365,7 +365,7 @@ fn a_retry_may_be_refused_while_others_hold_the_room() {
 
 /// A disk whose flushes fail with `Io` while `fail` is set (the sim's own fault hooks are the
 /// library's tests' alone).
-struct FlushFails {
+pub(super) struct FlushFails {
     disk: SimDisk,
     fail: Rc<Cell<bool>>,
 }
@@ -390,7 +390,7 @@ impl Disk for FlushFails {
 
 /// A 64 MiB pool on a [`FlushFails`] disk with `tmp-test` and test's file `f` in it,
 /// committed; the switch that fails its flushes.
-fn flaky_world() -> (Fs<FlushFails>, Node, Rc<Cell<bool>>) {
+pub(super) fn flaky_world() -> (Fs<FlushFails>, Node, Rc<Cell<bool>>) {
     let fail = Rc::new(Cell::new(false));
     let disk = FlushFails {
         disk: SimDisk::new(64 << 20),

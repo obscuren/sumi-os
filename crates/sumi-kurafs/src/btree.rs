@@ -156,6 +156,18 @@ impl NodeCache {
         self.slab.len() - self.vacant.len()
     }
 
+    /// Heap allowance for the deep copy taken by a quota trial. The slab keeps its
+    /// vacant slots. Each occupied node can hold nearly BLOCK / ITEM_HEAD separately
+    /// allocated values, their keys and Vec headers, plus the cache indexes.
+    pub(crate) fn projection_bytes(&self) -> usize {
+        let slots = self.slab.len().saturating_mul(size_of::<Option<Dirty>>());
+        let vacant = self.vacant.len().saturating_mul(size_of::<usize>());
+        let nodes = self.clean.len().saturating_add(self.dirty_len());
+        slots
+            .saturating_add(vacant)
+            .saturating_add(nodes.saturating_mul(5 * BLOCK))
+    }
+
     fn add(&mut self, dirty: Dirty) -> usize {
         if let Some(i) = self.vacant.pop()
             && let Some(slot) = self.slab.get_mut(i)

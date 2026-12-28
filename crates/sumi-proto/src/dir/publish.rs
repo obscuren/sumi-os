@@ -9,6 +9,8 @@ pub const LIMIT: usize = 96 * 1024;
 pub const MAX_REQUEST: usize = 2 * LIMIT + 512;
 pub const STAGE: u32 = 13;
 pub const CHUNK: usize = 48 * 1024;
+/// The longest request that travels in one message. Only a longer one travels in parts.
+pub const WHOLE: usize = sumi_abi::MSG_MAX_BYTES;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Part<'a> {
     pub token: u64,
@@ -22,7 +24,7 @@ impl Part<'_> {
         let offset = self.offset as usize;
         if self.token == 0
             || total > MAX_REQUEST
-            || total <= sumi_abi::MSG_MAX_BYTES
+            || total <= WHOLE
             || offset >= total
             || !offset.is_multiple_of(CHUNK)
             || self.data.len() != CHUNK.min(total - offset)

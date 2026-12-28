@@ -16,20 +16,36 @@ const _: () = assert!(crate::HEADER_LEN + 3 * 8 + 2 * (4 + LIMIT) <= MAX_REQUEST
 /// Replaces the file's contents by `bytes` if it still has the version `prior`, each at most
 /// [`LIMIT`] bytes. Carries no handle.
 ///
-/// A request over `MSG_MAX_BYTES` travels as [`Part`](publish::Part)s. Each but the last is
-/// answered by a bare status header. The last is answered as the whole request is: by
-/// [`ReplaceReply`], which has this request's ordinal and not the part's, or by a bare header
-/// with the reason.
+/// A request over `MSG_MAX_BYTES` travels in [parts](publish::Part).
+/// Only the last part can change the file. Success returns a [`ReplaceReply`]
+/// with the `REPLACE` ordinal. Earlier parts and all failures receive a bare
+/// status header with the ordinal of the message sent.
 ///
-/// Refusals: `BUSY` if the file has another version, `NOT_FOUND` if it was deleted (also when
-/// another file has its name now), `ACCESS_DENIED` on a connection that was not opened with
-/// `dir::WRITE` or is limited to less, `NO_SPACE`, and `UNSUPPORTED` from a server without this
-/// request. After any of these the contents are the old ones. After `IO` they can be either:
-/// read the file before saying whether it was saved, and do not repeat the request blindly.
+/// The following refusals leave the file unchanged.
+/// - `BUSY` on the whole request or last part means the version has changed.
+///   On the first part it means the [transfer table](super::transfer::TRANSFERS) is full.
+/// - `NOT_FOUND` means the file was deleted, even if another file took its name.
+/// - `ACCESS_DENIED` means the connection lacks read or write access, confinement
+///   prevents saving, or the storage is read-only.
+/// - `NO_SPACE`, `UNAVAILABLE` during recovery, or `UNSUPPORTED` by another service.
+/// - `BAD_MESSAGE` includes a part arriving [too late](super::transfer::PART_WAIT_NS).
+///
+/// A refusal ends the transfer. After `IO`, disconnection or a lost final reply,
+/// read the file again before reporting success or retrying.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Replace<'a> {
     pub prior: Prior<'a>,
     pub bytes: &'a [u8],
+}
+
+impl Replace<'_> {
+    /// Enforce the wire limit for service callers that construct a request directly.
+    pub fn check_sizes(&self) -> Result<(), Status> {
+        if self.prior.bytes.len() > LIMIT || self.bytes.len() > LIMIT {
+            return Err(BAD_MESSAGE);
+        }
+        Ok(())
+    }
 }
 
 impl<'a> Body<'a> for Replace<'a> {

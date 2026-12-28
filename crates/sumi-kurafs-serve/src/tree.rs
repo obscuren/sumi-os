@@ -13,9 +13,11 @@ pub use history::{FileVersion, HistoryPin, RecoveryScope, RestorePlan, point_nam
 use sumi_proto::dir::watch as w;
 
 use sumi_kurafs::{Disk, Error, ObjId, ObjKind, Owner, Pool, ROOT_OBJ, VolId, VolumeKind};
+use sumi_proto::dir::publish::Prior;
 use sumi_proto::dir::{self, CREATE, DIRECTORY, EXCLUSIVE, TRUNCATE, WRITE};
+use sumi_proto::file::{Replace, ReplaceReply};
 use sumi_proto::{
-    BAD_PATH, CROSS_DEVICE, EXISTS, IO, MODE_BITS, NO_SPACE, NOT_DIR, NOT_FOUND, Status,
+    BAD_PATH, BUSY, CROSS_DEVICE, EXISTS, IO, MODE_BITS, NO_SPACE, NOT_DIR, NOT_FOUND, Status,
     UNSUPPORTED, from_error, kind, path,
 };
 use sumi_ramfs::{KEPT_MODE, STICKY, Who, check_mode, want};
@@ -263,9 +265,6 @@ pub struct Fs<D: Disk> {
     pub(crate) first_change: Option<Mono>,
     /// The monotonic clock at the last [`Fs::tick`] (policy.rs).
     pub(crate) mono: Mono,
-    /// Each volume's kind, learned on first use (volumes are not re-kinded while the server
-    /// runs): the cache behind [`Fs::sealed`] and [`Fs::version_of`].
-    kinds: BTreeMap<u64, VolumeKind>,
     /// The sealed system this process serves as `/sys` ([`Fs::serve_system`], KuraFS 6L-2b):
     /// set at most once, after the start chose it from the installation record; `None` until
     /// then, and for good when no system is served (a pool with no default, a missing or
@@ -305,7 +304,6 @@ impl<D: Disk> Fs<D> {
             changed: 0,
             mono: Mono(0),
             interval_ns: crate::COMMIT_INTERVAL_NS,
-            kinds: BTreeMap::new(),
             served_system: None,
             fault_waiting: Default::default(),
             #[cfg(test)]
@@ -382,21 +380,16 @@ impl<D: Disk> Fs<D> {
         Ok(self.volume_kind(vol)?.0 == VolumeKind::Sealed)
     }
 
-    /// The volume `vol`'s kind (the cache `kinds`), and whether it is the system this process
+    /// The volume `vol`'s kind and whether it is the system this process
     /// serves ([`Fs::serve_system`]; not its name). `NOT_FOUND` if there is no such volume.
-    fn volume_kind(&mut self, vol: VolId) -> Result<(VolumeKind, bool), Status> {
-        let served = self.served_system == Some(vol);
-        if let Some(&known) = self.kinds.get(&vol.0) {
-            return Ok((known, served));
-        }
-        let info = self.pool.volumes().map_err(status)?;
-        let known = info
-            .into_iter()
-            .find(|v| v.id == vol)
-            .map(|v| v.kind)
-            .ok_or(NOT_FOUND)?;
-        self.kinds.insert(vol.0, known);
-        Ok((known, served))
+    fn volume_kind(&self, vol: VolId) -> Result<(VolumeKind, bool), Status> {
+        let kind = match self.pool.volume_kind(vol) {
+            Ok(kind) => kind,
+            // Detached volumes are absent from the service's live volume list.
+            Err(Error::Busy) => return Err(NOT_FOUND),
+            Err(e) => return Err(status(e)),
+        };
+        Ok((kind, self.served_system == Some(vol)))
     }
 
     /// `ACCESS_DENIED` if the volume `vol` is sealed (K5), else `Ok`.
@@ -763,6 +756,67 @@ impl<D: Disk> Fs<D> {
         Ok(())
     }
 
+    /// Only a live, unsealed volume can be a destination. In particular,
+    /// looking up a name in .versions would collect the snapshot catalogue
+    /// before refusing a publication that can never succeed.
+    fn save_volume(&mut self, node: Node) -> Result<VolId, Status> {
+        let (vol, _) = in_volume(node, denied())?;
+        self.not_sealed(vol)?;
+        Ok(vol)
+    }
+
+    /// Ask for the comparison buffer and one full extent (even a truncated file
+    /// can retain a BIG extent), the new contents, and any quota projection.
+    /// `sumi_ramfs::heap_room_for` adds the ordinary spare. A heap refusal must
+    /// leave before `with_room` can commit unrelated changes or retry for disk space.
+    fn save_heap_room(
+        &mut self,
+        node: Node,
+        prior: Option<Prior<'_>>,
+        new: usize,
+        probe: impl FnOnce(usize) -> Result<(), Status>,
+    ) -> Result<(), Status> {
+        let old = prior.map_or(0, |p| p.bytes.len());
+        let vol = self.save_volume(node)?;
+        let projection = self
+            .pool
+            .save_projection_bytes(vol, old, new)
+            .map_err(status)?;
+        let extent = usize::from(sumi_kurafs::BIG) * sumi_kurafs::BLOCK;
+        probe(projection.saturating_add(old + extent + new))
+    }
+
+    fn check_publication(q: dir::publish::Publish<'_>, stage: &str) -> Result<(), Status> {
+        q.check()?;
+        // KuraFS reserves .versions in every folder. Even checking its
+        // existence could walk the volume to reconstruct a directory path.
+        if q.name == ".versions"
+            || stage == ".versions"
+            || stage == q.name
+            || stage.contains('/')
+            || stage.is_empty()
+        {
+            return Err(BAD_PATH);
+        }
+        Ok(())
+    }
+
+    /// The service's complete publication, after decoding the final message.
+    pub fn publish_and_sync(
+        &mut self,
+        dir: Node,
+        q: dir::publish::Publish<'_>,
+        stage: &str,
+        who: &Who,
+        now: u64,
+        probe: impl FnOnce(usize) -> Result<(), Status>,
+    ) -> Result<(), Status> {
+        Self::check_publication(q, stage)?;
+        self.save_heap_room(dir, q.prior, q.bytes.len(), probe)?;
+        self.with_room(now, |fs| fs.publish(dir, q, stage, who, now))?;
+        self.sync(now)
+    }
+
     /// Compare and publish during one server turn. The staging name is
     /// chosen by the server, never by the client. A failed operation
     /// cannot remove the prior destination or adopt someone else's file.
@@ -774,23 +828,15 @@ impl<D: Disk> Fs<D> {
         who: &Who,
         now: u64,
     ) -> Result<(), Status> {
-        q.check()?;
-        if stage == q.name || stage.contains('/') || stage.is_empty() {
-            return Err(BAD_PATH);
-        }
+        Self::check_publication(q, stage)?;
+        self.save_volume(dir)?;
         match (self.lookup(dir, q.name, who), q.prior) {
             (Err(NOT_FOUND), None) => (),
             (Ok(node), Some(prior)) => {
                 self.check(who, node, want::READ | want::WRITE)?;
                 let s = self.stat(node)?;
-                if s.kind != kind::FILE
-                    || s.file_id != prior.file
-                    || s.service_id != prior.service
-                    || s.mtime_ns != prior.mtime_ns
-                    || s.size != prior.bytes.len() as u64
-                    || self.read(node, 0, prior.bytes.len())? != prior.bytes
-                {
-                    return Err(sumi_proto::BUSY);
+                if !self.has_version(node, &s, prior)? {
+                    return Err(BUSY);
                 }
             }
             (Ok(_), None) => return Err(EXISTS),
@@ -1024,6 +1070,60 @@ impl<D: Disk> Fs<D> {
             self.watch_change(vol, obj);
         }
         Ok(n)
+    }
+
+    /// The service's complete replacement, after decoding and checking access.
+    pub fn replace_and_sync(
+        &mut self,
+        node: Node,
+        q: Replace<'_>,
+        now: u64,
+        probe: impl FnOnce(usize) -> Result<(), Status>,
+    ) -> Result<ReplaceReply, Status> {
+        q.check_sizes()?;
+        self.save_heap_room(node, Some(q.prior), q.bytes.len(), probe)?;
+        let done = self.with_room(now, |fs| fs.replace(node, q, now))?;
+        self.sync(now)?;
+        Ok(done)
+    }
+
+    /// Replace the contents of `node` if its identity, time, size and every byte
+    /// match `q.prior`, as in [`Fs::publish`]. A mismatch returns `BUSY`.
+    /// The node follows renames. Deletion returns `NOT_FOUND` even if another file
+    /// took its name. The caller checks read and write access and waits for
+    /// [`Fs::sync`] before acknowledging success.
+    pub fn replace(
+        &mut self,
+        node: Node,
+        q: Replace<'_>,
+        now: u64,
+    ) -> Result<ReplaceReply, Status> {
+        q.check_sizes()?;
+        let (vol, obj) = in_volume(node, invalid())?;
+        self.not_sealed(vol)?;
+        let s = self.stat(node)?;
+        if s.kind != kind::FILE {
+            return Err(invalid());
+        }
+        if !self.has_version(node, &s, q.prior)? {
+            return Err(BUSY);
+        }
+        self.pool
+            .replace_contents(vol, obj, q.bytes, now)
+            .map_err(status)?;
+        self.watch_change(vol, obj);
+        Ok(ReplaceReply { mtime_ns: now })
+    }
+
+    /// Whether the file `node`, whose stat is `s`, still has the version `prior`. A file of
+    /// another size is not read.
+    fn has_version(&mut self, node: Node, s: &Stat, prior: Prior<'_>) -> Result<bool, Status> {
+        Ok(s.kind == kind::FILE
+            && s.file_id == prior.file
+            && s.service_id == prior.service
+            && s.mtime_ns == prior.mtime_ns
+            && s.size == prior.bytes.len() as u64
+            && self.read(node, 0, prior.bytes.len())? == prior.bytes)
     }
 
     /// Makes the file `node` `size` bytes long.

@@ -16,7 +16,8 @@ pub enum Access {
     Data,
     /// List and read, here and below.
     ReadOnly,
-    /// Read this one file and replace its whole contents (`file::Replace`).
+    /// Read this one file and replace its whole contents (`file::Replace`). Only for a
+    /// connection that can do both.
     Replace,
     /// Read this one file. `ReadOnly` asked of a `Replace` connection ends here, because
     /// `ReadOnly` can list a folder and open what is in it, and `Replace` cannot.
@@ -24,8 +25,11 @@ pub enum Access {
 }
 impl Access {
     /// The CONFINE message that asks for this level. A service that does not know the level
-    /// answers `BAD_MESSAGE`, one without CONFINE `UNSUPPORTED`. The connection then keeps
-    /// the level it had, so only `OK` means that it is limited.
+    /// answers `BAD_MESSAGE`, one without CONFINE `UNSUPPORTED`, and `ACCESS_DENIED` answers a
+    /// level that the connection cannot have. It then keeps the level it had, so only `OK`
+    /// means that it is limited. `OK` to `Replace` also means that the holder may save: the
+    /// connection was opened to read and to write a file. A save can still be refused, for its
+    /// version or for room.
     pub fn request(self) -> Result<[u8; HEADER_LEN + 1], Status> {
         let mut b = [0; HEADER_LEN + 1];
         Header::new(CONFINE).encode(&mut b)?;
@@ -44,12 +48,12 @@ impl Access {
             Self::Normal | Self::Data | Self::ReadOnly => Ok(self),
         }
     }
-    fn narrowed(self, level: u8) -> Result<Self, Status> {
+    fn narrowed(self, level: u8, saves: bool) -> Result<Self, Status> {
         match (level, self) {
             (1, Self::Normal | Self::Data) => Ok(Self::Data),
             (2, Self::Normal | Self::Data | Self::ReadOnly) => Ok(Self::ReadOnly),
             (2, Self::Replace | Self::ReadFile) => Ok(Self::ReadFile),
-            (3, Self::Normal | Self::Data | Self::Replace) => Ok(Self::Replace),
+            (3, Self::Normal | Self::Data | Self::Replace) if saves => Ok(Self::Replace),
             (1..=3, _) => Err(DENIED),
             _ => Err(BAD_MESSAGE),
         }
@@ -97,9 +101,14 @@ impl Access {
     }
     // Handle CONFINE directly. Otherwise only return a status when rejecting
     // a request. The ordinary service must still check flags and file modes.
-    // It also asks again about a request that it put together from parts: the
-    // connection may have been narrowed after the first one.
-    pub fn intercept(&mut self, h: Header, b: &[u8], handles: usize) -> Option<Status> {
+    // `saves`: the service would let this connection replace a file's contents.
+    pub fn intercept(
+        &mut self,
+        h: Header,
+        b: &[u8],
+        handles: usize,
+        saves: bool,
+    ) -> Option<Status> {
         if h.ordinal == CONFINE {
             if h.txid == 0
                 || h.flags != 0
@@ -109,7 +118,7 @@ impl Access {
             {
                 return Some(BAD_MESSAGE);
             }
-            return Some(match self.narrowed(b[HEADER_LEN]) {
+            return Some(match self.narrowed(b[HEADER_LEN], saves) {
                 Ok(level) => {
                     *self = level;
                     OK
@@ -117,7 +126,18 @@ impl Access {
                 Err(status) => status,
             });
         }
-        if *self == Self::Normal {
+        // A whole replacement needs its own reply and carries no handles.
+        // A replacement in parts uses the last part's transaction instead.
+        if h.ordinal == file::REPLACE && (h.txid == 0 || handles != 0) {
+            return Some(BAD_MESSAGE);
+        }
+        self.refusal(h, b)
+    }
+    // What the level says to a request other than CONFINE. `file::transfer`
+    // asks again about one that it put together from parts: the connection
+    // may have been narrowed after the first one.
+    pub(crate) fn refusal(self, h: Header, b: &[u8]) -> Option<Status> {
+        if self == Self::Normal {
             return None;
         }
         let allowed = self.allows(h.ordinal) && (h.ordinal != STAGE || self.allows_part(b));
@@ -129,10 +149,60 @@ mod tests {
     use super::super::publish::{CHUNK, LIMIT, MAX_REQUEST, Prior, Publish};
     use super::*;
     use alloc::vec::Vec;
+    fn request(ordinal: u32) -> Header {
+        Header {
+            txid: 4,
+            ..Header::new(ordinal)
+        }
+    }
+
+    #[test]
+    fn a_whole_replace_requires_a_transaction_and_no_handles() {
+        for mut level in [Access::Normal, Access::Data, Access::Replace] {
+            let h = request(file::REPLACE);
+            assert_eq!(level.intercept(h, &[], 1, true), Some(BAD_MESSAGE));
+            let missing = Header::new(file::REPLACE);
+            assert_eq!(level.intercept(missing, &[], 0, true), Some(BAD_MESSAGE));
+            assert_eq!(level.intercept(h, &[], 0, true), None);
+        }
+    }
+
     fn narrow(a: &mut Access, to: Access) -> Option<Status> {
         let mut b = to.request().unwrap();
         crate::header::set_txid(&mut b, 4).unwrap();
-        a.intercept(Header::decode(&b).unwrap(), &b, 0)
+        a.intercept(Header::decode(&b).unwrap(), &b, 0, true)
+    }
+    /// `OK` to `Replace` tells the asker that the connection can save.
+    #[test]
+    fn replace_is_only_for_a_connection_that_can_save() {
+        let ask = |a: &mut Access, to: Access, saves| {
+            let mut b = to.request().unwrap();
+            crate::header::set_txid(&mut b, 4).unwrap();
+            a.intercept(Header::decode(&b).unwrap(), &b, 0, saves)
+        };
+        for level in [
+            Access::Normal,
+            Access::Data,
+            Access::ReadOnly,
+            Access::ReadFile,
+        ] {
+            let mut a = level;
+            assert_eq!(ask(&mut a, Access::Replace, false), Some(DENIED));
+            assert_eq!(a, level);
+            assert_eq!(a.intercept(Header::new(file::READ), &[], 0, false), None);
+            // The next best level is still there to ask for.
+            assert_eq!(ask(&mut a, Access::ReadOnly, false), Some(OK));
+        }
+        let mut a = Access::Normal;
+        for _ in 0..2 {
+            assert_eq!(ask(&mut a, Access::Replace, true), Some(OK));
+            assert_eq!(a, Access::Replace);
+        }
+        // The other levels do not ask what the connection can do.
+        for to in [Access::Data, Access::ReadOnly] {
+            let mut a = Access::Normal;
+            assert_eq!(ask(&mut a, to, false), Some(OK));
+        }
     }
     #[test]
     fn data_tree_never_issues_code_or_unknown_authority() {
@@ -144,7 +214,7 @@ mod tests {
             .child(WRITE_FLAGS)
             .unwrap();
         for op in [file::GET_SNAPSHOT, file::GET_SLICE, file::GET_VMO, 0xff] {
-            assert_eq!(f.intercept(Header::new(op), &[], 0), Some(DENIED))
+            assert_eq!(f.intercept(Header::new(op), &[], 0, true), Some(DENIED))
         }
         for op in [
             file::WRITE,
@@ -154,7 +224,7 @@ mod tests {
             super::super::publish::PUBLISH,
             super::super::publish::STAGE,
         ] {
-            assert_eq!(f.intercept(Header::new(op), &[], 0), None)
+            assert_eq!(f.intercept(Header::new(op), &[], 0, true), None)
         }
     }
     #[test]
@@ -183,10 +253,10 @@ mod tests {
             super::super::publish::STAGE,
             file::GET_SNAPSHOT,
         ] {
-            assert_eq!(child.intercept(Header::new(op), &[], 0), Some(DENIED))
+            assert_eq!(child.intercept(Header::new(op), &[], 0, true), Some(DENIED))
         }
         for op in [READ_DIR, file::STAT, file::READ] {
-            assert_eq!(child.intercept(Header::new(op), &[], 0), None)
+            assert_eq!(child.intercept(Header::new(op), &[], 0, true), None)
         }
     }
     #[test]
@@ -194,7 +264,7 @@ mod tests {
         let mut a = Access::Normal;
         assert_eq!(narrow(&mut a, Access::Replace), Some(OK));
         for op in [file::STAT, file::READ, file::REPLACE, STAGE] {
-            assert_eq!(a.intercept(Header::new(op), &[], 0), None);
+            assert_eq!(a.intercept(request(op), &[], 0, true), None);
         }
         for op in [
             file::WRITE,
@@ -212,7 +282,7 @@ mod tests {
             file::GET_VMO,
             0xff,
         ] {
-            assert_eq!(a.intercept(Header::new(op), &[], 0), Some(DENIED));
+            assert_eq!(a.intercept(Header::new(op), &[], 0, true), Some(DENIED));
         }
         assert_eq!(a.child(0), Err(DENIED));
         assert_eq!(narrow(&mut a, Access::Data), Some(DENIED));
@@ -225,7 +295,7 @@ mod tests {
             let mut a = Access::Normal;
             assert_eq!(narrow(&mut a, level), Some(OK));
             for op in [file::REPLACE, STAGE] {
-                assert_eq!(a.intercept(Header::new(op), &[], 0), answer);
+                assert_eq!(a.intercept(request(op), &[], 0, true), answer);
             }
         }
     }
@@ -233,7 +303,7 @@ mod tests {
     fn allowed(mut a: Access) -> Vec<(bool, u32)> {
         let requests = (0..0x2000)
             .chain([u32::MAX])
-            .filter(|&op| op != CONFINE && a.intercept(Header::new(op), &[], 0).is_none())
+            .filter(|&op| op != CONFINE && a.intercept(request(op), &[], 0, true).is_none())
             .collect::<Vec<_>>();
         let opens = (0..=super::super::OPEN_FLAGS).filter(|&flags| a.child(flags).is_ok());
         requests
@@ -241,6 +311,32 @@ mod tests {
             .map(|op| (false, op))
             .chain(opens.map(|flags| (true, flags)))
             .collect()
+    }
+    /// The private folders of apps live by this list: a request that goes missing from it
+    /// shows only in a guest otherwise.
+    #[test]
+    fn data_allows_exactly_these_requests() {
+        let mut a = Access::Normal;
+        assert_eq!(narrow(&mut a, Access::Data), Some(OK));
+        let requests = allowed(a).into_iter().filter(|&(open, _)| !open);
+        let mut expected = [
+            READ_DIR,
+            MKDIR,
+            UNLINK,
+            RENAME,
+            SET_MODE,
+            PUBLISH,
+            STAGE,
+            file::STAT,
+            file::READ,
+            file::WRITE,
+            file::SET_SIZE,
+            file::SYNC,
+            file::SET_TIMES,
+            file::REPLACE,
+        ];
+        expected.sort();
+        assert_eq!(requests.map(|(_, op)| op).collect::<Vec<_>>(), expected);
     }
     /// Every level that any row of requests can reach, and every step between them.
     /// `ReadOnly` lists folders and opens files, `Replace` does neither: read-only access
@@ -308,7 +404,7 @@ mod tests {
                 b[HEADER_LEN] = number;
                 let mut a = level;
                 let h = Header::decode(&b).unwrap();
-                assert_eq!(a.intercept(h, &b, 0), Some(BAD_MESSAGE));
+                assert_eq!(a.intercept(h, &b, 0, true), Some(BAD_MESSAGE));
                 assert_eq!(a, level);
             }
         }
@@ -331,7 +427,7 @@ mod tests {
         whole.chunks(CHUNK).enumerate().map(part).collect()
     }
     fn ask(mut a: Access, b: &[u8]) -> Option<Status> {
-        a.intercept(Header::decode(b).unwrap(), b, 0)
+        a.intercept(Header::decode(b).unwrap(), b, 0, true)
     }
     #[test]
     fn parts_carry_only_what_the_level_allows_whole() {
@@ -357,6 +453,7 @@ mod tests {
         }
         .encode(&mut b)
         .unwrap();
+        crate::header::set_txid(&mut b, 4).unwrap();
         let replace = b[..n].to_vec();
         for (level, whole, answer) in [
             (Access::Normal, &publish, None),
@@ -370,8 +467,8 @@ mod tests {
             (Access::ReadFile, &publish, Some(DENIED)),
             (Access::ReadFile, &replace, Some(DENIED)),
         ] {
-            // The first part shows which request it is. The service asks again about the
-            // whole, which covers a level that changed after the first part.
+            // The first part shows which request it is. `file::transfer` asks again about
+            // the whole, which covers a level that changed after the first part.
             assert_eq!(ask(level, &parts(whole)[0]), answer, "{level:?}");
             assert_eq!(ask(level, whole), answer, "{level:?}");
         }
@@ -401,12 +498,12 @@ mod tests {
         let mut b = Access::ReadOnly.request().unwrap();
         let mut a = Access::Normal;
         let mut h = Header::decode(&b).unwrap();
-        assert_eq!(a.intercept(h, &b, 0), Some(BAD_MESSAGE));
+        assert_eq!(a.intercept(h, &b, 0, true), Some(BAD_MESSAGE));
         h.txid = 1;
-        assert_eq!(a.intercept(h, &b, 1), Some(BAD_MESSAGE));
-        assert_eq!(a.intercept(h, &b[..HEADER_LEN], 0), Some(BAD_MESSAGE));
+        assert_eq!(a.intercept(h, &b, 1, true), Some(BAD_MESSAGE));
+        assert_eq!(a.intercept(h, &b[..HEADER_LEN], 0, true), Some(BAD_MESSAGE));
         b[HEADER_LEN] = 0;
-        assert_eq!(a.intercept(h, &b, 0), Some(BAD_MESSAGE));
+        assert_eq!(a.intercept(h, &b, 0, true), Some(BAD_MESSAGE));
         assert_eq!(a, Access::Normal);
     }
 }

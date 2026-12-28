@@ -14,6 +14,12 @@ sources:
   - crates/sumi-kurafs/src/tests/check.rs
   - crates/sumi-kurafs/src/tests/space.rs
   - crates/sumi-kurafs/src/tests/snapshot/quota.rs
+  - crates/sumi-kurafs/src/quota.rs
+  - crates/sumi-kurafs/src/pool/projection.rs
+  - crates/sumi-kurafs/src/volume.rs
+  - crates/sumi-kurafs-serve/src/tests/replace.rs
+  - user-std/kurafsd/src/open.rs
+  - crates/sumi-kurafs/tests/quota.rs
   - crates/sumi-kurafs/src/tests/snapshot.rs
   - crates/sumi-kurafs/src/tests/snapshot/recovery.rs
   - crates/sumi-kurafs/src/tests/snapshot/recovery/room.rs
@@ -133,7 +139,25 @@ to distinguish failures above the disk layer.
 | Write again after review | `replacing_a_file_requires_home_authority_and_a_fresh_plan` | Refuse stale approval and keep the latest edit until fresh review |
 | Replace dirty data, reopen and undo | `dirty_preimage_survives_reopen_replay_and_second_restore` | Retain the accepted edit and scope the receipt to its caller |
 | Refuse admission | `quota_refusal_preserves_the_dirty_generation` | Keep dirty data intact |
+| Keep 1,024 blocks written in separate commits under one snapshot | `one_snapshot_with_many_distinct_lifetimes` | Count retained bytes once and keep the query below 24 KiB of extra heap |
+| Estimate memory for a one-byte save on pools with 256 and 512 volumes | `a_save_counts_the_volume_list_even_on_a_clean_pool` | Budget for every volume ID even after the pending blocks have been released |
+| Make the first save after reopening a pool with 4,096 other volumes | `replace_probe_covers_the_first_save_with_cold_volume_kinds` | Keep both replacement and publication within the estimate. Looking up the volume kind alone allocates nothing |
+| Queue 2, 4 and 32 volume removals before reopening | `replace_and_publish_count_each_removed_volume_in_the_quota_trial` | Refuse both operations before the commit when the trial cannot fit |
 | Truncate machine output | `truncated_stream_is_not_a_success` | Do not accept a partial response as success |
+
+Run `cargo test -p sumi-kurafs --test quota -- --nocapture` on the host.
+Keep the printed peak and before and after totals with the test log.
+Each test starts with its own simulated disk. The snapshot test measures the extra live
+allocations of the uncached query after the old contents have been
+replaced. The 24 KiB threshold is the size of 1,024 pairs of commit
+numbers and their byte counts alone. This checks how memory grows during
+the query. The guest service has additional costs when saving a file.
+
+Run `cargo test --manifest-path user-std/Cargo.toml -p kurafsd replace_probe_covers -- --nocapture`
+and `cargo test -p sumi-kurafs-serve --lib replace_and_publish_count_each_removed`
+for the save checks. Compare each printed peak with the estimate for that
+operation. The simulated disk also buffers writes until the flush. A passing
+probe checks the available memory at one instant and reserves none of it.
 
 For an uncertain submission retain the original operation ID and source
 path. Use [result lookup](../../kura.md#scripts-and-uncertain-outcomes)

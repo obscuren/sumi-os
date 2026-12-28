@@ -112,6 +112,29 @@ pub(crate) struct History {
 }
 
 impl History {
+    /// Heap allowance for the rows copied into a quota trial. Charge a block for
+    /// rows with variable data and 512 bytes for small fixed records including
+    /// their map entries. The ledger's large audit tables are shared by Arc.
+    pub(crate) fn projection_bytes(&self) -> u128 {
+        let r = &self.records;
+        let large = self.catalogue.rows.len()
+            + self.catalogue.spans.len()
+            + self.creating.len()
+            + r.recoveries.len()
+            + r.integrity.len();
+        let small = self.catalogue.traces.len()
+            + self.pins.len()
+            + self.lists.len()
+            + self.writing.len()
+            + r.conversions.len()
+            + r.results.len()
+            + r.sets.len()
+            + r.removals.len()
+            + r.ranges.len()
+            + r.holds.len();
+        large as u128 * crate::BLOCK as u128 + small as u128 * 512
+    }
+
     /// A maintenance reader owns no application snapshot handles.
     /// Its own cut pin or revalidation protects it across yields.
     pub(crate) fn discard_reader_pins(&mut self) {

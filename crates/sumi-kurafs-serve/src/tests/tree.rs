@@ -416,7 +416,7 @@ fn every_error_is_a_status() {
 
 /// The pool with `bin/tool` in the sealed volume `sys`, written through the library as xtask
 /// does, and the root of `sys`.
-fn sealed_world() -> (World, Node) {
+pub(super) fn sealed_world() -> (World, Node) {
     let mut w = world();
     let sys = w.fs.pool_mut().volume("sys").unwrap().unwrap();
     let owner = Owner {

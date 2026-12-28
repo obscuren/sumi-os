@@ -2,16 +2,18 @@
 //! tree's own rules (`tree.rs`: `/home`, renames, stat ids, cookies, damage, statuses), homes
 //! and service storage as volumes (`homes.rs`), the certificate folders (`certs.rs`), the
 //! installation state `accountd` asks for (`install.rs`, KuraFS 6M-3), the commit policy
-//! (`policy.rs`) and frozen versions (`versions.rs`).
+//! (`policy.rs`), a file's contents replaced (`replace.rs`) and frozen versions
+//! (`versions.rs`).
 
 mod account_lifecycle;
 mod certs;
 mod f1;
+mod history;
 mod homes;
 mod install;
 mod management;
-mod history;
 mod policy;
+mod replace;
 mod tree;
 mod versions;
 mod watch;

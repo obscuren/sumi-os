@@ -554,7 +554,7 @@ impl<D: Disk + Clone + 'static> Served<D> {
         let c = self.conns.get(conn)?;
         // Already confined to ReadOnly. CONFINE can only reaffirm it.
         let mut access = c.access;
-        if let Some(code) = access.intercept(*header, msg, handles) {
+        if let Some(code) = access.intercept(*header, msg, handles, false) {
             return Some(status_bytes(header, code));
         }
         let (kind, read, who) = (c.kind, c.read, c.who.clone());

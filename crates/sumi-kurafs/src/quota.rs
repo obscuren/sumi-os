@@ -1,5 +1,6 @@
 //! Quota is physical allocation, not the sum of file lengths. Sharing
-//! is local to a volume view. Retired bytes are summed by birth interval.
+//! is local to a volume view. Charge each retired block against the
+//! snapshot cuts in its lifetime while walking the retention lists.
 use crate::{
     BLOCK, DamageKind, Disk, DiskError, Error, ObjKind, Pool, SnapshotKind, VolId, VolumeKind,
     allocator::{Need, Purpose},
@@ -135,12 +136,27 @@ struct Cuts {
     settling: BTreeSet<u64>,
 }
 impl Cuts {
-    fn account(&self, intervals: &[(u64, u64)], bytes: u64, out: &mut VolumeUsage) {
+    /// A purged pointer can have disjoint ranges of holders. Count the
+    /// allocation only once across all of them, up to (excluding) retirement.
+    fn account(
+        &self,
+        entry: &Retained,
+        membership: Option<&Membership>,
+        bytes: u64,
+        out: &mut VolumeUsage,
+    ) -> Option<()> {
+        let end = entry.retired.checked_sub(1)?;
+        let ordinary = [(entry.ptr.birth, end)];
+        let intervals = membership.map_or(ordinary.as_slice(), |m| m.0.as_slice());
         let mut last = None;
         let mut multiple = false;
         let mut charged = false;
         let mut held = false;
         for &(lo, hi) in intervals {
+            if lo > end {
+                break;
+            }
+            let hi = hi.min(end);
             if let Some((&cut, &number)) = self.active.range(lo..=hi).next_back() {
                 multiple |= last.is_some() || self.active.range(lo..cut).next().is_some();
                 last = Some(number);
@@ -148,21 +164,24 @@ impl Cuts {
             charged |= self.charged.range(lo..=hi).next().is_some();
             held |= self.settling.range(lo..=hi).next().is_some();
         }
-        if let Some(number) = last {
+        let total = if let Some(number) = last {
             if !multiple {
-                *out.unique.entry(number).or_default() += bytes;
+                let unique = out.unique.get_mut(&number)?;
+                *unique = unique.checked_add(bytes)?;
             }
             if charged {
-                out.history += bytes;
+                &mut out.history
             } else {
-                out.automatic += bytes;
+                &mut out.automatic
             }
         } else {
-            out.draining += bytes;
-        }
+            &mut out.draining
+        };
+        *total = total.checked_add(bytes)?;
         if held && !charged {
-            out.settling += bytes;
+            out.settling = out.settling.checked_add(bytes)?;
         }
+        Some(())
     }
 }
 
@@ -431,17 +450,12 @@ impl<D: Disk> Pool<D> {
                 .await?;
         }
         u.live = u.live.checked_sub(duplicates).ok_or(Error::Invalid)?;
+        // Index every cut first. Even a single snapshot may retain arbitrarily
+        // many distinct lifetimes. Keep no per-lifetime sums or pending spans.
         let mut cuts = Cuts::default();
-        let mut sums = BTreeMap::<(u64, u64), u64>::new();
-        let mut exceptional = Vec::new();
         let catalogue = &self.history.catalogue;
-        for (i, (&(_, number), s)) in self
-            .history
-            .catalogue
-            .rows
-            .range((v.0, 0)..=(v.0, u64::MAX))
-            .enumerate()
-        {
+        let rows = catalogue.rows.range((v.0, 0)..=(v.0, u64::MAX));
+        for (i, (&(_, number), s)) in rows.clone().enumerate() {
             if i.is_multiple_of(BATCH) {
                 checkpoint().await;
             }
@@ -459,6 +473,11 @@ impl<D: Disk> Pool<D> {
                     u.settling += POINT_BYTES;
                 }
             }
+        }
+        for (i, (_, s)) in rows.enumerate() {
+            if i.is_multiple_of(BATCH) {
+                checkpoint().await;
+            }
             if s.list.is_null() {
                 continue;
             }
@@ -471,33 +490,14 @@ impl<D: Disk> Pool<D> {
                             if e.owner != s.guid || !catalogue.holds(v.0, e.ptr, s.cut, e.retired) {
                                 return Err(bad);
                             }
-                            if let Some(span) = catalogue.spans.get(&e.ptr.addr) {
-                                exceptional.push((&span.cuts, e.retired, bytes(map, e.ptr)));
-                                continue;
-                            }
-                            let sum = sums.entry((e.ptr.birth, e.retired - 1)).or_default();
-                            *sum = sum.checked_add(bytes(map, e.ptr)).ok_or(bad)?;
+                            let membership = catalogue.spans.get(&e.ptr.addr).map(|s| &s.cuts);
+                            cuts.account(&e, membership, bytes(map, e.ptr), &mut u)
+                                .ok_or(bad)?;
                         }
                     }
                     Ok(())
                 })
                 .await?;
-        }
-        for (span, retired, n) in exceptional {
-            checkpoint().await;
-            let intervals: Vec<_> = span
-                .0
-                .iter()
-                .filter(|(lo, _)| *lo < retired)
-                .map(|&(lo, hi)| (lo, hi.min(retired - 1)))
-                .collect();
-            cuts.account(&intervals, n, &mut u);
-        }
-        for (i, (interval, n)) in sums.into_iter().enumerate() {
-            if i.is_multiple_of(BATCH) {
-                checkpoint().await;
-            }
-            cuts.account(&[interval], n, &mut u);
         }
         Ok(u)
     }
