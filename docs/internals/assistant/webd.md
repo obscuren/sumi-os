@@ -5,7 +5,7 @@ audience: internals
 subsystem: assistant
 topic: webd
 status: current
-verified_at: "f26a6c91e63d8c2da73bc77d0f6b2f72b9bd5c75"
+verified_at: "e5b3c6d3bcce3eb05b7ded79d4afde75bfbc02e4"
 order: 20
 sources:
   - frameworks/ai/src/itself.rs

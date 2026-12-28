@@ -5,7 +5,7 @@ audience: reference
 subsystem: assistant
 topic: assistant-file
 status: current
-verified_at: "bde9cda15a7764c49296c4cea20c35f76bb07115"
+verified_at: "e5b3c6d3bcce3eb05b7ded79d4afde75bfbc02e4"
 order: 15
 sources:
   - user-std/assistant-settings/

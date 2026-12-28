@@ -5,7 +5,7 @@ audience: internals
 subsystem: desktop
 topic: reading-a-window
 status: current
-verified_at: "33d3dafeb9156ed29d7434865e54598b69a8d74e"
+verified_at: "e5b3c6d3bcce3eb05b7ded79d4afde75bfbc02e4"
 order: 10
 sources:
   - frameworks/ai/src/names.rs
