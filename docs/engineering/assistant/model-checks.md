@@ -5,7 +5,7 @@ audience: engineering
 subsystem: assistant
 topic: model-checks
 status: current
-verified_at: "e5b3c6d3bcce3eb05b7ded79d4afde75bfbc02e4"
+verified_at: "0d26f42bb1ef4aae96d726111ca6deb16a913e80"
 order: 10
 sources:
   - apps/Shop/skills/order-note/SKILL.md
