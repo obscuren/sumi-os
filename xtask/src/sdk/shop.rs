@@ -264,6 +264,23 @@ fn by_keys(place: &Place) -> Vec<Act> {
                 Colour((width - 189, height - 20), [0x39, 0x39, 0x38]),
             ],
         ),
+        // Home changes the selection only. Both shortcuts must update the
+        // status too, first to order 1040 and then back to the one Return opened.
+        key("sendkey home"),
+        key("sendkey f2"),
+        See(
+            "keys-f2",
+            vec![
+                Colour((width - 186, height - 17), [0x2d, 0x2d, 0x2a]),
+                Colour((width - 209, height - 15), [0x42, 0x42, 0x40]),
+            ],
+        ),
+        key("sendkey end"),
+        key("sendkey ctrl-ret"),
+        See(
+            "keys-ctrl-return",
+            vec![As("keys-opened", (0, 0), place.size)],
+        ),
         key("sendkey home"),
     ]);
     acts.extend(keys("sendkey down", 2));

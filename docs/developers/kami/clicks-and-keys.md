@@ -10,6 +10,12 @@ order: 25
 sources:
   - user-std/kami/src/seen.rs
   - user-std/kami/src/menu.rs
+  - user-std/kami/src/menu/labels.rs
+  - user-std/kami/src/menu/tests.rs
+  - user-std/sumi-ui/src/command.rs
+  - user-std/sumi-ui/src/command/shortcut.rs
+  - user-std/sumi-ui/src/command/tests.rs
+  - user-std/kami/src/runtime/clipboard/tests/shortcuts.rs
   - user-std/kami/src/runtime.rs
   - user-std/kami/src/lib.rs
   - user-std/kami/src/view.rs
@@ -546,14 +552,64 @@ use kami::{Shortcut, keys};
 const SAVE_AS: Shortcut = Shortcut { key: keys::S, modifiers: keys::CTRL | keys::SHIFT };
 ```
 
-A menu shows the shortcut of a command only if it is Ctrl with a letter, so not this one.
-
-A shortcut needs **Ctrl**, alone or with other modifiers. For another key use `.on_key(...)`.
-
 **A key is a place on the keyboard.** A letter or a digit is named after what its key gives with the
 US layout. With another one, such as US Dvorak, that place may give another letter. There a shortcut
 with `keys::S` is at the letter O, and the menu still says Ctrl+S. What a person writes comes by
 `.on_text(...)`.
+
+## Give a command several shortcuts
+
+Call `Spec::shortcut` up to four times on one command. Put the most useful key first.
+The menu shows the keys on the right, in that order. In a narrow window it leaves out
+keys to keep the label readable. Use `Spec::bindings()` in place of `Spec::binding()`
+and `MenuRow.shortcuts` in place of `MenuRow.shortcut` for the whole list.
+
+Try this with the same Kami dependency as your app. Both keys use the same handler.
+The held F2 counts once, so the final count is two.
+
+```rust
+use kami::{Reject, Schema, Shortcut, Spec, keys, prelude::*};
+
+fn commands(scene: &mut Scene) -> Result<(), Reject> {
+    let open = Command::Custom("shop.open".into());
+    let spec = Spec::new(open, "Open order", Schema::None)?
+        .shortcut(Shortcut { key: keys::F2, modifiers: 0 })
+        .shortcut(Shortcut { key: keys::RETURN, modifiers: keys::CTRL });
+    assert_eq!(spec.bindings()[1].text(), "Ctrl+Return");
+    scene.register(spec)
+}
+
+let count = State::new(0);
+let opened = count.clone();
+let mut scene = Scene::new(move |_| {
+    let opened = opened.clone();
+    Button::new("Orders", || {})
+        .autofocus(true)
+        .on_command(Command::Custom("shop.open".into()), |_| true,
+            move |_| opened.update(|n| *n += 1))
+});
+commands(&mut scene).unwrap();
+scene.update(320, 160, 1).unwrap();
+scene.key(keys::F2, 0, false);
+scene.key(keys::F2, 0, true);
+scene.key(keys::RETURN, keys::CTRL, false);
+assert_eq!(count.get(), 2);
+```
+
+In an app, install the same spec with `App::command` after creating the window.
+Registration returns `Reject::Invalid` for a fifth shortcut, a duplicate, an unknown
+key or a reserved combination. None of that command's keys are installed on failure.
+Choose another key and register again. The desktop keeps its [window and workspace
+keys](../../desktop.md). Kami keeps Tab and Shift+Tab for focus, Menu and Shift+F10
+for menus and Super+C, X, V, O and S for desktop requests. Undo already has Ctrl+Z
+and Super+Z.
+
+Without Ctrl, Alt or Super the focused control gets first use of the key. For
+example, Backspace can take a list up one level while still deleting text in a
+field. Page Down can run a command on a button outside a scroll area. Inside one
+it still belongs to the area at the last page. Holding a shortcut runs the command
+once. A shortcut adds no permission
+to invoke the command from another app or from Kokoro.
 
 ## Copy, cut and paste
 

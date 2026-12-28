@@ -2,6 +2,7 @@
 //! Window and document identities must be unique for the application lifetime.
 use super::*;
 use semantics::{ArgumentKind, CommandNote, Effect, Snapshot, Surface};
+mod shortcut;
 #[cfg(test)]
 mod tests;
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -48,17 +49,21 @@ impl Schema {
         }
     }
 }
+/// A physical keyboard key and the exact set of modifiers held with it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub struct Shortcut {
+    /// A combination of [screen modifier bits](sumi_proto::screen::mods).
     pub modifiers: u16,
+    /// A USB keyboard usage (page 7).
     pub key: u16,
 }
+const MAX_SHORTCUTS: usize = 4;
 #[derive(Clone)]
 pub struct Spec {
     command: Command,
     label: String,
     schema: Schema,
-    shortcut: Option<Shortcut>,
+    shortcuts: Vec<Shortcut>,
     main: bool,
     explained: Option<(String, Effect, bool)>,
     arguments: Vec<String>,
@@ -85,7 +90,7 @@ impl Spec {
             command,
             label: label.into(),
             schema,
-            shortcut: None,
+            shortcuts: Vec::new(),
             main: false,
             explained: None,
             arguments: Vec::new(),
@@ -96,8 +101,13 @@ impl Spec {
         self.main = true;
         self
     }
+    /// Add a key for the command. [Registration](Commands::add) refuses the
+    /// whole command if given more than four keys or the same key twice.
     pub fn shortcut(mut self, k: Shortcut) -> Self {
-        self.shortcut = Some(k);
+        // Keep the first excess key so registration can report the error.
+        if self.shortcuts.len() <= MAX_SHORTCUTS {
+            self.shortcuts.push(k);
+        }
         self
     }
     /// Say in one sentence of at most 256 bytes what the command does, what it does to the
@@ -172,8 +182,9 @@ impl Spec {
     pub fn command(&self) -> &Command {
         &self.command
     }
-    pub fn binding(&self) -> Option<Shortcut> {
-        self.shortcut
+    /// The keys of this command in the order they were given.
+    pub fn bindings(&self) -> &[Shortcut] {
+        &self.shortcuts
     }
 }
 #[derive(Default)]
@@ -182,14 +193,22 @@ pub struct Commands {
     bindings: BTreeMap<Shortcut, Command>,
 }
 impl Commands {
+    /// Register the command and all its keys together. Unknown, desktop or
+    /// already bound keys return [`Reject::Invalid`] and leave the table unchanged.
     pub fn add(&mut self, s: Spec) -> Result<(), Reject> {
-        if self.entries.len() >= 256 || self.entries.contains_key(&s.command) {
+        let keys = s.bindings();
+        if self.entries.len() >= 256
+            || self.entries.contains_key(&s.command)
+            || keys.len() > MAX_SHORTCUTS
+        {
             return Err(Reject::Invalid);
         }
-        if let Some(k) = s.shortcut {
-            if k.key == 0 || self.bindings.contains_key(&k) {
+        for (i, k) in keys.iter().enumerate() {
+            if !k.available() || keys[..i].contains(k) || self.bindings.contains_key(k) {
                 return Err(Reject::Invalid);
             }
+        }
+        for &k in keys {
             self.bindings.insert(k, s.command.clone());
         }
         self.entries.insert(s.command.clone(), s);

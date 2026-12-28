@@ -9,7 +9,7 @@ mod description;
 mod drawing;
 mod orders;
 
-use kami::{Canvas, Effect, Environment, Format, Reject, Schema, Spec, prelude::*};
+use kami::{Canvas, Effect, Environment, Format, Reject, Schema, Shortcut, Spec, keys, prelude::*};
 use std::{cell::Cell, rc::Rc};
 use sumi::action::{Caller, Method, Type};
 
@@ -63,6 +63,17 @@ impl Shop {
             .export(action("paid", vec![]), |_| None)?
             .window(title(self.page.get()), move |env| shop.view(env))
             .command(
+                Spec::new(open_order(), "Open order", Schema::None)?
+                    .shortcut(Shortcut {
+                        key: keys::F2,
+                        modifiers: 0,
+                    })
+                    .shortcut(Shortcut {
+                        key: keys::RETURN,
+                        modifiers: keys::CTRL,
+                    }),
+            )?
+            .command(
                 Spec::new(paid(), "Mark as paid", Schema::None)?
                     .explain("Marks the selected orders as paid.", Effect::Changes, true)?
                     .exported("paid")?,
@@ -91,7 +102,7 @@ impl Shop {
             _ => self.orders.view(),
         };
         let tab = |(id, name)| Tab::new(id, name, self.page.binding());
-        // The commands stand here and not at the table, because one that no view takes counts as
+        // The exported commands stand here, because one that no view takes counts as
         // possible, and the other pages have no table.
         let on_orders = page == ORDERS;
         let (all, one) = (self.orders.clone(), self.orders.clone());
@@ -143,6 +154,9 @@ impl Shop {
 fn title(page: u64) -> &'static str {
     let found = PAGES.into_iter().find(|(id, _)| *id == page);
     found.map_or(NAME, |(_, name)| name)
+}
+fn open_order() -> Command {
+    Command::Custom("shop.open".into())
 }
 fn paid() -> Command {
     Command::Custom("shop.paid".into())

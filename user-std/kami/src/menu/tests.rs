@@ -1,5 +1,136 @@
 use super::*;
 
+#[test]
+fn kami_keeps_its_own_keys_out_of_command_menus() {
+    let mut scene = Scene::new(|_| Button::new("One", || {}));
+    for (key, modifiers) in [
+        (keys::TAB, 0),
+        (keys::TAB, keys::SHIFT),
+        (keys::MENU, keys::ALT),
+        (keys::F10, keys::CTRL | keys::SHIFT),
+        (keys::C, keys::SUPER),
+        (keys::X, keys::SUPER),
+        (keys::V, keys::SUPER),
+        (keys::O, keys::SUPER),
+        (keys::S, keys::SUPER),
+    ] {
+        let spec = Spec::new(Command::New, "New", Schema::None)
+            .unwrap()
+            .shortcut(Shortcut { key, modifiers });
+        assert_eq!(
+            scene.register(spec),
+            Err(Reject::Invalid),
+            "{key} {modifiers}"
+        );
+    }
+}
+
+#[test]
+fn undo_has_the_same_command_on_ctrl_and_super() {
+    let commands = defaults();
+    for modifiers in [keys::CTRL, keys::SUPER] {
+        let key = Shortcut {
+            key: keys::Z,
+            modifiers,
+        };
+        assert_eq!(
+            commands.lookup(key).map(Spec::command),
+            Some(&Command::Undo)
+        );
+    }
+}
+
+#[test]
+fn menu_rows_show_all_four_bindings_and_keep_the_title_when_narrow() -> Result<()> {
+    let shortcuts = [
+        Shortcut {
+            key: keys::F2,
+            modifiers: 0,
+        },
+        Shortcut {
+            key: keys::UP,
+            modifiers: keys::ALT,
+        },
+        Shortcut {
+            key: keys::DELETE,
+            modifiers: keys::SHIFT,
+        },
+        Shortcut {
+            key: keys::R,
+            modifiers: keys::CTRL,
+        },
+    ];
+    let mut scene = Scene::new(|_| {
+        Button::new("Commands", || {})
+            .key(1)
+            .context_menu(|m| m.command(Command::Print))
+            .on_command(Command::Print, |_| true, |_| {})
+    });
+    let mut spec = Spec::new(Command::Print, "Print order", Schema::None).unwrap();
+    for k in shortcuts {
+        spec = spec.shortcut(k);
+    }
+    scene.register(spec).unwrap();
+    for scale in [1, 2] {
+        scene.update(720, 180, scale)?;
+        scene.focus(scene.id(1).unwrap())?;
+        assert!(scene.keyboard_menu());
+        let row = &scene.menu_rows()[0];
+        assert_eq!(row.shortcuts, shortcuts);
+        assert_eq!(row.label, "Print order");
+        let size = scene.env.theme.ui_size;
+        let available = (scene.popup.as_ref().unwrap().geometry().w - 10) * u32::from(scale);
+        let (title, legend) = row.lines(available, size, scale)?;
+        let expected = sumi_gfx::text::layout(
+            "F2  Alt+Up  Shift+Delete  Ctrl+R",
+            sumi_gfx::text::Face::Ui,
+            size,
+            scale,
+        )
+        .unwrap();
+        assert_eq!(legend.unwrap().width(), expected.width());
+        assert!(title.width() + expected.width() < available);
+        let (narrow, keys) = row.lines(title.width(), size, scale)?;
+        assert_eq!(narrow.width(), title.width());
+        assert!(keys.is_none());
+        // Check the right column against a separately laid out legend on
+        // the selection colour, including the scale and the five-point inset.
+        let r = scene.popup.as_ref().unwrap().geometry();
+        let s = u32::from(scale);
+        let (w, h) = (720 * s, 180 * s);
+        let mut actual = vec![0; (w * h) as usize];
+        let mut target = vec![0; actual.len()];
+        let canvas =
+            |buf| Canvas::new(buf, w, h, w as usize, scale, sumi_gfx::Format::Opaque).unwrap();
+        scene.paint(&mut canvas(&mut actual), true)?;
+        let theme = scene.env.theme;
+        let x = r.x + r.w as i32 - 5 - expected.width().div_ceil(s) as i32;
+        {
+            let mut reference = canvas(&mut target);
+            reference.fill(r, Color::rgb(theme.title));
+            scene
+                .fonts
+                .draw(
+                    &mut reference,
+                    (x, r.y + 4),
+                    &expected,
+                    Color::rgb(theme.pressed),
+                )
+                .unwrap();
+        }
+        let right = (r.x as u32 + r.w - 1) * s;
+        for y in (r.y as u32 + 1) * s..(r.y as u32 + r.h - 1) * s {
+            let span = (w * y + x as u32 * s) as usize..(w * y + right) as usize;
+            assert!(
+                actual[span.clone()] == target[span],
+                "legend at scale {scale}, y={y}"
+            );
+        }
+        scene.dismiss();
+    }
+    Ok(())
+}
+
 fn fixture() -> (Scene, Rc<Cell<usize>>) {
     let count = Rc::new(Cell::new(0));
     let calls = count.clone();
@@ -80,7 +211,7 @@ fn m4_clamps_all_edges_and_never_activates_a_partial_row() -> Result<()> {
                 let p = scene.popup.as_ref().unwrap();
                 assert_eq!(
                     p.geometry(),
-                    Rect::new(x.clamp(0, 100), y.clamp(0, 84), 220, 96)
+                    Rect::new(x.clamp(0, 90), y.clamp(0, 84), 230, 96)
                 );
             }
         }

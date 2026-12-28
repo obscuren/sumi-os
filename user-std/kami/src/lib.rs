@@ -269,6 +269,9 @@ pub struct Scene {
     history: BTreeMap<Id, History>,
     clipboard: String,
     commands: sumi_ui::command::Commands,
+    /// A shortcut can open a field or a menu. Its key must not repeat there, even if a modifier
+    /// has already been released.
+    held_shortcuts: BTreeSet<u16>,
     /// The commands that are described, in the order of the app, with the kinds of the arguments
     /// of their actions.
     exported: Vec<(Command, Vec<semantics::ArgumentKind>)>,
@@ -339,6 +342,7 @@ impl Scene {
             history: BTreeMap::new(),
             clipboard: String::new(),
             commands: menu::defaults(),
+            held_shortcuts: BTreeSet::new(),
             exported: Vec::new(),
             mistakes: BTreeSet::new(),
             #[cfg(test)]

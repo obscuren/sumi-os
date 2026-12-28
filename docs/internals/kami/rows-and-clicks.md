@@ -336,7 +336,7 @@ them. If one changed a state, the window is made again there too:
 
 - after `on_key`, if it leaves the key to Kami. The key is for the rows that are left then. If the
   element is gone, behind a dialog or without the focus, the key does nothing more, except as a
-  shortcut with **Ctrl**;
+  shortcut with **Ctrl**, **Alt** or **Super**
 - after `on_point` at a press on a row of a table, before that row is selected;
 - after `on_context_point`, before the menu opens.
 

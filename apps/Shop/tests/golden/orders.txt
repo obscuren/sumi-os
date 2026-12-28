@@ -13,7 +13,7 @@ contents:
   tab "Conversation"
   tab "Description"
   split
-    table "Orders", 5000 rows, rows 1 to 21 shown, focused. "Double-click an order or press Return to open it."
+    table "Orders", 5000 rows, rows 1 to 21 shown, focused. "Double-click an order to open it. Return opens the cursor row. F2 or Ctrl+Return opens one selected order."
       column "Order", sorted up
       column "Customer"
       column "Total"

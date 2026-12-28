@@ -322,7 +322,7 @@ one after all. The row they reach is scrolled into view.
 A view with `.on_key(...)` gets the keys first. Return `false` for those you do not use, so
 that scrolling still works. If your handler changes the window and returns `false`, the key is for the
 rows that are left. If the element is gone or has lost the focus, the key does nothing more, except as
-a shortcut with **Ctrl**. Several clicks and keys can come before the next picture. [What a
+a shortcut with **Ctrl**, **Alt** or **Super**. Several clicks and keys can come before the next picture. [What a
 click or a key is for](clicks-and-keys.md) says what your handlers get then.
 
 ## Limits that remain

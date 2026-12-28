@@ -1,4 +1,5 @@
 //! The page with the table: many orders, of which only those on screen are read.
+use super::open_order;
 use kami::{Thing, prelude::*, table::*};
 use std::rc::Rc;
 
@@ -166,10 +167,21 @@ impl Page {
         ];
         let orders = self.orders.clone();
         let opened = self.opened.clone();
+        let open = move |number| opened.set(Some(number));
         let table = Table::new(columns, self.orders.get(), self.picked.binding())
             .label("Orders")
-            .describe("Double-click an order or press Return to open it.")
-            .on_open(move |number| opened.set(Some(number)))
+            .describe("Double-click an order to open it. Return opens the cursor row. F2 or Ctrl+Return opens one selected order.")
+            .on_open(open.clone())
+            .context_menu(|menu| menu.command(open_order()))
+            .on_command(
+                open_order(),
+                |row| row.is_some(),
+                move |row| {
+                    if let Some(number) = row {
+                        open(number)
+                    }
+                },
+            )
             .sorted(self.by.binding())
             .on_sort(move |by| orders.update(|all| Rc::make_mut(all).sort(by)));
         Column::new((

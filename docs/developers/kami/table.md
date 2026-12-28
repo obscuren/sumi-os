@@ -407,10 +407,10 @@ Both functions of `on_command` get **one** row:
 **If your command is for all selected rows, take them from `picked`.** That is right for the menu of
 the table too, as the row that it is for is always selected.
 
-- A shortcut needs **Ctrl**. For another key, such as `keys::DELETE`, use
-  `.on_key(|code, modifiers, repeat| …)`. It comes before the table's own keys, except **Space** and
-  **Return** on a name. Return `false` for all that you do not use. `repeat` is true while a key is
-  held. Delete nothing then.
+- A command can have [up to four shortcuts](clicks-and-keys.md#give-a-command-several-shortcuts),
+  including a key on its own, such as F2. Use `.on_key(|code, modifiers, repeat| …)` for a key
+  you need to handle before the table's own keys, except **Space** and **Return** on a name.
+  Return `false` for keys you do not use. While a key is held, `repeat` is true.
 - **Ctrl+A** is `Command::SelectAll`. If the table has an `on_command` for it, yours is used.
 - If the command destroys something, [ask first](clicks-and-keys.md#ask-in-a-dialog). Selected rows
   can be out of view. So say how many there are, such as "Delete 3 orders?", and keep their keys in

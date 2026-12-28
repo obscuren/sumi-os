@@ -1,4 +1,5 @@
 use super::{seen::InTable, *};
+mod labels;
 #[cfg(test)]
 mod tests;
 use std::result::Result as StdResult;
@@ -30,6 +31,12 @@ pub(crate) fn defaults() -> cmd::Commands {
                 key,
                 modifiers: mods::CTRL,
             })
+        }
+        if spec.command() == &Undo {
+            spec = spec.shortcut(Shortcut {
+                key: keys::Z,
+                modifiers: mods::SUPER,
+            });
         }
         commands.add(spec).unwrap();
     }
@@ -86,7 +93,8 @@ impl Menu {
 #[derive(Clone, Debug)]
 pub struct MenuRow {
     pub label: String,
-    pub shortcut: Option<Shortcut>,
+    /// Every spelling of the command, in the order the app registered them.
+    pub shortcuts: Vec<Shortcut>,
     pub enabled: bool,
     pub checked: bool,
     pub submenu: bool,
@@ -101,14 +109,16 @@ struct Item {
 }
 struct Level {
     items: Vec<Item>,
+    width: u32,
     cursor: usize,
     prefix: String,
     first: usize,
 }
 impl Level {
-    fn new(items: Vec<Item>) -> Self {
+    fn new(items: Vec<Item>, size: u8, scale: u8) -> Self {
         let cursor = items.iter().position(|i| i.row.enabled).unwrap_or(0);
         Self {
+            width: labels::width(&items, size, scale),
             items,
             cursor,
             prefix: String::new(),
@@ -199,7 +209,7 @@ impl Popup {
     }
     pub(crate) fn geometry(&self) -> Rect {
         let (w, h) = self.viewport;
-        let width = w.min(220);
+        let width = w.min(self.level().width);
         let height = h.min(self.level().items.len() as u32 * ROW);
         Rect::new(
             self.anchor.0.clamp(0, (w - width) as i32),
@@ -299,22 +309,13 @@ impl Popup {
                 if row.separator_before {
                     c.fill(Rect::new(r.x, y, r.w, 1), Color::rgb(t.shadow))
                 }
-                let mut label = format!("{}{}", if row.checked { "* " } else { "  " }, row.label);
-                if row.submenu {
-                    label.push_str("  >")
-                }
-                if let Some(k) = row.shortcut
-                    && k.modifiers == mods::CTRL
-                    && (4..=29).contains(&k.key)
-                {
-                    label.push_str(&format!("   Ctrl+{}", (b'A' + k.key as u8 - 4) as char))
-                }
-                let mut line = layout(&label)?;
-                if line.width() > available {
-                    let suffix = if row.submenu { "...  >" } else { "..." };
-                    label.truncate(line.prefix(available.saturating_sub(layout(suffix)?.width())));
-                    label.push_str(suffix);
-                    line = layout(&label)?;
+                let (line, keys) = row.lines(available, t.ui_size, scale)?;
+                if let Some(keys) = keys {
+                    let offset = available.saturating_sub(keys.width()) / u32::from(scale);
+                    let ink = if selected { t.pressed } else { t.inactive_text };
+                    fonts
+                        .draw(c, (r.x + 5 + offset as i32, y + 4), &keys, Color::rgb(ink))
+                        .map_err(|_| sumi_ui::Error::Text)?;
                 }
                 fonts
                     .draw(
@@ -434,13 +435,29 @@ impl Handler for Router<'_> {
 pub const DOUBLE_CLICK_NS: u64 = 400_000_000;
 
 impl Scene {
+    // The desktop keys are checked by Commands. These further keys belong
+    // to Kami itself, including the gestures used to ask the desktop for data.
+    fn add_command(&mut self, spec: Spec) -> StdResult<(), Reject> {
+        use keys::*;
+        if spec.bindings().iter().any(|k| match k.key {
+            MENU => true,
+            F10 => k.modifiers & SHIFT != 0,
+            TAB => k.modifiers & !SHIFT == 0,
+            C | X | V | O | S => k.modifiers == SUPER,
+            _ => false,
+        }) {
+            return Err(Reject::Invalid);
+        }
+        self.commands.add(spec)
+    }
+
     /// Only [`App::command`] takes a command that is [`exported`](Spec::exported), as a window
     /// alone does not know the methods of its app.
     pub fn register(&mut self, spec: Spec) -> StdResult<(), Reject> {
         if spec.action().is_some() {
             return Err(Reject::Invalid);
         }
-        self.commands.add(spec)
+        self.add_command(spec)
     }
     /// `kinds` are those of the arguments of its action.
     pub(crate) fn register_exported(
@@ -456,7 +473,7 @@ impl Scene {
             return Err(Reject::Invalid);
         }
         let command = spec.command().clone();
-        self.commands.add(spec)?;
+        self.add_command(spec)?;
         self.exported.push((command, kinds));
         Ok(())
     }
@@ -706,7 +723,7 @@ impl Scene {
                 break;
             }
             *left -= 1;
-            let (label, shortcut, checked, action, children) = match entry {
+            let (label, shortcuts, checked, action, children) = match entry {
                 Entry::Separator => {
                     separator = !rows.is_empty();
                     continue;
@@ -717,7 +734,7 @@ impl Scene {
                     };
                     (
                         spec.label().to_owned(),
-                        spec.binding(),
+                        spec.bindings().to_vec(),
                         *checked,
                         self.resolve_from(c, id, item).ok(),
                         vec![],
@@ -732,7 +749,7 @@ impl Scene {
                         continue;
                     }
                     let label = sumi_ui::one_line(label).into_owned();
-                    (label, None, false, None, children)
+                    (label, vec![], false, None, children)
                 }
             };
             rows.push(Item {
@@ -742,7 +759,7 @@ impl Scene {
                 },
                 row: MenuRow {
                     label,
-                    shortcut,
+                    shortcuts,
                     checked,
                     enabled: action.is_some() || !children.is_empty(),
                     submenu: !children.is_empty(),
@@ -792,7 +809,7 @@ impl Scene {
         self.held = None;
         self.held_second = None;
         self.popup = Some(Popup {
-            levels: vec![Level::new(items)],
+            levels: vec![Level::new(items, self.env.theme.ui_size, self.size.2)],
             source,
             responder: id,
             item,
@@ -912,7 +929,8 @@ impl Scene {
                 }
                 if i.row.submenu {
                     let children = std::mem::take(&mut i.children);
-                    p.levels.push(Level::new(children));
+                    p.levels
+                        .push(Level::new(children, self.env.theme.ui_size, self.size.2));
                 } else if matches!(key, Enter) {
                     let action = i.action.take().ok_or(Reject::Stale)?;
                     let item = p.item;

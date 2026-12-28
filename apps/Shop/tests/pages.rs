@@ -1,7 +1,7 @@
 //! What the pages say of themselves, used and read as a person and an assistant do.
 use kami::{
     App, Scene,
-    keys::{BACKSPACE, CTRL, DOWN, END, F1, LEFT, RETURN, SHIFT, SPACE, TAB},
+    keys::{BACKSPACE, CTRL, DOWN, END, F1, F2, F10, LEFT, RETURN, SHIFT, SPACE, TAB},
     semantics::{ArgumentKind, Node, Role, Snapshot, Subject, Surface, quoted, state, text},
 };
 use sumi::bundle::{Caller, Manifest, ValueType};
@@ -82,6 +82,14 @@ impl Shop {
         let tab = self.named(Role::Tab, page);
         self.click(&tab, 0)
     }
+    /// Past the tabs, the splitter and the three column names to the rows.
+    fn tab_to_orders(&mut self) {
+        let mut stops = 0..20;
+        while !self.named(Role::Table, "Orders").focused {
+            stops.next().expect("Tab reaches the rows");
+            self.key(TAB, 0)
+        }
+    }
     fn pick(&mut self, orders: &[u64]) {
         for (at, order) in orders.iter().enumerate() {
             let row = self.node(|n| n.role == Role::Row && n.key == Some(*order));
@@ -134,6 +142,77 @@ fn double_click_and_return_open_the_same_order() {
     assert_eq!(mouse.show(), keys.show());
     assert_eq!(mouse.text(), keys.text());
     assert_eq!(mouse.paint(true), keys.paint(true));
+}
+#[test]
+fn each_shortcut_opens_the_same_order_as_a_double_click() {
+    let mut mouse = Shop::open();
+    let row = mouse.node(|n| n.role == Role::Row && n.key == Some(1042));
+    mouse.scene().double_click(&row, 0).unwrap();
+    let drawn = mouse.show();
+    assert!(drawn.contains(&"Last opened order 1042".into()));
+
+    for (key, held) in [(F2, 0), (RETURN, CTRL)] {
+        let mut keys = Shop::open();
+        keys.tab_to_orders();
+        keys.key(key, held);
+        assert!(!keys.text().contains("Last opened order"));
+        for _ in 0..3 {
+            keys.key(DOWN, 0);
+        }
+        keys.key(key, held);
+        assert_eq!(keys.show(), drawn);
+        assert_eq!(keys.text(), mouse.text());
+        assert_eq!(keys.paint(true), mouse.paint(true));
+    }
+}
+#[test]
+fn shortcuts_use_the_selection_after_moving_only_the_cursor() {
+    let mut shop = Shop::open();
+    shop.tab_to_orders();
+    shop.key(kami::keys::HOME, 0);
+    shop.key(DOWN, CTRL);
+    shop.key(RETURN, 0);
+    assert!(shop.text().contains("Last opened order 1041"));
+    shop.key(F2, 0);
+    assert!(shop.text().contains("Last opened order 1040"));
+    shop.key(RETURN, 0);
+    shop.key(RETURN, CTRL);
+    assert!(shop.text().contains("Last opened order 1040"));
+}
+#[test]
+fn the_order_menu_needs_a_row_and_opens_the_one_under_the_pointer() {
+    let mut keys = Shop::open();
+    keys.tab_to_orders();
+    keys.key(F10, SHIFT);
+    let rows = keys.scene().menu_rows();
+    assert_eq!(rows[0].label, "Open order");
+    assert!(!rows[0].enabled);
+    keys.key(RETURN, 0);
+    assert!(!keys.text().contains("Last opened order"));
+
+    let mut mouse = Shop::on("Orders");
+    let row = mouse.node(|n| n.role == Role::Row && n.key == Some(1042));
+    let at = row.bounds.unwrap();
+    let (x, y) = (at.x as i32 + 10, at.y as i32 + 10);
+    for down in [true, false] {
+        mouse.scene().pointer(x, y, true, down).unwrap();
+    }
+    mouse.show();
+    let rows = mouse.scene().menu_rows();
+    let open = &rows[0];
+    assert_eq!(open.label, "Open order");
+    assert!(open.enabled && open.focused);
+    let shortcuts: Vec<_> = open.shortcuts.iter().map(kami::Shortcut::text).collect();
+    assert_eq!(shortcuts, ["F2", "Ctrl+Return"]);
+    let help = mouse.named(Role::Table, "Orders").description;
+    assert!(help.contains(&shortcuts.join(" or ")));
+    // Both rows are selected. The menu is on 1042 even though 1043 was picked last.
+    for down in [true, false] {
+        mouse.scene().pointer(x + 10, y + 10, false, down).unwrap();
+    }
+    assert!(mouse.show().contains(&"Last opened order 1042".into()));
+    assert!(mouse.text().contains("2 selected, € 200.00 together"));
+    mouse.named(Role::Text, "Last opened order 1042");
 }
 #[test]
 fn the_text_of_orders() {
@@ -374,11 +453,7 @@ fn the_description_is_that_of_the_page_before() {
 #[test]
 fn every_page_works_by_keys_alone() {
     let mut shop = Shop::open();
-    // To the open page, and by the names of the three columns to the rows.
-    let table = shop.named(Role::Table, "Orders").id;
-    while !shop.node(|n| n.id == table).focused {
-        shop.key(TAB, 0)
-    }
+    shop.tab_to_orders();
     for _ in 0..3 {
         shop.key(DOWN, 0);
     }

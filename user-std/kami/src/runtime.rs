@@ -110,7 +110,6 @@ fn view_requests_coalesce_and_do_not_replay() {
 }
 /// Who takes the text of a key now. The window has the text of every key, and this is asked at the
 /// key's turn, as the focus can have come somewhere else since the last picture.
-#[cfg(any(test, target_os = "sumi"))]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum TextOwner {
     Nobody,
@@ -121,7 +120,6 @@ pub(crate) enum TextOwner {
 pub(crate) fn takes_text(view: &View) -> bool {
     matches!(view.kind, Kind::Field | Kind::Secret) || view.text_handler.is_some()
 }
-#[cfg(any(test, target_os = "sumi"))]
 impl TextOwner {
     pub(crate) fn of(scene: &Scene) -> Self {
         if scene.popup.is_some() {
@@ -507,12 +505,27 @@ impl Scene {
             _ => false,
         }
     }
+    /// Deliver a physical key. Feed the text of a printable key to [`commit_text`](Self::commit_text)
+    /// separately when a field has the focus. A shortcut runs only on the first press.
     pub fn key(&mut self, code: u16, modifiers: u16, repeat: bool) {
+        if !self.repeats_shortcut(code, repeat) {
+            self.press_key(code, modifiers, repeat, true);
+        }
+    }
+    /// Count a new press even without the previous release, as after a change of window.
+    fn repeats_shortcut(&mut self, code: u16, repeat: bool) -> bool {
+        if repeat {
+            return self.held_shortcuts.contains(&code);
+        }
+        self.held_shortcuts.remove(&code);
+        false
+    }
+    fn press_key(&mut self, code: u16, modifiers: u16, repeat: bool, shortcuts: bool) {
         use keys::*;
         if self.closed {
             return;
         }
-        let (shift, ctrl) = (modifiers & SHIFT != 0, modifiers & CTRL != 0);
+        let shift = modifiers & SHIFT != 0;
         let edit = match code {
             BACKSPACE => Some(Edit::Backspace),
             DELETE => Some(Edit::Delete),
@@ -609,18 +622,30 @@ impl Scene {
             self.touch();
             return;
         }
-        if ctrl {
-            if !repeat {
-                let _ = self.shortcut(Shortcut {
-                    key: code,
-                    modifiers,
-                });
-            }
+        // A chord can be a command even if on_key moved the focus. Plain and shifted keys are
+        // for the original control first, and do nothing if it went away.
+        if modifiers & (CTRL | ALT | SUPER) == 0
+            && (!here || self.control_key(code, shift, repeat, edit))
+        {
             return;
         }
-        if !here {
-            return;
+        let shortcut = Shortcut {
+            key: code,
+            modifiers,
+        };
+        if shortcuts && !repeat && !self.is_astray() && self.shortcut(shortcut).is_ok() {
+            self.held_shortcuts.insert(code);
         }
+    }
+    /// Return true also at a boundary, such as Delete at the end of a field.
+    fn control_key(
+        &mut self,
+        code: u16,
+        shift: bool,
+        repeat: bool,
+        edit: Option<Edit<'_>>,
+    ) -> bool {
+        use keys::*;
         let focus = self.focused().map(|id| (id, self.controls.views[&id].kind));
         match (code, focus) {
             (TAB, _) => {
@@ -640,13 +665,14 @@ impl Scene {
                 });
                 self.store_share(id)
             }
-            (PAGE_UP, _) => drop(self.tree.step(Step::Pages(-1))),
-            (PAGE_DOWN, _) => drop(self.tree.step(Step::Pages(1))),
+            (PAGE_UP | PAGE_DOWN, _) => {
+                return self.scroll_key(Step::Pages(if code == PAGE_UP { -1 } else { 1 }));
+            }
             // Fields, lists and menus have a use of their own for the others.
             (HOME | END | DOWN | UP, Some((_, kind)))
                 if !matches!(kind, Kind::Field | Kind::Secret | Kind::List | Kind::Menu) =>
             {
-                self.tree.step(match code {
+                return self.scroll_key(match code {
                     HOME => Step::Home,
                     END => Step::End,
                     DOWN => Step::Lines(1),
@@ -658,25 +684,47 @@ impl Scene {
                     self.keyboard_menu();
                 } else if let Some(action) = &self.controls.views[&id].click {
                     action()
-                } else if code == RETURN && modifiers == 0 {
+                } else if code == RETURN && !shift {
                     // It says where the keys go now, and does nothing there yet.
-                    self.go_to_type();
+                    return self.go_to_type();
+                } else {
+                    return code == SPACE && TextOwner::of(self) != TextOwner::Nobody;
                 }
             }
-            (UP | DOWN, _) => {
-                if let Some(id) = self.focused()
-                    && let Some(row) = self.tree.choose(code == UP)
+            (UP | DOWN, Some((id, Kind::List | Kind::Menu))) => {
+                if let Some(row) = self.tree.choose(code == UP)
                     && let Some(selection) = &self.controls.views[&id].selected
                 {
                     selection.set(vec![row])
                 }
             }
-            _ => {
+            (UP | DOWN, Some((_, Kind::Field | Kind::Secret))) => {}
+            // Scene::key also works without the desktop, where there is no paired text edit to
+            // take these printable keys (the USB letters, digits, space and punctuation).
+            (A..=DIGIT_0 | SPACE..=0x38 | 0x64, _) if TextOwner::of(self) != TextOwner::Nobody => {}
+            (_, Some((_, Kind::Field | Kind::Secret | Kind::Chip))) => {
                 if let Some(edit) = edit {
                     let _ = self.edit(edit);
+                } else {
+                    return false;
                 }
             }
+            _ => return false,
         }
+        true
+    }
+
+    // At the end of a scroll area another press still belongs to it.
+    // Outside one, leave the key to the command registered by the app.
+    fn scroll_key(&mut self, step: Step) -> bool {
+        self.tree.step(step)
+            || self.focused().is_some_and(|id| {
+                self.tree.area_around(id).is_some()
+                    || matches!(
+                        self.controls.views[&id].kind,
+                        Kind::Field | Kind::Secret | Kind::Chip
+                    )
+            })
     }
 }
 #[cfg(any(test, target_os = "sumi"))]
@@ -2346,6 +2394,7 @@ impl Scene {
             let dropped = press && last.is_some_and(|last| self.asks_since(last));
             // Of what came before the loss, also if that was a key of this batch.
             let behind = press && self.is_behind(&e);
+            let held = e.kind == KEY && self.repeats_shortcut(e.code, e.value == 2);
             let left_out_before = e.kind == KEY && e.value == 2 && self.out.contains(&e.code);
             if e.kind == KEY && e.value == 1 {
                 self.out.retain(|code| *code != e.code)
@@ -2374,7 +2423,7 @@ impl Scene {
             }
             let astray = !dropped && press && self.goes_nowhere(&e);
             let edit = edit.and_then(|edit| {
-                let owner = if dropped || astray || self.presses_label(e.code, e.mods) {
+                let owner = if dropped || astray || held || self.presses_label(e.code, e.mods) {
                     TextOwner::Nobody
                 } else {
                     self.text_owner()
@@ -2408,7 +2457,7 @@ impl Scene {
                     continue;
                 }
             }
-            if dropped {
+            if dropped || held {
                 last_press.left_out |= is_press(&e);
                 continue;
             }
@@ -2460,7 +2509,7 @@ impl Scene {
                 continue;
             }
             match (e.kind, e.position) {
-                (KEY, _) if e.value > 0 => self.key(e.code, e.mods, e.value != 1),
+                (KEY, _) if e.value > 0 => self.press_key(e.code, e.mods, e.value != 1, !behind),
                 (BUTTON, _) if matches!(e.code, 1 | 2) => {
                     if let Some(seen) = &seen[i]
                         && self.button(seen, e.code == 2, e.value != 0, e.mods, Some(e.time_ns))?

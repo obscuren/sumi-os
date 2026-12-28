@@ -13,6 +13,7 @@ use sumi_proto::{
 
 mod cuts;
 mod lost;
+mod shortcuts;
 mod strip;
 mod typing;
 mod views;

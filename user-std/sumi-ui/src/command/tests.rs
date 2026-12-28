@@ -1,6 +1,7 @@
 use super::*;
 use Command::*;
 use Target::*;
+use sumi_proto::screen::mods::{ALT, CTRL, SHIFT, SUPER};
 #[derive(Default)]
 struct Editor {
     state: std::collections::BTreeMap<Target, State>,
@@ -155,6 +156,161 @@ fn shortcuts_and_argument_schema_are_local() {
             .err(),
         Some(Reject::Invalid)
     );
+}
+fn key(modifiers: u16, key: u16) -> Shortcut {
+    Shortcut { modifiers, key }
+}
+#[test]
+fn a_command_answers_to_each_of_its_keys() {
+    let mut commands = Commands::default();
+    let keys = [
+        key(SUPER, 0x1d),
+        key(CTRL, 0x1d),
+        key(0, 0x3b),
+        key(SHIFT, 0x4c),
+    ];
+    let undo = Spec::new(Undo, "Undo", Schema::None).unwrap();
+    assert!(undo.bindings().is_empty());
+    commands
+        .add(keys.into_iter().fold(undo, Spec::shortcut))
+        .unwrap();
+    assert_eq!(commands.get(&Undo).unwrap().bindings(), keys);
+    for k in keys {
+        assert_eq!(commands.lookup(k).map(Spec::command), Some(&Undo));
+    }
+    for other in [key(SUPER | SHIFT, 0x1d), key(0, 0x1d), key(0, 0x4c)] {
+        assert!(commands.lookup(other).is_none());
+    }
+}
+#[test]
+fn shortcut_text_names_the_physical_key_and_each_modifier() {
+    for (k, name) in [
+        (key(SUPER, 0x1d), "Super+Z"),
+        (key(CTRL, 0x1d), "Ctrl+Z"),
+        (key(CTRL | SHIFT, 0x16), "Ctrl+Shift+S"),
+        (key(SUPER | SHIFT, 0x1d), "Super+Shift+Z"),
+        (key(CTRL | ALT | SUPER | SHIFT, 4), "Ctrl+Alt+Super+Shift+A"),
+        (key(0, 0x1e), "1"),
+        (key(0, 0x27), "0"),
+        (key(0, 0x28), "Return"),
+        (key(0, 0x29), "Escape"),
+        (key(0, 0x2a), "Backspace"),
+        (key(0, 0x2b), "Tab"),
+        (key(0, 0x2c), "Space"),
+        (key(CTRL, 0x36), "Ctrl+,"),
+        (key(0, 0x49), "Insert"),
+        (key(0, 0x4a), "Home"),
+        (key(0, 0x4b), "Page Up"),
+        (key(0, 0x4c), "Delete"),
+        (key(SHIFT, 0x4c), "Shift+Delete"),
+        (key(0, 0x4d), "End"),
+        (key(0, 0x4e), "Page Down"),
+        (key(ALT, 0x4f), "Alt+Right"),
+        (key(ALT, 0x50), "Alt+Left"),
+        (key(ALT, 0x51), "Alt+Down"),
+        (key(ALT, 0x52), "Alt+Up"),
+        (key(0, 0x58), "Keypad Enter"),
+        (key(0, 0x65), "Menu"),
+    ] {
+        assert_eq!(k.text(), name);
+    }
+    for number in 1..=12 {
+        let k = key(0, 0x39 + number);
+        assert_eq!(k.text(), format!("F{number}"));
+        Commands::default().add(spec().shortcut(k)).unwrap();
+    }
+}
+#[test]
+fn two_commands_cannot_share_a_key() {
+    let mut commands = Commands::default();
+    let save = key(CTRL, 0x16);
+    let other = key(CTRL | SHIFT, 0x16);
+    commands.add(spec().shortcut(save)).unwrap();
+    let save_as = Spec::new(SaveAs, "Save As", Schema::None).unwrap();
+    for keys in [[save, other], [other, save]] {
+        let clash = keys.into_iter().fold(save_as.clone(), Spec::shortcut);
+        assert_eq!(commands.add(clash), Err(Reject::Invalid));
+        assert_eq!(commands.lookup(save).unwrap().command(), &Save);
+        assert!(commands.get(&SaveAs).is_none());
+    }
+    // Neither failed registration claimed the free key.
+    commands.add(save_as.shortcut(other)).unwrap();
+}
+#[test]
+fn a_fifth_key_or_a_duplicate_refuses_the_whole_command() {
+    let mut commands = Commands::default();
+    let keys = [key(ALT, 0x52), key(0, 0x2a), key(0, 0x3b), key(SHIFT, 0x4c)];
+    let four = keys.into_iter().fold(spec(), Spec::shortcut);
+    let fifth = key(0, 0x4c);
+    for bad in [
+        four.clone().shortcut(fifth),
+        spec().shortcut(keys[0]).shortcut(keys[1]).shortcut(keys[0]),
+    ] {
+        assert_eq!(commands.add(bad), Err(Reject::Invalid));
+        assert_eq!(commands.iter().count(), 0);
+    }
+    commands.add(four).unwrap();
+    assert!(commands.lookup(fifth).is_none());
+}
+#[test]
+fn an_unknown_key_or_modifier_refuses_the_whole_command() {
+    let first = key(ALT, 0x52);
+    for bad in [
+        key(0, 0),
+        key(CTRL, 3),
+        key(0, 0x32),
+        key(0, 0xe0),
+        key(0, 0xe7),
+        key(0, 0xff),
+        key(0, u16::MAX),
+        key(16, 0x3b),
+        key(0x8000 | CTRL, 0x1d),
+    ] {
+        let mut commands = Commands::default();
+        let invalid = spec().shortcut(first).shortcut(bad);
+        assert_eq!(commands.add(invalid), Err(Reject::Invalid), "{bad:?}");
+        commands.add(spec().shortcut(first)).unwrap();
+    }
+}
+#[test]
+fn a_key_of_the_desktop_is_refused() {
+    let mut commands = Commands::default();
+    let first = key(ALT, 0x52);
+    let reserved: &[(u16, &[u16])] = &[
+        (SUPER, &[0x10, 0x1e, 0x1f, 0x20, 0x21, 0x28, 0x29, 0x2b, 0x2c]),
+        (SUPER, &[0x4f, 0x50, 0x51, 0x52]),
+        (SUPER | SHIFT, &[0x09, 0x1e, 0x1f, 0x20, 0x21, 0x4f, 0x50]),
+        (CTRL | ALT, &[0x0a, 0x0f, 0x14, 0x29, 0x2a]),
+        (CTRL | ALT | SHIFT, &[0x29, 0x2a]),
+    ];
+    for &(modifiers, codes) in reserved {
+        for &code in codes {
+            let k = key(modifiers, code);
+            let bad = spec().shortcut(first).shortcut(k);
+            assert_eq!(commands.add(bad), Err(Reject::Invalid), "{k:?}");
+        }
+    }
+    for modifiers in [SUPER, SUPER | CTRL, CTRL | ALT, CTRL | ALT | SHIFT] {
+        for code in (0x3a..=0x3f).chain([0x45]) {
+            let k = key(modifiers, code);
+            assert_eq!(commands.add(spec().shortcut(k)), Err(Reject::Invalid), "{k:?}");
+        }
+    }
+    // A close neighbour can be the app's. The gallery editor uses Super+O and Super+S.
+    for k in [
+        key(SUPER, 0x09),
+        key(SUPER, 0x12),
+        key(SUPER, 0x16),
+        key(SUPER, 0x22),
+        key(SUPER | SHIFT, 0x52),
+        key(SUPER | CTRL, 0x50),
+        key(ALT, 0x3b),
+        key(SUPER, 0x40),
+        key(CTRL | ALT | SHIFT, 0x0f),
+    ] {
+        Commands::default().add(spec().shortcut(k)).unwrap();
+    }
+    commands.add(spec().shortcut(first)).unwrap();
 }
 #[test]
 fn an_exported_command_needs_an_explanation() {

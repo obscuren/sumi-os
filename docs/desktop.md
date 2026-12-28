@@ -387,6 +387,11 @@ subset instructions](../assets/fonts/cjk.py).
 
 ### Register commands and actions
 
+Give a Kami command [up to four shortcuts](developers/kami/clicks-and-keys.md#give-a-command-several-shortcuts).
+In Print Shop, select an order and press F2 or Ctrl+Return to open it. A held key
+runs a command once. Text fields keep their editing keys. Ctrl+Z and Super+Z
+both request Undo where it is available. The desktop keeps its own key combinations.
+
 In Kami, `App::command` registers a local UI command. For an operation
 that a shell may invoke, declare a typed action in the bundle manifest
 and register the matching method with `App::export`. For example, the
