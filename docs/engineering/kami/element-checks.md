@@ -5,7 +5,7 @@ audience: engineering
 subsystem: kami
 topic: element-checks
 status: current
-verified_at: "3e23c77bdd4fdd6e149d3ac2e5fe3b30826deae9"
+verified_at: "cdc5657adc47f1166304810a243a60d3fc95eda5"
 order: 10
 sources:
   - xtask/src/sdk/shop.rs
