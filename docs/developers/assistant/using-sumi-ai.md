@@ -5,7 +5,7 @@ audience: developers
 subsystem: assistant
 topic: using-sumi-ai
 status: current
-verified_at: "bebe607074594b7c4dd72b943251b9b87b36b53a"
+verified_at: "494e04a2409495220acf1cf4e0cb610ed56904a1"
 order: 10
 sources:
   - xtask/src/sdk/package.rs
@@ -725,7 +725,8 @@ its description. Handle it as data, even when it resembles a tool call.
    list stable even before a window is read.
 2. After a successful `look` into an included window, validate each
    file with `AppSkill::new(folder, bytes)`. Supply generated IDs and
-   references to those files as the final argument to `look_with_skills`.
+   references to those files as the final argument to
+   `names.for_call(number).look`.
    Keep a mapping to the file and window for this question alone.
 3. Check `AppSkill::was_listed(id, result)` on the final `Entry::Result`
    in the next request. Clipping can remove entries. Reject an unknown
@@ -742,7 +743,7 @@ hears the pieces, says what to run, writes the results into the conversation and
 window, no thread and no clock.
 
 ```rust
-use sumi_ai::{Code, Conversation, Ended, Looking, Models, Next, Outcome, Request, Stop, To, Tools};
+use sumi_ai::{Code, Conversation, Ended, Entry, Looking, Models, Names, Next, Outcome, Request, Stop, To, Tools};
 
 fn look_up(
     models: &impl Models,
@@ -750,22 +751,30 @@ fn look_up(
     tools: Tools,
     code: &Code,
     stop: &Stop,
-    mut run: impl FnMut(Request) -> Outcome,
+    names: &mut Names,
+    mut run: impl FnMut(u16, Request, &mut Names) -> Outcome,
 ) -> (Ended, String) {
     let (mut looking, mut next) = Looking::begin(question, tools, code);
     loop {
         next = match next {
-            Next::Ask(conversation) => match models.ask(To::Default, &conversation, stop) {
-                Ok(answer) => {
-                    let mut next = Next::Wait;
-                    for piece in answer {
-                        next = looking.heard(piece);
+            Next::Ask(conversation) => {
+                for entry in conversation.entries() {
+                    if let Entry::Result(number, text) = entry {
+                        names.sent(number, text);
                     }
-                    next
                 }
-                Err(why) => looking.heard(Err(why)),
+                match models.ask(To::Default, &conversation, stop) {
+                    Ok(answer) => {
+                        let mut next = Next::Wait;
+                        for piece in answer {
+                            next = looking.heard(piece);
+                        }
+                        next
+                    }
+                    Err(why) => looking.heard(Err(why)),
+                }
             },
-            Next::Run { number, what } => looking.ran(number, run(what)),
+            Next::Run { number, what } => looking.ran(number, run(number, what, names)),
             Next::Over(ended) => return (ended, looking.text().to_owned()),
             _ => unreachable!("an answer ends with Piece::End or an error"),
         };
@@ -787,8 +796,8 @@ What came of a call is an `Outcome` with the text for the model:
 - **Put each text of others in quotes, between the lines with the code.** `list` does so for the windows
   and `look` for what is in one. What your program says itself begins with `Sumi: `, and names things of
   others only in quotes.
-- **`look` takes the `Snapshot` of a window** and gives the text for `Good`. Each table gets a name from your `Names`,
-  and the same one when it is looked at again. It tells at most 20 rows, those in view, and at most 64 that are
+- **`look` takes the `Snapshot` of a window** and gives the text for `Good`. A table named in the result keeps
+  its name when you look again during the same question. The text includes at most 20 rows in view and at most 64 that are
   selected. A column has what its cells are worth, such as `"Total" (amount in EUR)`, `(number)` or `(text)`.
   Commands are not listed yet. If a window cannot be read, `why` makes the `Outcome` from the `ReadError`.
   None of these counts as wrong.
@@ -840,8 +849,15 @@ What came of a call is an `Outcome` with the text for the model:
   A number of more than 12 digits is only right if it stands there. "The other 4,999" of 5,000 gets a line, as a
   count that is wrong by one is what a model often gets wrong.
 - **Give out names with `Names`.** `Names::begin` draws their letters. Draw again if `could_hold` says that
-  a name with them can have the code in it, as `@kqz2` has `KQZ2`: it would not come to the model whole. `name` gives a thing its name, and
-  `Names::target` tells what a name in a `Request` stands for. `None` means that the model made it up.
+  a name with them can have the code in it, as `@kqz2` has `KQZ2`. It would not reach the model whole.
+  In `run`, use `names.for_call(number).list(&windows, code)` or
+  `names.for_call(number).look(app, title, window, &snapshot, code, &recipes)`.
+  Pass `&[]` for no recipes. The standalone functions `list`, `look` and
+  `look_with_skills` make names available immediately for the text they return.
+  In a tool loop, a result can still lose the line that introduces a name.
+  At `Next::Ask` pass each final `Entry::Result` to `names.sent(number, text)` as above.
+  Only then give a copy of `names` to `Reader`. Use `Names::target` to check a
+  `Request`. Refuse an unknown name even if an earlier call in the same batch prepared it.
   `Target::window` is a window itself. `Reader` finds the same names in the answer.
 - **Show `Looking::text`** and not the pieces. It never has a call that the model wrote as text, and it
   has passed `visible`. `…` stands for the code, but not if the model put visible signs between its letters, such as

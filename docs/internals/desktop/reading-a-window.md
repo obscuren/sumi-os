@@ -5,9 +5,13 @@ audience: internals
 subsystem: desktop
 topic: reading-a-window
 status: current
-verified_at: "bebe607074594b7c4dd72b943251b9b87b36b53a"
+verified_at: "494e04a2409495220acf1cf4e0cb610ed56904a1"
 order: 10
 sources:
+  - frameworks/ai/src/names.rs
+  - frameworks/ai/src/seen.rs
+  - frameworks/ai/src/looking.rs
+  - user-std/kokoro/src/tests/finds.rs
   - user-std/appd/src/recipes/bundle.rs
   - user-std/appd/src/driver/recipes.rs
   - user-std/appd/src/recipes.rs
@@ -178,16 +182,29 @@ After Enter the model decides what is read, among the windows that the label cou
 person asks "Which of these is paid?" with two orders selected:
 
 1. The model calls `windows`. Kokoro asks for the list, and then reads the window that was in front, 40. This is
-   one step. The model gets five names, such as `@kqz1`, and that two rows are selected in the first window. `Search` keeps
-   which name stands for which window.
+   one step. The model gets five names, such as `@kqz1`, and learns that two rows are selected in the first window.
+   `Search` keeps the link between each name and the window it describes.
 2. The model calls `look` with `@kqz1`. Kokoro finds window 40 for it, reads it again, and sends the text that
-   `sumi_ai::look` makes of the description. A name that is in no result of this question finds no window, so nothing
-   is read.
-
+   `sumi_ai::ResultNames::look` makes of the description.
 3. For "Which is the largest?" it calls `find` with the name of the table that `look` gave. `sumi_ai::Tables` makes the
    question for the app from the last description of that window, and Kokoro has [the table searched](#a-search-in-a-table).
    If the app says `Changed`, the description is old. Kokoro reads the window again before it tells the model, or the
    same call would be refused each time.
+
+**When does a name start working?** Suppose the model calls `windows` and
+asks `look` for `@kqz1` in the same batch. Kokoro prepares the list first. Even if it
+chooses that name for window 40, the second call cannot use it yet.
+The model can ask for window 40 by that name once Kokoro sends the list
+in the next request.
+
+The same rule applies to a table named by `look`. A tool result can
+lose whole lines both when the window is described and when `Looking`
+fits the result into the remaining space for the question. A name on a
+discarded line gives the model no new target. Quoting the same name in
+a title, cell or recipe cannot give it one either. `ResultNames` records
+the lines it wrote for each call. At the next request, `Search::asks`
+passes the final result to `Names::sent`, which checks the position and
+text of each line after the code and tool signs have been replaced.
 
 So the reader is Kokoro, but the choice is made by a model that has read texts from other windows, and one of
 them can tell it to look into another. That is why the person sets the limit before the question, and not the model:
@@ -491,7 +508,7 @@ that end before an app is asked do not count.
 | The app sends nonsense, or more rows than were asked for | `Bad` | The app runs on |
 | Another window, or a menu of the reader's own, is in front | `NotNow` | Nothing |
 | The screen is locked, or the session ends | `NotNow` | Nothing |
-| `windowd` does not answer in half a second | `NotNow` | Nothing. `appd` has waited that long |
+| `windowd` does not answer the foreground check in half a second | `NotNow`, or `NoAnswer` if the read deadline comes first | The check ends at the earlier limit |
 | 48 windows were read or searched in the last ten seconds | `Busy` | |
 | The reader asks something new | The answer to the new question alone | One open question more, if the app had not answered. A late answer is dropped |
 | The reader ends | | Nothing |

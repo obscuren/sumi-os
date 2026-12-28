@@ -69,33 +69,54 @@ pub fn look_with_skills(
     code: &Code,
     entries: &[(&str, &AppSkill)],
 ) -> String {
-    let (app, title) = (short(app).0, short(title).0);
-    let begin = code.write(BEGIN);
-    let end = code.write(END);
-    let end = end.trim_end();
-    let room = RESULT - begin.len() - end.len();
-    let mut body = inside(&app, &title, window, what, names);
-    if body.len() > room && what.check().is_ok() {
-        body = inside(&app, &title, window, &in_view(what), names);
-    }
-    // Fit the window first and reserve the line that says the recipe
-    // list was cut. Looking can still shorten the whole result to fit
-    // the remaining budget for the question.
-    if !entries.is_empty()
-        && entries.len() <= Skills::MAX
-        && body.len() + CUT.len() + 1 <= room
-        && what.check().is_ok()
-    {
-        for (alias, skill) in entries {
-            if let Some(line) = skill.listing(alias, code) {
-                body.push_str(&line);
-                if body.len() > room {
-                    break;
+    names.direct().look(app, title, window, what, code, entries)
+}
+
+impl crate::ResultNames<'_> {
+    /// Like [crate::look_with_skills], but reserve names until the model is sent the
+    /// result of this call. Use an empty slice when no app recipes are offered.
+    #[must_use]
+    pub fn look(
+        mut self,
+        app: &str,
+        title: &str,
+        window: usize,
+        what: &Snapshot,
+        code: &Code,
+        entries: &[(&str, &AppSkill)],
+    ) -> String {
+        let (app, title) = (short(app).0, short(title).0);
+        let begin = code.write(BEGIN);
+        let end = code.write(END);
+        let end = end.trim_end();
+        let room = RESULT - begin.len() - end.len();
+        let mut body = inside(&app, &title, window, what, &mut self);
+        if body.len() > room && what.check().is_ok() {
+            self.restart();
+            body = inside(&app, &title, window, &in_view(what), &mut self);
+        }
+        // Fit the window first and reserve the line that says the recipe
+        // list was cut. Looking can still shorten the whole result to fit
+        // the remaining budget for the question.
+        if !entries.is_empty()
+            && entries.len() <= Skills::MAX
+            && body.len() + CUT.len() + 1 <= room
+            && what.check().is_ok()
+        {
+            for (alias, skill) in entries {
+                if let Some(line) = skill.listing(alias, code) {
+                    body.push_str(&line);
+                    if body.len() > room {
+                        break;
+                    }
                 }
             }
         }
+        let full = [&begin, &body, end].concat();
+        let result = cut(&full, RESULT);
+        self.finish(begin.len(), &full, &result, code);
+        result
     }
-    cut(&[&begin, &body, end].concat(), RESULT)
 }
 
 /// Why there is nothing to tell of a window, as the outcome of a look. None of it is the model's mistake: it
@@ -138,7 +159,13 @@ pub fn why(error: ReadError) -> Outcome {
     Outcome::Good(says.into())
 }
 
-fn inside(app: &str, title: &str, window: usize, what: &Snapshot, names: &mut Names) -> String {
+fn inside(
+    app: &str,
+    title: &str,
+    window: usize,
+    what: &Snapshot,
+    names: &mut crate::ResultNames<'_>,
+) -> String {
     if what.check().is_err() {
         return semantics::text(app, title, what).to_string();
     }
@@ -182,8 +209,8 @@ fn inside(app: &str, title: &str, window: usize, what: &Snapshot, names: &mut Na
         let Some(table) = table else {
             return String::new();
         };
-        let name = names.called(Target { window, spot }, labels);
-        named.insert(name.clone(), table);
+        let (name, binding) = names.reserve(Target { window, spot }, labels);
+        named.insert(name.clone(), (table, binding));
         name
     });
     let mut out = text.head.replace("commands: none\n", "");
@@ -192,13 +219,15 @@ fn inside(app: &str, title: &str, window: usize, what: &Snapshot, names: &mut Na
         // With one table the short words are enough.
         let name = named
             .iter()
-            .find(|(_, table)| table.node.id == picked.table);
-        let name = name.map(|(name, _)| name.as_str());
-        picked.write(
-            &mut out,
-            &tables[&picked.table],
-            name.filter(|_| tables.len() > 1),
-        );
+            .find(|(_, (table, _))| table.node.id == picked.table);
+        let name = name
+            .filter(|_| tables.len() > 1)
+            .map(|(name, (_, binding))| {
+                // The selection says which table, but does not give its labels.
+                names.record(out.len(), binding.without_labels());
+                name.as_str()
+            });
+        picked.write(&mut out, &tables[&picked.table], name);
     }
     if has_commands {
         out.push_str(COMMANDS);
@@ -208,7 +237,8 @@ fn inside(app: &str, title: &str, window: usize, what: &Snapshot, names: &mut Na
         let line = line.strip_prefix("  ").unwrap_or(line);
         let last = line.rsplit(' ').next().unwrap_or_default();
         match named.get(last) {
-            Some(table) => {
+            Some((table, binding)) => {
+                names.record(out.len(), binding.clone());
                 let spaces = &line[..line.len() - line.trim_start_matches(' ').len()];
                 let above = picked.as_ref().filter(|p| p.table == table.node.id);
                 table.write(&mut out, spaces, last, above);

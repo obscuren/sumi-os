@@ -83,7 +83,7 @@ pub use input::{visible, with_input};
 pub use itself::{About, Date, NAME, assistant_name, itself, now, set_assistant_name};
 pub use kept::{Kept, KeptRows, work_error};
 pub use looking::{Ended, Listed, Looking, Next, Outcome, list};
-pub use names::{Names, Target};
+pub use names::{Names, ResultNames, Target};
 pub use numbers::{unfounded, unfounded_in_part};
 pub use reply::{Reader, Reply, Span, What, read};
 pub use seen::{look, look_with_skills, why};

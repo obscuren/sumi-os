@@ -45,6 +45,111 @@ pub struct Names {
     /// `@` and the tag.
     sign: String,
     things: BTreeMap<u32, Thing>,
+    // A clipped line or an unfinished batch must never make this number
+    // available for a different target later in the question.
+    slots: BTreeMap<(usize, Spot), u32>,
+    pending: BTreeMap<u16, Vec<Line>>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct Line {
+    index: usize,
+    text: String,
+    binding: Binding,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Binding {
+    number: u32,
+    thing: Thing,
+}
+
+impl Binding {
+    pub(crate) fn without_labels(&self) -> Self {
+        Self {
+            number: self.number,
+            thing: Thing {
+                target: self.thing.target,
+                labels: Vec::new(),
+            },
+        }
+    }
+}
+
+/// Write a window list or description for one tool call. Use
+/// [Names::sent] on the final result before reading the next answer.
+pub struct ResultNames<'a> {
+    names: &'a mut Names,
+    call: Option<u16>,
+    // Start of each generated line in the original body, in writer order.
+    lines: Vec<(usize, Binding)>,
+}
+
+impl ResultNames<'_> {
+    pub(crate) fn can_give(&self) -> bool {
+        self.names.can_give()
+    }
+
+    pub(crate) fn reserve(&mut self, target: Target, labels: &[&str]) -> (String, Binding) {
+        let (name, number) = self.names.reserve(target);
+        let mut thing = Thing {
+            target,
+            labels: Vec::new(),
+        };
+        thing.is_called(labels);
+        (name, Binding { number, thing })
+    }
+
+    pub(crate) fn record(&mut self, at: usize, binding: Binding) {
+        self.lines.push((at, binding));
+    }
+
+    pub(crate) fn restart(&mut self) {
+        self.lines.clear();
+    }
+
+    // Only the writer identifies declarations. Clipping drops whole lines
+    // at the end of the body. The closing fence stays, so a length check
+    // alone could issue the first missing line.
+    pub(crate) fn finish(self, body_at: usize, original: &str, result: &str, code: &Code) {
+        let mut written = self.lines.into_iter().peekable();
+        if written.peek().is_none() {
+            return;
+        }
+        let mut pending = Vec::new();
+        let mut at = 0;
+        let clean = self
+            .call
+            .map(|_| crate::looking::clean_result(result, code));
+        let mut final_lines = clean.as_deref().unwrap_or(result).lines();
+        for (index, (source, kept)) in original
+            .split_inclusive('\n')
+            .zip(result.split_inclusive('\n'))
+            .enumerate()
+        {
+            if source != kept {
+                break;
+            }
+            let Some(line) = final_lines.next() else {
+                break;
+            };
+            if let Some((_, binding)) = written.next_if(|(pos, _)| body_at + pos == at) {
+                if self.call.is_some() {
+                    pending.push(Line {
+                        index,
+                        text: line.to_owned(),
+                        binding,
+                    });
+                } else {
+                    self.names.issue(binding);
+                }
+            }
+            at += source.len();
+        }
+        if let Some(number) = self.call {
+            self.names.pending.insert(number, pending);
+        }
+    }
 }
 
 impl fmt::Debug for Names {
@@ -107,7 +212,7 @@ impl Names {
         let taken = others.iter().copied().chain([ROWS]);
         Some(Names {
             sign: ["@", &draw(taken, random)?].concat(),
-            things: BTreeMap::new(),
+            ..Names::default()
         })
     }
 
@@ -118,20 +223,69 @@ impl Names {
 
     /// The name of this thing, such as `@kqz12`. It gets one if it has none yet.
     pub fn name(&mut self, target: Target) -> String {
-        self.called(target, &[])
-    }
-
-    /// The same for a thing that its line calls so.
-    pub(crate) fn called(&mut self, target: Target, labels: &[&str]) -> String {
-        let known = self.things.iter().find(|(_, thing)| thing.target == target);
-        let number = known.map_or(self.things.len() as u32 + 1, |(number, _)| *number);
-        let new = || Thing {
+        let (name, number) = self.reserve(target);
+        self.things.entry(number).or_insert_with(|| Thing {
             target,
             labels: Vec::new(),
+        });
+        name
+    }
+
+    fn reserve(&mut self, target: Target) -> (String, u32) {
+        let next = self.slots.len() as u32 + 1;
+        let number = *self
+            .slots
+            .entry((target.window, target.spot))
+            .or_insert(next);
+        (format!("{}{number}", self.sign), number)
+    }
+
+    fn issue(&mut self, binding: Binding) {
+        let Binding { number, thing } = binding;
+        let issued = self.things.entry(number).or_insert_with(|| Thing {
+            target: thing.target,
+            labels: Vec::new(),
+        });
+        for label in thing.labels {
+            if !issued.labels.contains(&label) {
+                issued.labels.push(label);
+            }
+        }
+    }
+
+    /// Prepare names for one numbered call. They stay unavailable to other
+    /// calls in this batch until [Self::sent] sees the result.
+    pub fn for_call(&mut self, number: u16) -> ResultNames<'_> {
+        ResultNames {
+            names: self,
+            call: Some(number),
+            lines: Vec::new(),
+        }
+    }
+
+    pub(crate) fn direct(&mut self) -> ResultNames<'_> {
+        ResultNames {
+            names: self,
+            call: None,
+            lines: Vec::new(),
+        }
+    }
+
+    /// Issue only names on the writer's own complete lines in the final
+    /// [crate::Entry::Result]. Replaying a result cannot issue more names.
+    pub fn sent(&mut self, number: u16, text: &str) {
+        let Some(pending) = self.pending.remove(&number) else {
+            return;
         };
-        let thing = self.things.entry(number).or_insert_with(new);
-        thing.is_called(labels);
-        format!("{}{number}", self.sign)
+        let mut lines = text.lines().enumerate();
+        for line in pending {
+            if lines
+                .find(|(i, _)| *i == line.index)
+                .is_some_and(|(_, s)| s == line.text)
+            {
+                self.issue(line.binding);
+            }
+        }
     }
 
     /// The name of this thing, if it has one.
@@ -330,7 +484,7 @@ impl Giving {
         Giving {
             names: Names {
                 sign: format!("@{tag}"),
-                things: BTreeMap::new(),
+                ..Names::default()
             },
             now: Given {
                 tag,
@@ -362,6 +516,13 @@ impl Giving {
 
     /// Only the names that stand in this text, which goes to the model.
     pub(crate) fn standing(mut self, text: &str) -> Names {
+        // Keep the numbers reserved even if only a sparse subset survives.
+        self.names.slots = self
+            .names
+            .things
+            .iter()
+            .map(|(n, t)| ((t.target.window, t.target.spot), *n))
+            .collect();
         let sign = [" ", &self.names.sign].concat();
         // A name is the last thing in its line. A line that ends in a text of an app ends in its
         // quotes.

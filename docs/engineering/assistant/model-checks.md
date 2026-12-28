@@ -5,7 +5,7 @@ audience: engineering
 subsystem: assistant
 topic: model-checks
 status: current
-verified_at: "9930cf8c0f64f6e5cc858bee74c83ac99fa3883a"
+verified_at: "494e04a2409495220acf1cf4e0cb610ed56904a1"
 order: 10
 sources:
   - apps/Shop/skills/order-note/SKILL.md
@@ -205,6 +205,23 @@ other. The lines of `n54.out` are compared with `LIST` in that file, and the mes
 worker to `llmfake` and back. It checks the window list and window contents
 in the saved requests, then checks the search and file offer calls from
 steps 6–9 of `kokoro-check`.
+
+**Check when a name becomes usable.** Use the deterministic names in
+Kokoro's host tests. Compare a `windows` call alone with a batch that
+also guesses the name of Print Shop in a `look` call. Both may read the
+front window to count selected rows. The guess must cause no extra read.
+Repeat with `look` and a guessed table name in `find`. No search should
+start. In a later request, the name in the returned table line should
+work. Repeat with that line cut from the result. A quoted copy of the
+name in an earlier line must still leave the table unavailable.
+
+Run the two guesses and the checks for shortened results separately.
+
+```sh
+cargo test --locked --offline --manifest-path user-std/Cargo.toml -p kokoro --lib name_guessed_before
+cargo test --locked --offline --manifest-path frameworks/Cargo.toml -p sumi-ai --lib a_window_name_needs_its_own_line
+cargo test --locked --offline --manifest-path frameworks/Cargo.toml -p sumi-ai --lib the_result_issued_only_names
+```
 
 The tests of `ask` have the waiting line, with a clock of their own, and the file of `ask -c`: its
 rights, links, other users' files, damage, and what is said before an earlier part goes elsewhere. The

@@ -5,7 +5,7 @@ audience: administration
 subsystem: assistant
 topic: setting-up-models
 status: current
-verified_at: "bde9cda15a7764c49296c4cea20c35f76bb07115"
+verified_at: "494e04a2409495220acf1cf4e0cb610ed56904a1"
 order: 10
 sources:
   - user-std/appd/src/recipes/bundle.rs
@@ -327,8 +327,9 @@ application directories out of Kokoro's filesystem view.
 **With tools, more can leave this computer, and a question can become several requests.** The program sends what each call
 gave back to the same server, with the next question. In Kokoro's window the model can look into every window that the
 person left in the label. Only the names of minimised windows and windows on other desktops can go.
-For a table in a window that the model can read, it can also ask for rows outside the view and totals
-over all rows. Kokoro can keep search results in memory for later questions in the same conversation.
+Once a window description gives the model a table name, it can ask for rows outside the view and
+totals over all rows. The name lasts for this question. Kokoro can keep search results in memory
+for later questions in the same conversation.
 The model can offer those rows as a new CSV file. Saving needs a press on **Save…** and confirmation in
 Sumi's own box. Check `place` and `address` again before you set `tools = true`.
 

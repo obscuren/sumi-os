@@ -5,7 +5,7 @@ audience: users
 subsystem: assistant
 topic: asking-a-model
 status: current
-verified_at: "ff4feb79b7b60a6645c9cbc81a2c0f719061cc78"
+verified_at: "494e04a2409495220acf1cf4e0cb610ed56904a1"
 order: 10
 sources:
   - apps/Shop/skills/order-note/SKILL.md
@@ -418,9 +418,10 @@ What to know before you ask:
 - **A terminal counts too.** The model gets the folder that it is in, and of what stands there only what you have selected and
   what is in view of that.
 - **The model can have a whole table searched, also the rows that are out of view.** It gets at most 50 rows of
-  a search, or as many groups, and sums over all that match. It can only do so in a window that the label counts,
-  after it has looked into it, and if the app can search. The window stays as it is: nothing in it moves, and what you
-  have selected stays selected.
+  a search, or as many groups, and sums over all that match. The window must be in the label and the app must
+  support searches. The model first needs the table's name in a description it receives for this question.
+  If a long description leaves the table out, guessing its name cannot start a search.
+  Searching leaves the view and your selection as they were.
 - **Not everything in a window goes.** When the model looks, it gets of a table the rows in view, at most 20, and what you have
   selected, at most 64 rows. If the rows have a lot of text, fewer fit.
   The number selected can be higher than the number of rows described.

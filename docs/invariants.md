@@ -6940,8 +6940,13 @@ press, of the labels and of the look after Enter holds here too.
   says "not now" though Kokoro is in front, the step asks three times at most, and once more if it says that it
   has read too much. Then the model hears why there is nothing. *The limit:* what `appd` lets Kokoro read (D7u) is
   wider than the label. That a window that was taken out is not read is held by Kokoro alone.
-- **A search is held to the same windows.** Only a table that this question has looked at has a name, so its window is one
-  that the label counted, and the next question has to look again. It waits for the front and is given up as a look
+- **A window or table name belongs to one question.** A new name is
+  usable only after the line that gives it to the model survives the
+  size limits and goes in a request. A guess in the same batch of calls
+  cannot use that name. A copy in text from an app gives no name.
+- **A search is held to the same windows.** The model needs the table name
+  from a `look` at a window that the label counted. The next question has
+  to look again. A search waits for the front and is given up as a look
   is. If the table changed, Kokoro reads the window again, and then the model may ask once more. An answer to another
   question than the one asked is not used. An answer that comes for a search that was stopped is dropped, also while the next one runs
   (`the_answer_of_a_stopped_search_is_not_that_of_the_next`). What was found goes with its step. Kokoro counts the rows in the final request,

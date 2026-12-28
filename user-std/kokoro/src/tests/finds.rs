@@ -1111,3 +1111,111 @@ fn the_text_for_the_model_is_that_of_the_framework() {
     };
     assert_eq!(its, went);
 }
+
+#[test]
+fn a_table_name_guessed_before_the_look_result_cannot_start_a_search() {
+    let mut control = shop();
+    let (_, table) = looked(&mut control);
+    let mut d = shop();
+    let (ticket, list) = knows(&mut d);
+    assert!(
+        d.kokoro
+            .piece(ticket, call("look", &name(&list, "Print Shop")))
+            .is_empty()
+    );
+    let mut guessed = find(&table, LARGEST);
+    let Ok(Piece::Call(c)) = &mut guessed else {
+        panic!()
+    };
+    c.number = 2;
+    let [look] = <[Act; 1]>::try_from(says(&mut d, ticket, guessed)).unwrap();
+    assert!(matches!(
+        look,
+        Act::Run {
+            what: Wants::Inside(_),
+            ..
+        }
+    ));
+    let next = d.answer(look);
+    assert!(
+        !next.iter().any(|a| matches!(
+            a,
+            Act::Run {
+                what: Wants::Found(..),
+                ..
+            }
+        )),
+        "a table name generated for a result that had not gone out yet was accepted"
+    );
+    let [
+        Act::Ask {
+            conversation,
+            ticket,
+            ..
+        },
+    ] = next.as_slice()
+    else {
+        panic!("missing next question")
+    };
+    let mut results = conversation.entries().filter_map(|entry| match entry {
+        sumi_ai::Entry::Result(_, text) => Some(text),
+        _ => None,
+    });
+    let looked = results.nth(1).unwrap();
+    assert!(looked.contains(&format!("table {table} \"Orders\"")));
+    let refusal = results.next().unwrap();
+    assert!(refusal.contains("is no name that was given"));
+    assert!(!refusal.contains("These fit"));
+    searches(&says(&mut d, *ticket, find(&table, LARGEST)));
+}
+
+#[test]
+fn a_window_name_guessed_before_the_list_went_out_cannot_start_a_look() {
+    fn run(guess: Option<&str>) -> (usize, String) {
+        let mut d = shop();
+        d.front();
+        let ticket = d.ask_only("What is in it?").ticket;
+        assert!(d.kokoro.piece(ticket, call("windows", "")).is_empty());
+        if let Some(window) = guess {
+            let Ok(Piece::Call(mut c)) = call("look", window) else {
+                panic!()
+            };
+            c.number = 2;
+            assert!(d.kokoro.piece(ticket, Ok(Piece::Call(c))).is_empty());
+        }
+        let mut acts = d.kokoro.piece(ticket, END);
+        let mut n = 0;
+        for _ in 0..8 {
+            let a = acts.pop().unwrap();
+            assert!(acts.is_empty());
+            if let Act::Ask { conversation, .. } = &a {
+                let windows = conversation
+                    .entries()
+                    .find_map(|e| match e {
+                        sumi_ai::Entry::Result(_, s) => Some(s.to_string()),
+                        _ => None,
+                    })
+                    .unwrap();
+                return (n, name(&windows, "Print Shop"));
+            }
+            if matches!(
+                a,
+                Act::Run {
+                    what: Wants::Inside(_),
+                    ..
+                }
+            ) {
+                n += 1
+            }
+            acts = d.answer(a);
+        }
+        panic!("no model request after listing the windows")
+    }
+    let control = run(None);
+    let guessed = run(Some(&control.1));
+    assert_eq!(guessed.1, control.1);
+    assert_eq!(
+        guessed.0, control.0,
+        "cannot read another window before sending even the list"
+    );
+}

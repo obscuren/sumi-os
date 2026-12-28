@@ -14,7 +14,7 @@ use kami::{ReadError, WindowRow};
 use sumi_ai::{
     About, Code, Conversation, Entry, FindRequest, Listed, Looking, Model, Name, Names, Next,
     Offer, Outcome, Piece, Reader, Reply, Request, SaveRequest, Skills, Tables, Tools, What,
-    assistant_name, list, look, unfounded, unfounded_in_part, why,
+    assistant_name, unfounded, unfounded_in_part, why,
 };
 
 use sumi_ai::{Pages, WebText, web_error, web_result};
@@ -579,12 +579,12 @@ impl Search {
     /// takes its own.
     pub fn asks(&mut self, conversation: &Conversation, steps: &mut [Step]) {
         self.requests += 1;
-        self.answer = Reader::new(self.names.clone());
         self.read = 0;
         for entry in conversation.entries() {
             let Entry::Result(number, text) = entry else {
                 continue;
             };
+            self.names.sent(number, text);
             if let Some(apps) = &mut self.app_catalogue {
                 apps.sent(number, text);
             }
@@ -597,6 +597,7 @@ impl Search {
                 step.went = without_code(text, &self.code).into();
             }
         }
+        self.answer = Reader::new(self.names.clone());
     }
 
     /// The first request of the question has its answer, so the service may still be busy with that.
@@ -1072,17 +1073,20 @@ impl Search {
         in_front: bool,
         steps: &mut [Step],
     ) -> Then {
-        let at = self.runs.as_ref().map(|runs| runs.at.clone());
-        if let None
-        | Some(
+        let Some(runs) = &self.runs else {
+            return Then::Waits;
+        };
+        let call = runs.number;
+        let at = runs.at.clone();
+        if matches!(
+            at,
             At::List
-            | At::Found(_)
-            | At::Web(_)
-            | At::Commands(_)
-            | At::Catalogue(..)
-            | At::Recipe(..),
-        ) = at
-        {
+                | At::Found(_)
+                | At::Web(_)
+                | At::Commands(_)
+                | At::Catalogue(..)
+                | At::Recipe(..)
+        ) {
             return Then::Waits;
         }
         let inside = inside.and_then(|its| its.check().map(|()| its).or(Err(ReadError::Bad)));
@@ -1093,14 +1097,14 @@ impl Search {
             return Then::Waits;
         }
         match (at, inside) {
-            (Some(At::Front(mut rows, front)), inside) => {
+            (At::Front(mut rows, front), inside) => {
                 if let Err(ReadError::Gone) = inside {
                     rows.retain(|row| identity(row) != identity(&front));
                 }
                 // The list goes without it too.
                 self.lists(&rows, inside.ok().map(|its| its.subject), steps)
             }
-            (Some(At::Inside(place, row)), Ok(inside)) => {
+            (At::Inside(place, row), Ok(inside)) => {
                 if crate::app_skills::eligible(&row)
                     && in_front
                     && !self.looking.time_is_up()
@@ -1114,20 +1118,26 @@ impl Search {
                     return Then::Asks(Wants::AppSkills { row, name: None });
                 }
                 self.knows(place, &inside);
-                let (names, code) = (&mut self.names, &self.code);
-                let text = look(&row.app, &row.title, place, &inside, names, code);
+                let text = self.names.for_call(call).look(
+                    &row.app,
+                    &row.title,
+                    place,
+                    &inside,
+                    &self.code,
+                    &[],
+                );
                 let says = look_at(&row, "looked");
                 self.is_over(steps, &says, StepState::Done, String::new());
                 has_told(steps, &row);
                 self.ran(Outcome::Good(text))
             }
-            (Some(At::Inside(_, row)), Err(why)) => self.cannot_look(&row, why, steps),
-            (Some(At::Again(its, told)), Ok(inside)) => {
+            (At::Inside(_, row), Err(why)) => self.cannot_look(&row, why, steps),
+            (At::Again(its, told), Ok(inside)) => {
                 let why = self.titles.refused(its.place, Refused::Changed, &its.query);
                 self.knows(its.place, &inside);
                 self.not_found(&its, told, &why, steps)
             }
-            (Some(At::Again(its, _)), Err(why)) => self.cannot_look(&its.row, why, steps),
+            (At::Again(its, _), Err(why)) => self.cannot_look(&its.row, why, steps),
             _ => Then::Waits,
         }
     }
@@ -1180,15 +1190,10 @@ impl Search {
                 {
                     step.private_recipe = true;
                 }
-                let text = sumi_ai::look_with_skills(
-                    &row.app,
-                    &row.title,
-                    place,
-                    &inside,
-                    &mut self.names,
-                    &self.code,
-                    &listed,
-                );
+                let text = self
+                    .names
+                    .for_call(call)
+                    .look(&row.app, &row.title, place, &inside, &self.code, &listed);
                 self.is_over(
                     steps,
                     &look_at(row, "looked"),
@@ -1332,7 +1337,10 @@ impl Search {
             })
         });
         let listed: Vec<_> = listed.collect();
-        let text = list(&listed, &mut self.names, &self.code);
+        let Some(runs) = &self.runs else {
+            return Then::Waits;
+        };
+        let text = self.names.for_call(runs.number).list(&listed, &self.code);
         let s = if listed.len() == 1 { "" } else { "s" };
         let beside = format!("{} name{s}", listed.len());
         self.is_over(steps, LOOKED, StepState::Done, beside);

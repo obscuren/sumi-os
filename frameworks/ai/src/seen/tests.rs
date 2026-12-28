@@ -1221,3 +1221,33 @@ fn a_title_with_something_in_it_does_not_hide_that_others_are_missing() {
     let told = seen(&checked(s)).to_lowercase();
     assert!(told.contains("not all columns are given"), "{told}");
 }
+
+#[test]
+fn the_result_issued_only_names_in_complete_lines() {
+    let mut s = window((100..160).map(|id| Node {
+        value: Some("seen".repeat(250)),
+        ..node(id, Role::Text, "")
+    }));
+    s.nodes.extend(table(&THREE, 3));
+    let s = checked(s);
+    let mut ids = names();
+    let result = look("Print Shop", "Orders", 0, &s, &mut ids, &k7qd());
+    assert!(result.contains("… cut here"));
+    let target = Target {
+        window: 0,
+        spot: Spot {
+            node: TABLE,
+            key: None,
+        },
+    };
+    assert!(ids.of(target).is_none());
+    assert!(ids.target(&format!("{}1", tag())).is_none());
+    let later = ids
+        .for_call(2)
+        .look("Print Shop", "Orders", 0, &checked(orders()), &k7qd(), &[]);
+    let table = format!("{}1", tag());
+    assert!(later.contains(&format!("table {table} \"Orders\"")));
+    assert_eq!(ids.target(&table), None);
+    ids.sent(2, &later);
+    assert_eq!(ids.target(&table), Some(target));
+}

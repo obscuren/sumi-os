@@ -90,7 +90,7 @@ pub(crate) const CUT: &str = "… cut here";
 /// use sumi_ai::fake::Fake;
 /// use sumi_ai::{
 ///     About, Call, Code, Conversation, Ended, Listed, Looking, Models, Names, Next, Outcome, Piece, Request,
-///     Stop, To, Tools, list,
+///     Stop, To, Tools, Entry,
 /// };
 ///
 /// let code = Code::kept("K7QD").unwrap();
@@ -113,12 +113,18 @@ pub(crate) const CUT: &str = "… cut here";
 /// let ended = loop {
 ///     next = match next {
 ///         Next::Ask(conversation) => {
+///             for entry in conversation.entries() {
+///                 if let Entry::Result(number, text) = entry {
+///                     names.sent(number, text);
+///                 }
+///             }
 ///             let answer = models.ask(To::Default, &conversation, &Stop::new())?;
 ///             let nexts = answer.map(|piece| looking.heard(piece));
 ///             nexts.last().unwrap()
 ///         }
 ///         Next::Run { number, what: Request::Windows } => {
-///             looking.ran(number, Outcome::Good(list(&[orders], &mut names, &code)))
+///             let text = names.for_call(number).list(&[orders], &code);
+///             looking.ran(number, Outcome::Good(text))
 ///         }
 ///         Next::Over(ended) => break ended,
 ///         other => panic!("{other:?}"),
@@ -646,7 +652,7 @@ impl Looking {
     fn result(&mut self, number: u16, text: &str) {
         // First without the code and signs, as that changes its length: what goes out is cut and counted.
         let limit = MOST.saturating_sub(self.size).clamp(LEAST, RESULT);
-        let text = cut(&without_tool_signs(only_ours(text, &self.code)), limit);
+        let text = cut(&clean_result(text, &self.code), limit);
         self.size += text.len();
         self.results.push((number, text));
     }
@@ -825,6 +831,10 @@ pub(crate) fn hide_code(text: &str, code: &Code) -> String {
     code.without_spaced(text)
 }
 
+pub(crate) fn clean_result(text: &str, code: &Code) -> String {
+    without_tool_signs(only_ours(text, code))
+}
+
 /// A result with `…` for the code, but in the lines around its part. What is in a window was read after the
 /// code was drawn, so it can hold it by chance, or as one of many guesses.
 fn only_ours(text: &str, code: &Code) -> String {
@@ -906,18 +916,29 @@ impl fmt::Debug for Listed<'_> {
 /// A title that was read after the code was drawn can hold it. [`Looking`] takes it out of the result.
 #[must_use]
 pub fn list(windows: &[Listed<'_>], names: &mut Names, code: &Code) -> String {
-    let s = if windows.len() == 1 { "" } else { "s" };
-    let mut out = format!("{}{} window{s}\n", code.write(BEGIN), windows.len());
-    for window in windows {
-        let (title, app) = (short(window.title).0, short(window.app).0);
-        let target = Target::window(window.window);
-        let name = names.called(target, &[&title, &app]);
-        let front = if window.front { ", in front" } else { "" };
-        let selected = window.selected.map_or(String::new(), selected);
-        let (title, app) = (quoted(&title), quoted(&app));
-        out.extend([&name, " ", &title, " of ", &app, front, &selected, "\n"]);
+    names.direct().list(windows, code)
+}
+
+impl crate::ResultNames<'_> {
+    /// Like [crate::list], but reserve names until the model is sent the result of this call.
+    #[must_use]
+    pub fn list(mut self, windows: &[Listed<'_>], code: &Code) -> String {
+        let s = if windows.len() == 1 { "" } else { "s" };
+        let mut out = format!("{}{} window{s}\n", code.write(BEGIN), windows.len());
+        for window in windows {
+            let (title, app) = (short(window.title).0, short(window.app).0);
+            let target = Target::window(window.window);
+            let (name, binding) = self.reserve(target, &[&title, &app]);
+            self.record(out.len(), binding);
+            let front = if window.front { ", in front" } else { "" };
+            let selected = window.selected.map_or(String::new(), selected);
+            let (title, app) = (quoted(&title), quoted(&app));
+            out.extend([&name, " ", &title, " of ", &app, front, &selected, "\n"]);
+        }
+        out.push_str(code.write(END).trim_end());
+        self.finish(0, &out, &out, code);
+        out
     }
-    out + code.write(END).trim_end()
 }
 
 /// So many of the selected things have their names in a [`list`].
