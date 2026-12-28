@@ -63,6 +63,26 @@ impl Scene {
     pub(crate) fn select_one(&mut self, id: Id, row: Id) {
         self.select(id, |tree| tree.pick(id, row, Pick::Only));
     }
+    /// Open the row that was pressed twice, never a new lead or a replacement at that place.
+    pub(crate) fn open_row(&mut self, on: &seen::Element, row: Id) -> Result<()> {
+        // The second release can have just collapsed a selection. The new
+        // window can have removed the table, changed its binding or lost that row.
+        let dialog = self.controls.dialog;
+        if self.dirty.get() {
+            self.renew()?;
+        }
+        let id = on.id;
+        if !self.dirty.get()
+            && self.controls.dialog == dialog
+            && self.there(on)
+            && self.tree.is_picked(id, row)
+            && let Some(table) = self.controls.views[&id].table.as_ref()
+            && let Some(open) = table.on_open.as_ref()
+        {
+            open(row)
+        }
+        Ok(())
+    }
     /// Before a menu opens on a row: if it is selected, all that is selected stays, and else only
     /// this row is. Returns whether the row is still there.
     pub(crate) fn select_for_menu(&mut self, id: Id, row: Id) -> bool {

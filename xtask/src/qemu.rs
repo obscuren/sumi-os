@@ -756,6 +756,9 @@ pub enum Step<'a> {
     /// Send this command to the QEMU monitor (HMP) once the steps before it are met; the
     /// run needs a monitor socket. Consecutive commands go [`MONITOR_GAP`] apart.
     Monitor(&'a str),
+    /// Two complete primary clicks at the current pointer position. Ordinary monitor
+    /// commands would take at least 400 ms from one press to the next.
+    DoubleClick,
     /// Capture a fresh PPM. If requested, repeat only this command until
     /// the specified pixels match or the step or run deadline expires.
     Screendump {
@@ -1625,6 +1628,12 @@ impl<'a> Script<'a> {
     fn monitor_commands(&self) -> Option<Result<Vec<String>, String>> {
         match self.steps.get(self.next) {
             Some(Step::Monitor(command)) => Some(Ok(vec![command.to_string()])),
+            Some(Step::DoubleClick) => Some(Ok(vec![
+                "mouse_button 1".into(),
+                "mouse_button 0".into(),
+                "mouse_button 1".into(),
+                "mouse_button 0".into(),
+            ])),
             Some(Step::Screendump { capture, .. }) => {
                 Some(Ok(vec![format!("screendump {}", capture.display())]))
             }
@@ -1654,11 +1663,10 @@ impl<'a> Script<'a> {
     }
 
     /// How long after each command of the step [`Script::monitor_commands`] gave the next may
-    /// go: [`TYPE_GAP`] after a key of a `Type` step or the keys of a `Batch` step, else
-    /// [`MONITOR_GAP`].
+    /// go. A double click uses the same short gap as typing and batched keys.
     fn monitor_gap(&self) -> Duration {
         match self.steps.get(self.next) {
-            Some(Step::Type(_) | Step::Secret(_) | Step::Batch(_)) => TYPE_GAP,
+            Some(Step::Type(_) | Step::Secret(_) | Step::Batch(_) | Step::DoubleClick) => TYPE_GAP,
             _ => MONITOR_GAP,
         }
     }
@@ -2042,7 +2050,7 @@ fn run_script(
             let until = within.map_or(deadline, |(at, _, _)| at.min(deadline));
             for command in &commands {
                 let command = command.as_str();
-                // Each command its gap ([`MONITOR_GAP`], or [`TYPE_GAP`] for a typed key)
+                // Each command its gap (see `Script::monitor_gap`)
                 // after the last; none waits after itself, so a `NotWithin` step's clock starts
                 // as the last key goes. A key also waits for room in the keyboard.
                 next_send = keys.free_at(command, next_send.max(Instant::now()));
@@ -3972,6 +3980,25 @@ mod tests {
         let ran = run_watched(cmd, steps, &[], false, wait, Some(&path), &console, quiet);
         let _ = std::fs::remove_dir_all(&dir);
         (ran, rx.try_iter().collect())
+    }
+
+    #[test]
+    fn a_double_click_sends_two_complete_clicks_close_together() {
+        let steps = [Step::DoubleClick, Step::Monitor("mouse_move 1 1")];
+        let mut s = Script::new(&steps, &[], false);
+        assert_eq!(
+            s.monitor_commands().unwrap().unwrap(),
+            [
+                "mouse_button 1",
+                "mouse_button 0",
+                "mouse_button 1",
+                "mouse_button 0"
+            ]
+        );
+        assert!(s.monitor_gap() > Duration::ZERO);
+        assert!(s.monitor_gap() * 2 < Duration::from_millis(400));
+        s.sent();
+        assert_eq!(s.monitor_gap(), MONITOR_GAP);
     }
 
     #[test]

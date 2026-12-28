@@ -358,14 +358,17 @@ fn a_click_is_for_nothing_where_the_list_was_not_on_screen() {
         scene.update(300, 200, 1).unwrap();
         // The other list is there now, but nobody has seen it there.
         assert_eq!(scene.tree.hit(at.0, at.1), scene.id(101));
-        for seen in [false, true] {
-            if seen {
+        for (time_ns, acts) in [(1, false), (2, false), (1_000_000_000, true)] {
+            if time_ns > 1 {
                 show(&mut scene)
             }
-            let click = [1, 0].map(|down| event(BUTTON, button, down, at));
+            let click = [1, 0].map(|down| LocalInput {
+                time_ns,
+                ..event(BUTTON, button, down, at)
+            });
             receive(&mut scene, click.into());
-            assert_eq!(picked.get().len(), usize::from(seen), "{button}");
-            assert_eq!(scene.popup.is_some(), seen && button == 2);
+            assert_eq!(picked.get().len(), usize::from(acts), "{button}");
+            assert_eq!(scene.popup.is_some(), acts && button == 2);
         }
     }
 }

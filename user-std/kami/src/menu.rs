@@ -95,6 +95,7 @@ pub struct MenuRow {
 }
 struct Item {
     row: MenuRow,
+    command: Option<Command>,
     action: Option<Selection>,
     children: Vec<Item>,
 }
@@ -135,11 +136,39 @@ pub enum MenuKey {
     Escape,
     Type(char),
 }
-/// A place in an open menu: how deep it is in it, what is there, and the text of that.
-#[derive(PartialEq)]
-pub(crate) struct Spot(usize, Hit, String);
+/// A reopened menu can show the same text for another row or command.
+#[derive(Clone, PartialEq)]
+pub(crate) struct Spot {
+    source: Id,
+    responder: Id,
+    item: Option<Id>,
+    depth: usize,
+    hit: Hit,
+    label: String,
+    command: Option<Command>,
+    target: Option<Target>,
+}
+impl Spot {
+    /// The menu can cover an unrelated control. Keep the bindings of the controls
+    /// that supplied the menu and answer its command, even when their keys survive.
+    pub(crate) fn owners(&self, scene: &Scene) -> Vec<seen::Element> {
+        let responder = (self.responder != self.source).then_some(self.responder);
+        let widget = match self.target {
+            Some(Target::Widget(_, id)) if id != self.source && id != self.responder => Some(id),
+            _ => None,
+        };
+        [Some(self.source), responder, widget]
+            .into_iter()
+            .flatten()
+            .map(|id| scene.element(id))
+            .collect::<Option<Vec<_>>>()
+            .unwrap_or_default()
+    }
+}
 pub(crate) struct Popup {
     levels: Vec<Level>,
+    source: Id,
+    responder: Id,
     item: Option<Id>,
     pub(crate) anchor: (i32, i32),
     viewport: (u32, u32),
@@ -181,11 +210,20 @@ impl Popup {
     }
     fn spot(&self, x: i32, y: i32) -> Option<Spot> {
         let hit = self.hit(x, y)?;
-        let text = match hit {
-            Hit::Row(i) => self.level().items[i].row.label.clone(),
-            _ => String::new(),
+        let row = match hit {
+            Hit::Row(i) => Some(&self.level().items[i]),
+            _ => None,
         };
-        Some(Spot(self.levels.len(), hit, text))
+        Some(Spot {
+            source: self.source,
+            responder: self.responder,
+            item: self.item,
+            depth: self.levels.len(),
+            hit,
+            label: row.map(|i| i.row.label.clone()).unwrap_or_default(),
+            command: row.and_then(|i| i.command.clone()),
+            target: row.and_then(|i| i.action.as_ref()).map(Selection::target),
+        })
     }
     // Keep navigation separate from the item column, even in a one-row dialog.
     fn rail(&self) -> Vec<(Rect, Hit, &'static str)> {
@@ -390,8 +428,10 @@ impl Handler for Router<'_> {
         Outcome::Handled
     }
 }
-/// Stands for the `×` of any label in [`Scene::pressed_text`]. No element has this id.
-const CROSS: Id = 0;
+/// Maximum time between the two presses of a double click, in nanoseconds. Both must
+/// use the same mouse button without a modifier and differ by at most four pixels on
+/// each axis. A second press on a different element, row or column is ignored.
+pub const DOUBLE_CLICK_NS: u64 = 400_000_000;
 
 impl Scene {
     /// Only [`App::command`] takes a command that is [`exported`](Spec::exported), as a window
@@ -696,6 +736,10 @@ impl Scene {
                 }
             };
             rows.push(Item {
+                command: match entry {
+                    Entry::Item(c, _) => Some(c.clone()),
+                    _ => None,
+                },
                 row: MenuRow {
                     label,
                     shortcut,
@@ -749,6 +793,8 @@ impl Scene {
         self.held_second = None;
         self.popup = Some(Popup {
             levels: vec![Level::new(items)],
+            source,
+            responder: id,
             item,
             anchor,
             viewport: (self.size.0, self.size.1),
@@ -930,21 +976,13 @@ impl Scene {
             && far(held)
         {
             held.one = false;
-            self.pressed_text = None
+            held.open = false;
+            // Releasing inside a button can replace it. The next press at the
+            // original point must still be checked against the first target.
+            if let Some(first) = &mut self.first {
+                first.dragged = true;
+            }
         }
-    }
-    /// Whether this press on a text follows one at the same place so soon that it is for the word there.
-    /// A third one is a first one again. Without a time each is one of its own.
-    fn is_double_click(&mut self, id: Id, at: (i32, i32)) -> bool {
-        const SOON: u64 = 500_000_000;
-        let now = self.pressed.or(self.time);
-        let last = self.pressed_text.take().zip(now);
-        let twice = last.is_some_and(|((on, (x, y), time), now)| {
-            let near = x.abs_diff(at.0) <= 4 && y.abs_diff(at.1) <= 4;
-            on == id && near && now.checked_sub(time).is_some_and(|since| since <= SOON)
-        });
-        self.pressed_text = now.filter(|_| !twice).map(|now| (id, at, now));
-        twice
     }
     /// Tell the app how its split is divided now.
     pub(super) fn store_share(&self, id: Id) {
@@ -981,7 +1019,8 @@ impl Scene {
     ) -> Result<()> {
         self.place()?;
         let seen = self.look(x, y);
-        self.button(&seen, secondary, down, mods)
+        self.button(&seen, secondary, down, mods, self.time)?;
+        Ok(())
     }
     /// Click an element, a row or the name of a column that [`describe`](Self::describe) gave, as the
     /// first mouse button does it: in the middle of what is in view of it. So it is for what is there
@@ -1009,24 +1048,59 @@ impl Scene {
     /// # Ok::<(), kami::Error>(())
     /// ```
     pub fn click(&mut self, node: &semantics::Node, mods: u16) -> Result<()> {
+        self.click_at(node, mods, self.time)
+    }
+    /// Make two quick clicks at the same place in the description, as with [`click`](Self::click).
+    /// Both presses use the same point even if the first click changes the window. With no
+    /// modifier a double click on a table row calls [`View::on_open`] once. See [`Table::new`].
+    /// No clock is needed. This does not advance the time for [`View::only_after_seeing`].
+    pub fn double_click(&mut self, node: &semantics::Node, mods: u16) -> Result<()> {
+        self.first = None;
+        self.click_at(node, mods, Some(0))?;
+        self.renew()?;
+        self.click_at(node, mods, Some(0))
+    }
+    fn click_at(&mut self, node: &semantics::Node, mods: u16, time: Option<u64>) -> Result<()> {
         let r = node.bounds.ok_or(sumi_ui::Error::Inactive)?;
         let middle = |start: u32, size: u32| i32::try_from(start.saturating_add(size / 2));
         let (Ok(x), Ok(y)) = (middle(r.x, r.w), middle(r.y, r.h)) else {
             return Err(sumi_ui::Error::Invalid.into());
         };
-        self.pointer_with(x, y, false, true, mods)?;
-        self.pointer_with(x, y, false, false, mods)
+        for down in [true, false] {
+            self.place()?;
+            let seen = self.look(x, y);
+            self.button(&seen, false, down, mods, time)?;
+        }
+        Ok(())
     }
     /// A button went down or up at a point of the window that the person saw.
+    /// Returns true if the press was left out, so its proof must be left out too.
     pub(crate) fn button(
         &mut self,
         seen: &seen::Seen,
         secondary: bool,
         down: bool,
         mods: u16,
-    ) -> Result<()> {
+        time: Option<u64>,
+    ) -> Result<bool> {
         if self.closed {
-            return Ok(());
+            return Ok(false);
+        }
+        // The first click may have put up a dialog. Even a key that can be used
+        // anywhere in the window cannot carry the second click into that dialog.
+        if down && self.first.is_some() {
+            if self.dirty.get() {
+                self.renew()?
+            } else {
+                // A wheel event can leave layout due without changing app
+                // state. Check the original keys only after placing the tree.
+                self.place()?
+            }
+        }
+        let click = self.count_click(seen, secondary, down, mods, time);
+        if matches!(click, seen::Click::Ignore) {
+            self.cancel_press();
+            return Ok(true);
         }
         let (x, y) = seen.at;
         if down && !secondary {
@@ -1039,16 +1113,49 @@ impl Scene {
             if !secondary {
                 self.tree.release(x, y);
             }
-            return Ok(());
+            return Ok(false);
         }
         self.renew()?;
-        // A menu can have opened, closed or changed since. Then the release is for nothing too.
-        if down && self.spot(x, y) != seen.menu {
-            return Ok(());
+        // A menu or dialog can have opened, closed or changed since.
+        // Then the release is for nothing too.
+        if down && !seen.overlays_are_current(self) {
+            if let Some(first) = &mut self.first {
+                first.forget()
+            }
+            self.cancel_press();
+            return Ok(true);
         }
+        let twice = matches!(click, seen::Click::Double);
+        self.press_or_release(seen, secondary, down, mods, twice)?;
+        Ok(false)
+    }
+    /// A filtered press cannot finish a previous click or arm the next release.
+    pub(crate) fn cancel_press(&mut self) {
+        self.held = None;
+        self.held_second = None;
+        self.tree.let_go();
+        self.tree.unpress();
+        if let Some(menu) = &mut self.popup {
+            menu.pressed = None
+        }
+    }
+    fn press_or_release(
+        &mut self,
+        seen: &seen::Seen,
+        secondary: bool,
+        down: bool,
+        mods: u16,
+        twice: bool,
+    ) -> Result<()> {
+        let (x, y) = seen.at;
         if let Some(p) = &mut self.popup {
             let hit = p.hit(x, y);
             if down && hit.is_none() {
+                // This was a dismissal. A second press beside a newly
+                // opened menu is not for it or for the element behind it.
+                if let Some(first) = &mut self.first {
+                    first.forget()
+                }
                 self.dismiss();
                 return Ok(());
             }
@@ -1092,6 +1199,7 @@ impl Scene {
         }
         if down
             && !secondary
+            && seen.bar.is_none()
             && let Some(on) = seen.on.as_ref().filter(|on| self.there(on))
         {
             self.chose(on.id)
@@ -1113,6 +1221,8 @@ impl Scene {
                 return Ok(());
             }
             let on = &held.on.unnamed();
+            let dialog = self.controls.dialog;
+            let still_here = |scene: &Scene| scene.controls.dialog == dialog && scene.there(on);
             let id = on.id;
             let v = &self.controls.views[&id];
             if v.menu.is_none() {
@@ -1134,7 +1244,7 @@ impl Scene {
                 if !b.get().contains(&row) {
                     b.set(vec![row]);
                     self.renew()?;
-                    if !self.there(on) {
+                    if !still_here(self) {
                         return Ok(());
                     }
                 }
@@ -1149,7 +1259,7 @@ impl Scene {
                 }
                 item = Some(row);
                 self.renew()?;
-                if !self.there(on) {
+                if !still_here(self) {
                     return Ok(());
                 }
             }
@@ -1158,7 +1268,7 @@ impl Scene {
                 // What a drawing shows need not be in a `State`.
                 self.redraw = true;
                 self.renew()?;
-                if !self.there(on) {
+                if !still_here(self) {
                     return Ok(());
                 }
             }
@@ -1189,19 +1299,6 @@ impl Scene {
             if self.controls.views[&id].kind == Kind::MenuItem && self.focused().is_none() {
                 self.tree.focus(id)?
             }
-            // After a click on the `×` of a label something else is under the pointer, such as the next
-            // label. The second press of a double click is not for that.
-            let was_cross = self.pressed_text.is_some_and(|(on, ..)| on == CROSS);
-            if was_cross && self.is_double_click(CROSS, seen.at) {
-                self.tree.reset();
-                return Ok(());
-            }
-            if was_cross {
-                self.pressed_text = None
-            }
-            if self.controls.views[&id].kind == Kind::Remove {
-                self.is_double_click(CROSS, seen.at);
-            }
             self.held = self.hold(&seen.on, seen);
             let view = &self.controls.views[&id];
             if view.bar || view.toolbar.is_some() {
@@ -1220,7 +1317,6 @@ impl Scene {
                 seen.caret(&mut self.tree, id, false, &self.env)?
             }
             if let Some(on) = &seen.letter {
-                let twice = self.is_double_click(id, seen.at);
                 self.tree.press_text(id, on, mods & keys::SHIFT != 0, twice)
             }
             if let Some(held) = &self.held
@@ -1229,18 +1325,24 @@ impl Scene {
                 // The handler above can have changed the rows.
                 if self.dirty.get() {
                     self.renew()?;
-                    if !self.there(&on.clone().unnamed()) {
+                    if !self.there(&on.clone().unnamed()) || self.held.is_none() {
                         return Ok(());
                     }
                 }
                 let one = self.press_row(id, row, mods);
-                self.held.as_mut().unwrap().one = one
+                if let Some(held) = &mut self.held {
+                    held.one = one;
+                    held.open = twice
+                }
             }
         } else if let Some(held) = self.held.take() {
             let id = held.on.id;
             if !self.ends(&held, seen) || !self.holds(&held) {
                 self.tree.reset();
                 return Ok(());
+            }
+            if let Some(first) = &mut self.first {
+                first.released(&held, seen, &self.tree)
             }
             let v = &self.controls.views[&id];
             if v.bar || v.toolbar.is_some() {
@@ -1281,7 +1383,14 @@ impl Scene {
                 }
                 match held.spot {
                     Some(InTable::Column(column)) => self.sort(id, column),
-                    Some(InTable::Row(row)) if held.one => self.select_one(id, row),
+                    Some(InTable::Row(row)) => {
+                        if held.one {
+                            self.select_one(id, row)
+                        }
+                        if held.open && seen.released_on_row(&held) {
+                            self.open_row(&held.on, row)?
+                        }
+                    }
                     _ => {}
                 }
             }

@@ -2076,9 +2076,9 @@ next press, with a new focus, when the window is hidden or closed, when a drag
 uses the proof, when the app is ready to end, and with the proof, 2 seconds after
 the press. A press that Kami holds back behind a clipboard press opens nothing if
 another document, or a wish that the app or the session ends, comes while it
-waits. Three more kinds of press open nothing: one that is left out behind a lost
-paste (D7s), one that waited until there was a dialog that the person had not
-seen, and one that came while the app was ready to end. The proof of all these is
+waits. A press left out behind a lost paste (D7s), on a clipboard warning,
+before an unseen dialog or while the app was ready to end opens nothing.
+The same holds for a second press rejected under D7l. The proof of all these is
 for no other request either, neither then nor later, such as that of the release
 of a button that was pressed before the paste. A request that no input made, such
 as one from background work, opens nothing, also not at the next press.
@@ -2716,14 +2716,14 @@ does so at the release. Kami notes the row or the column that is at
 the point of each press before it handles any input of the batch, and finds
 it by its key. If it is not in the table at the press, or for the release
 at the release, nothing happens. A row goes by the picture on the screen,
-but the name of a column goes by the last layout. So like a button its press
-is safe only within one batch. Whoever shows a table without Kami has to ask
+but the name of a column goes by the last layout. Like a button, it uses the
+layout at the start of the batch for a fresh press. Whoever shows a table without Kami has to ask
 `table_at` before `press`: **convention**.
 A press that selects in a `Paragraph` is for the letters that the picture on the
 screen shows there. If the text has other bytes there by now, it selects
 nothing. After a dropped picture only the lines that it and the one before show
 at the same place count, and if there was none before it all of its lines do.
-The press on a button or another element is safe only within one batch. That is the
+A fresh press on a button or another element goes by the start of one batch. That is the
 input that Kami takes in before it draws again. A press is for the element
 that was at the point before the first input of the batch, wherever it is
 by then, or for nothing if it is gone or behind a dialog that has opened
@@ -2733,9 +2733,24 @@ button, a tab, a list, a table or a split is another one if it is bound to
 another state, also with a key. In a later batch a
 press is for what is at the point by then, also while the new picture is
 not on screen yet. That can take long if there is no memory for the
-picture. One exception: a press in a batch that had to wait for the clipboard
+picture. A press in a batch that had to wait for the clipboard
 (D7s) is for the element that was at the point, or the row that was on screen,
 when the batch came, or for nothing if that is gone.
+
+**A second press is for the same target or for nothing**, even across batches.
+Pair two presses of the same mouse button without modifiers, at most 400 ms
+apart by the desktop clock (`DOUBLE_CLICK_NS`) and at most 4 pixels apart on
+each axis. Keep the identity of the element, including its binding, and
+the particular row, column, menu, dialog or reference. A different target
+gets neither the press nor its focus. The bindings include the table's
+selection and sort order. A change of dialog cancels a pending click,
+even if the element keeps its window key. Check again if selection opens
+a dialog before acting on the release. A button can still take both clicks.
+On the same table row a completed primary double click calls `on_open`
+once with its key. A third press begins a new pair. After a press on a
+label's removal button the 500 ms guard still applies even to another
+press on the same button.
+
 An app can ask for more with an element where a press sends or deletes what the
 window shows. This goes for Return, Space and a click on that element. All other
 keys and text go on. With a version (`only_as_shown`) the press counts only if
@@ -2780,16 +2795,21 @@ beside it; `Tree::text_at` and `press_text` selecting.rs beside it, for the
 letters of a `Paragraph`; in Kami `draw` user-std/kami/src/runtime/draw.rs and `picture`
 auxiliary.rs beside it, the run loop user-std/kami/src/runtime.rs that calls
 `picture`,
-`Scene::look`, `there`, `hold`, `holds`, `ends` and `end_lost_click`
+`Scene::look`, `count_click`, `there`, `hold`, `holds`, `ends` and `end_lost_click`
 user-std/kami/src/seen.rs,
-`Scene::button` and `renew` menu.rs beside it, `Scene::press_row`
+`Scene::button` and `renew` menu.rs beside it, `Scene::press_row` and `open_row`
 tables.rs beside it, and `Scene::look_at` and `dispatch_seen` in the
 runtime.rs named before, with `Tree::look_at` pictures.rs. For what the app asks for:
 `Scene::as_shown`, `key_as_shown`, `element_as_shown`, `saw_all`, `saw_long`, `seen_at` and
 `focus_unseen` seen.rs, `Tree::saw` and `saw_whole` pictures.rs, and `Scene::update`
 user-std/kami/src/lib.rs, which tells of the focus. See
 [rows and clicks](internals/kami/rows-and-clicks.md).
-*Checked by:* `a_click_in_a_list_is_for_the_row_on_screen` (`sumi-ui` and
+*Checked by:* `a_double_click_opens_the_row_once`,
+`the_second_click_is_not_for_what_came_under_it`, `two_slow_clicks_open_nothing`,
+`ctrl_and_two_clicks_open_nothing`, `the_same_button_takes_two_quick_clicks`,
+`two_buttons_far_apart_take_two_quick_clicks` (Kami),
+`double_click_and_return_open_the_same_order` (Print Shop),
+`a_click_in_a_list_is_for_the_row_on_screen` (`sumi-ui` and
 `kami`), `a_click_counts_if_a_picture_comes_between_press_and_release`,
 `after_a_drop_only_a_row_that_did_not_move_is_sure`,
 `a_click_is_for_nothing_where_the_list_was_not_on_screen` (both),

@@ -740,6 +740,11 @@ impl Tree {
         let lead = lead.and_then(|key| t.find(key));
         lead.or_else(|| t.first_picked()).map(|at| t.rows.key(at))
     }
+    /// Whether a table still contains this row, regardless of selection or scroll position.
+    pub fn has_row(&self, id: Id, row: Id) -> bool {
+        let table = self.nodes.get(&id).and_then(|n| n.table.as_ref());
+        table.is_some_and(|t| t.find(row).is_some())
+    }
     /// Whether a row of a table is selected and still there.
     pub fn is_picked(&self, id: Id, row: Id) -> bool {
         let table = self.nodes.get(&id).and_then(|n| n.table.as_ref());

@@ -23,13 +23,14 @@ pub(crate) struct Element {
     pub label: Option<String>,
     command: Option<Command>,
     /// Where the app keeps whether a box is ticked, which choice or tab is the one, the selection of a
-    /// list or a table, and how a split is divided. A field with another text gets another id. These
-    /// hold on to the states: what the app let go of could otherwise give its address to a new one,
-    /// which would then pass for the same.
+    /// list or table, how a table is sorted and how a split is divided. A field with another text
+    /// gets another id. Keep the states alive so a new one cannot take a former one's address
+    /// and pass for the same.
     ticked: Option<Binding<bool>>,
     choice: Option<Binding<Id>>,
     selected: Option<Binding<Vec<Id>>>,
     picked: Option<Binding<Picked>>,
+    by: Option<Binding<Option<Sort>>>,
     share: Option<Binding<u16>>,
 }
 impl Element {
@@ -42,6 +43,7 @@ impl Element {
             choice: v.choice.clone(),
             selected: v.selected.clone(),
             picked: v.picked().cloned(),
+            by: v.table.as_ref().and_then(|table| table.by.clone()),
             share: v.share.clone(),
         }
     }
@@ -60,17 +62,27 @@ impl Element {
             && same(&self.choice, &v.choice)
             && same(&self.selected, &v.selected)
             && same(&self.picked, &v.picked().cloned())
+            && same(
+                &self.by,
+                &v.table.as_ref().and_then(|table| table.by.clone()),
+            )
             && same(&self.share, &v.share)
     }
 }
 /// What a person saw at the point where a mouse button went down or up.
 pub(crate) struct Seen {
     pub at: (i32, i32),
-    /// In the open menu.
+    /// A warning covered this point when the press arrived.
+    #[cfg(any(test, target_os = "sumi"))]
+    pub strip: bool,
+    dialog: Option<Id>,
     pub menu: Option<menu::Spot>,
+    menu_owners: Vec<Element>,
     pub on: Option<Element>,
     /// Where the point is in that element.
     pub within: (i32, i32),
+    /// In a list, the row there. In a table the row is part of `spot`.
+    row: Option<Id>,
     /// In a table, the row or the column there.
     pub spot: Option<InTable>,
     /// In a paragraph, the letter there.
@@ -88,7 +100,11 @@ impl Seen {
     pub fn nothing(at: (i32, i32)) -> Self {
         Self {
             at,
+            strip: true,
+            dialog: None,
+            row: None,
             menu: None,
+            menu_owners: Vec::new(),
             on: None,
             within: (0, 0),
             spot: None,
@@ -98,8 +114,37 @@ impl Seen {
             bar: None,
         }
     }
+    pub fn overlays_are_current(&self, scene: &Scene) -> bool {
+        self.dialog == scene.controls.dialog
+            && self.menu == scene.spot(self.at.0, self.at.1)
+            && (self.menu.is_none()
+                || !self.menu_owners.is_empty()
+                    && self.menu_owners.iter().all(|owner| scene.there(owner)))
+    }
+    /// Two presses from one batch saw the same picture. Check the particular
+    /// target again before giving the second press to its enclosing element.
+    /// row_at uses that picture and checks that the key still exists.
+    fn part_is_current(&self, scene: &Scene, id: Id) -> bool {
+        let row = || scene.tree.row_at(id, self.at.0, self.at.1);
+        if self.row.is_some() && self.row != row() {
+            return false;
+        }
+        match self.spot {
+            Some(InTable::Row(key)) => row() == Some(key),
+            Some(InTable::Column(key)) => scene.tree.name_place(id, key).is_some(),
+            None => self
+                .mark
+                .as_ref()
+                .is_none_or(|mark| scene.tree.has_text_mark(id, mark)),
+        }
+    }
     pub fn is_on(&self, element: &Element) -> bool {
         self.on.as_ref().is_some_and(|on| on.id == element.id)
+    }
+    /// Either release of a double click must stay on the pressed row.
+    /// A stationary pointer can see another row move underneath it.
+    pub(crate) fn released_on_row(&self, held: &Down) -> bool {
+        self.at == held.at || self.spot == held.spot
     }
     /// Put the caret at this point of a field. The field can be elsewhere by now.
     pub fn caret(&self, tree: &mut Tree, id: Id, keep: bool, env: &Environment) -> Result<()> {
@@ -108,6 +153,156 @@ impl Seen {
             tree.place_caret(id, x, keep, env)?
         }
         Ok(())
+    }
+}
+/// The first press of a possible pair. Keep the identity from before the batch, not a
+/// coordinate to look up after the first click has changed the window.
+pub(crate) struct First {
+    at: (i32, i32),
+    time: u64,
+    secondary: bool,
+    released: bool,
+    /// Motion cancels a row open or word selection, but a button can still act.
+    pub(crate) dragged: bool,
+    cross: bool,
+    dialog: Option<Id>,
+    popup: bool,
+    menu: Option<menu::Spot>,
+    menu_owners: Vec<Element>,
+    bar: bool,
+    on: Option<Element>,
+    row: Option<Id>,
+    spot: Option<InTable>,
+    mark: Option<sumi_ui::TextMark>,
+}
+impl First {
+    /// Called only after the release still matches the press, including
+    /// the element's bindings. A row can move away, but it must still exist.
+    pub(crate) fn released(&mut self, held: &Down, seen: &Seen, tree: &Tree) {
+        self.released = !self.secondary
+            && seen.is_on(&held.on)
+            && held.spot == self.spot
+            && seen.released_on_row(held)
+            && match held.spot {
+                Some(InTable::Row(row)) => tree.has_row(held.on.id, row),
+                _ => true,
+            };
+    }
+    /// A new document can reuse every key, and a new menu can cover the
+    /// same place. Keep the time and place but forget the old target.
+    pub(crate) fn forget(&mut self) {
+        self.on = None;
+        self.menu = None;
+        self.menu_owners.clear()
+    }
+}
+pub(crate) enum Click {
+    Single,
+    Double,
+    Ignore,
+}
+
+impl Scene {
+    /// Count presses by the desktop's clock, even when input has had to wait. After a
+    /// pair, also one whose second press is ignored, the next press starts a new pair.
+    pub(crate) fn count_click(
+        &mut self,
+        seen: &Seen,
+        secondary: bool,
+        down: bool,
+        mods: u16,
+        time: Option<u64>,
+    ) -> Click {
+        if !down {
+            return Click::Single;
+        }
+        let last = self.first.take();
+        let Some(time) = time else {
+            return Click::Single;
+        };
+        // Only a primary press grabs a divider. Its reach can overlap a child
+        // whose context menu is the target of the secondary button.
+        let bar = seen.bar.as_ref().filter(|_| !secondary);
+        // A popup owns outside presses too, even a press left out after
+        // a lost paste. Never remember the control behind it as the target.
+        // Escape earlier in this batch can already have closed the popup.
+        // Outside its rows, that press reaches the original control.
+        let popup = self.popup.is_some();
+        let on = bar
+            .or(seen.on.as_ref())
+            .filter(|_| !popup && seen.menu.is_none());
+        if let Some(first) = last
+            && first.secondary == secondary
+            && first.at.0.abs_diff(seen.at.0) <= 4
+            && first.at.1.abs_diff(seen.at.1) <= 4
+            && let Some(since) = time.checked_sub(first.time)
+        {
+            // Keep the older, longer protection against taking the next label too.
+            if first.cross && since <= 500_000_000 {
+                return Click::Ignore;
+            }
+            if mods == 0 && since <= DOUBLE_CLICK_NS {
+                let target = if first.menu.is_some() {
+                    // The view behind a popup need not be the one that opened it.
+                    !first.menu_owners.is_empty()
+                        && first.menu_owners.iter().all(|owner| self.there(owner))
+                        && seen.overlays_are_current(self)
+                } else {
+                    first.bar == bar.is_some()
+                        && first.on.as_ref().zip(on).is_some_and(|(a, b)| {
+                            if a.id != b.id || !self.there(a) || !self.there(b) {
+                                return false;
+                            }
+                            // A primary grab is for the divider itself. A
+                            // neighbouring list row can change within its reach.
+                            if first.bar {
+                                return self.tree.bar_at(seen.at.0, seen.at.1) == Some(b.id);
+                            }
+                            first.row == seen.row
+                                && first.spot == seen.spot
+                                && first.mark == seen.mark
+                                && seen.part_is_current(self, b.id)
+                        })
+                };
+                let same = target
+                    && first.dialog == seen.dialog
+                    && first.dialog == self.controls.dialog
+                    && first.popup == popup
+                    && first.menu == seen.menu;
+                return match (same, first.released && !first.dragged) {
+                    (false, _) => Click::Ignore,
+                    (true, false) => Click::Single,
+                    (true, true) => Click::Double,
+                };
+            }
+        }
+        let cross = !secondary
+            && on.is_some_and(|on| {
+                self.controls
+                    .views
+                    .get(&on.id)
+                    .is_some_and(|v| v.kind == Kind::Remove)
+            });
+        if mods == 0 || cross {
+            self.first = Some(Box::new(First {
+                at: seen.at,
+                time,
+                secondary,
+                released: false,
+                dragged: false,
+                cross,
+                dialog: seen.dialog,
+                popup,
+                menu: seen.menu.clone(),
+                menu_owners: seen.menu_owners.clone(),
+                bar: bar.is_some(),
+                on: on.cloned(),
+                row: seen.row,
+                spot: seen.spot,
+                mark: seen.mark.clone(),
+            }))
+        }
+        Click::Single
     }
 }
 /// What a person saw when a batch of input came. The window can be another one when it is its turn.
@@ -145,6 +340,8 @@ pub(crate) struct Down {
     /// The row is selected with others. They stay until the button goes up, as all of them could be
     /// dragged. If the pointer moves away first, they stay altogether.
     pub one: bool,
+    /// This is the second press on a row. A drag calls off the open.
+    pub open: bool,
     /// What had the focus. A command is for that.
     pub responder: Option<Id>,
     /// Whether it was on at the press, see [`Scene::is_on`].
@@ -239,9 +436,22 @@ impl Scene {
     pub(crate) fn look(&self, x: i32, y: i32) -> Seen {
         let element = |id| self.element(id);
         let on = self.tree.hit(x, y);
+        let menu = self.spot(x, y);
         Seen {
             at: (x, y),
-            menu: self.spot(x, y),
+            #[cfg(any(test, target_os = "sumi"))]
+            strip: false,
+            dialog: self.controls.dialog,
+            row: on
+                .filter(|id| {
+                    self.controls
+                        .views
+                        .get(id)
+                        .is_some_and(|v| v.selected.is_some())
+                })
+                .and_then(|id| self.tree.row_at(id, x, y)),
+            menu_owners: menu.as_ref().map(|m| m.owners(self)).unwrap_or_default(),
+            menu,
             place: on.and_then(|id| self.click_place(id, x, y)),
             within: on
                 .and_then(|id| self.tree.local_point(id, x, y))
@@ -363,6 +573,7 @@ impl Scene {
             mark: seen.mark.clone(),
             place: seen.place,
             one: false,
+            open: false,
             on,
             at: seen.at,
             responder: self.focused(),

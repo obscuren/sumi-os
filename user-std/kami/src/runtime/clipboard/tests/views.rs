@@ -59,6 +59,9 @@ impl Opens {
         Self::of(crate::WindowRequest::default())
     }
     fn of(request: crate::WindowRequest) -> Self {
+        Self::with_menu(request, false)
+    }
+    fn with_menu(request: crate::WindowRequest, group: bool) -> Self {
         let asked = Rc::new(Cell::new(0));
         let dialog = Rc::new(RefCell::new(None::<State<bool>>));
         let parts = (request.clone(), asked.clone(), dialog.clone());
@@ -79,9 +82,15 @@ impl Opens {
             let view = Button::new("New View", open()).key(VIEW);
             let other = Button::new("Other", || ()).key(OTHER);
             let ask = open();
-            let more = Button::menu("More", |m| m.command(command()))
-                .on_command(command(), |_| true, move |_| ask())
-                .key(MORE);
+            let more = Button::menu("More", move |m| {
+                if group {
+                    m.submenu("New View", |sub| sub.command(command()))
+                } else {
+                    m.command(command())
+                }
+            })
+            .on_command(command(), |_| true, move |_| ask())
+            .key(MORE);
             let saves = saves.clone();
             let save = Button::new("Save", move || {
                 if let Some(save) = &*saves.borrow() {
@@ -317,6 +326,22 @@ fn a_view_opens_for_an_entry_of_a_menu() {
     assert_eq!(o.seen(), (1, 1));
     assert_eq!(o.opened.last(), o.proofs.last());
 }
+#[test]
+fn a_second_press_on_a_menu_group_cannot_prove_a_window_request() {
+    let mut o = Opens::with_menu(crate::WindowRequest::default(), true);
+    o.go();
+    o.keys(&[TAB, TAB, MENU]);
+    let r = o.rig.scene.popup.as_ref().unwrap().geometry();
+    let tap = || [1, 0].map(|down| event(BUTTON, 1, down, (r.x + 5, r.y + 5)));
+    o.input([tap(), tap()].concat());
+    assert_eq!(o.rig.scene.menu_path(), ["New View"]);
+    o.asks(Left::Nothing);
+    assert_eq!(o.seen(), (0, 0));
+    o.key(RETURN);
+    assert_eq!(o.seen(), (1, 1));
+    assert_eq!(o.opened.last(), o.proofs.last());
+}
+
 /// The second button is pressed before the window has done anything about the first one.
 #[test]
 fn two_buttons_quickly_after_each_other_open_one_view() {

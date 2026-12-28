@@ -377,6 +377,7 @@ fn a_password_that_was_left_holds_nothing_back() {
     rig.types("d");
     rig.secret.set(true);
     rig.show();
+    rig.later(401);
     rig.click(SECRET);
     rig.types("ef");
     assert_eq!(rig.secret_text(), "ef");
@@ -816,6 +817,7 @@ fn a_new_password_is_not_the_one_that_took_the_return() {
         rig.secret.set(there);
         rig.show()
     }
+    rig.later(401);
     rig.click(SECRET);
     rig.secret.set(false);
     rig.show();
@@ -1323,9 +1325,15 @@ fn a_click_or_tab_to_a_list_or_a_button_is_a_choice_too() {
         assert_eq!(row.get(), [from + step])
     }
     gone(&mut rig);
+    // Send took the place of the password. A quick second click is not for it.
+    rig.click(SEND);
+    rig.key(RETURN);
+    assert_eq!(sent.get(), 0);
+    rig.later(401);
     rig.click(SEND);
     rig.key(RETURN);
     assert_eq!(sent.replace(0), 2);
+    rig.later(401);
     gone(&mut rig);
     rig.key(RETURN);
     assert_eq!(sent.get(), 0);
@@ -1572,6 +1580,9 @@ fn every_letter_lands_where_the_person_typed_or_nowhere() {
                     let from = dice.one(&[TALK, SECRET, SECRET]);
                     story.push(format!("from {from} to the area"));
                     picture(&mut rig, &mut person);
+                    if from == SECRET {
+                        rig.later(401)
+                    }
                     if from == SECRET && rig.click(SECRET) {
                         person.chooses();
                         (person.field, person.on) = (Some(SECRET), On::Field);
@@ -1599,8 +1610,9 @@ fn every_letter_lands_where_the_person_typed_or_nowhere() {
                 0 | 1 => {
                     let to = dice.one(&[TALK, TALK, ASKS, OTHER, SEND, SECRET, SECRET, INNER]);
                     story.push(format!("click {to}"));
-                    // The person clicks on what they see.
+                    // The model gives each choice a click of its own, outside a double click.
                     picture(&mut rig, &mut person);
+                    rig.later(401);
                     if !rig.click(to) {
                         continue;
                     }

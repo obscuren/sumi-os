@@ -35,6 +35,10 @@ fn ctrl(code: u16) -> LocalInput {
 fn click(at: (i32, i32)) -> [LocalInput; 2] {
     [1, 0].map(|down| event(BUTTON, 1, down, at))
 }
+fn tap(at: (i32, i32), time_ns: u64) -> [LocalInput; 2] {
+    click(at).map(|e| LocalInput { time_ns, ..e })
+}
+
 fn at(scene: &Scene, key: Id) -> (i32, i32) {
     let r = scene.tree.bounds(scene.id(key).unwrap()).unwrap();
     (r.x + 5, r.y + 5)
@@ -546,8 +550,8 @@ fn a_click_can_change_its_own_element() {
             .context_menu(|m| m.command(Command::Save))
     });
     show(&mut scene);
-    for opens in [false, true] {
-        let events = [1, 0].map(|down| event(BUTTON, 2, down, (5, 5)));
+    for (time_ns, opens) in [(1, false), (2, false), (1_000_000_000, true)] {
+        let events = tap((5, 5), time_ns).map(|e| LocalInput { code: 2, ..e });
         receive(&mut scene, events.to_vec());
         assert_eq!(scene.popup.is_some(), opens);
         show(&mut scene)
@@ -615,7 +619,11 @@ fn a_menu_that_nobody_has_seen_takes_no_click() {
     assert!(log.take().is_empty());
     assert!(scene.popup.is_some());
     show(&mut scene);
-    receive(&mut scene, click(first).to_vec());
+    // The second click would be on a new menu row. A later one works.
+    receive(&mut scene, tap(first, 2).to_vec());
+    assert!(log.take().is_empty());
+    assert!(scene.popup.is_some());
+    receive(&mut scene, tap(first, 1_000_000_000).to_vec());
     assert_eq!(log.take(), ["Open"]);
     assert!(scene.popup.is_none());
     // A click beside an open menu closes it, and the next one is for the button there.
@@ -747,9 +755,10 @@ fn a_menu_row_is_the_one_that_was_seen() {
             if changes {
                 events.push(key(DOWN))
             }
-            events.extend(click(bar));
+            // This click opens a menu of its own, after the first one was dismissed.
+            events.extend(tap(bar, 1_000_000_000));
             // Either button chooses in a menu.
-            events.extend([1, 0].map(|down| event(BUTTON, button, down, first)));
+            events.extend(tap(first, 1_000_000_001).map(|e| LocalInput { code: button, ..e }));
             receive(&mut scene, events);
             assert_eq!(scene.popup.is_some(), changes);
             let expected = if changes { &[][..] } else { &["Open"] };
@@ -779,7 +788,9 @@ fn a_row_of_a_group_is_not_the_one_beside_it() {
     let labels = |scene: &Scene| Vec::from_iter(scene.menu_rows().into_iter().map(|r| r.label));
     let group = labels(&scene);
     // The second click was made for the group too.
-    receive(&mut scene, [click(first), click(first)].concat());
+    let events = [click(first), click(first)].concat();
+    let look = scene.look_at(&events);
+    assert!(scene.dispatch_seen(events, vec![], look).unwrap().left_out);
     assert_eq!(scene.menu_path(), ["Open"]);
     assert_eq!(labels(&scene).len(), group.len());
     assert!(log.take().is_empty());
@@ -1804,8 +1815,10 @@ impl Shop {
                         });
                         shop.table.replace(rows.clone());
                         let picked = shop.picked.borrow().binding();
+                        let opened = shop.log.clone();
                         Table::new(columns.collect(), Rc::new(Numbers(rows)), picked)
                             .sorted(shop.by.binding())
+                            .on_open(move |row| opened.borrow_mut().push(format!("Opened {row}")))
                             .context_menu(|m| m.command(Command::Copy))
                             .on_command(Command::Copy, |row| row.is_some(), {
                                 let copies =
@@ -1882,6 +1895,7 @@ fn fast_input_does_the_same_as_slow_input() {
     // How many clicks were the same, how many came where something else is by now, and how many of
     // those opened a menu or were behind a dialog by now.
     let mut clicks = [0; 4];
+    let mut doubles = 0;
     for seed in 1_u64..=seeds {
         let mut dice = Dice(seed.wrapping_mul(0x2545_f491_4f6c_dd1d));
         let start = dice.below(5) as u64;
@@ -1968,6 +1982,16 @@ fn fast_input_does_the_same_as_slow_input() {
                     step
                 }
             };
+            // Keep each press and release together and let a picture come between the
+            // two clicks in the slow run. Both buttons can meet a replacement this way.
+            if step.len() == 2
+                && step[0].0.kind == BUTTON
+                && step[0].0.mods == 0
+                && (seed + steps.len() as u64).is_multiple_of(3)
+            {
+                steps.push(step.clone());
+                doubles += 1
+            }
             steps.push(step)
         }
         let send = |scene: &mut Scene, events: &[(LocalInput, Option<(u8, &str)>)]| {
@@ -2132,7 +2156,7 @@ fn fast_input_does_the_same_as_slow_input() {
     }
     let least = seeds as usize / 2;
     assert!(clicks[0] > least && clicks[1] > least / 4, "{clicks:?}");
-    assert!(clicks[3] > 0, "{clicks:?}")
+    assert!(clicks[3] > 0 && doubles > 0, "{clicks:?}, {doubles}")
 }
 /// What a handler holds is what the input before it left, however fast it came.
 #[test]

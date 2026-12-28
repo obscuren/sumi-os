@@ -15,7 +15,7 @@ mod seen;
 mod state;
 mod tables;
 mod view;
-pub use menu::{Menu, MenuKey, MenuRow};
+pub use menu::{DOUBLE_CLICK_NS, Menu, MenuKey, MenuRow};
 pub use runtime::line::Line;
 pub use runtime::sheet::{At, Sheet};
 pub use runtime::{
@@ -287,9 +287,8 @@ pub struct Scene {
     pointer: Option<(i32, i32)>,
     /// The mark whose app has heard `Touch::Over` last, and no `Touch::Out` yet.
     touched: Option<marks::Touched>,
-    /// Where and when the last press on a text or on the `×` of a label ([`menu::CROSS`]) was, for a double
-    /// click.
-    pressed_text: Option<(Id, (i32, i32), u64)>,
+    /// What a second press nearby would be for.
+    first: Option<Box<seen::First>>,
     /// A click on what has the focus has just changed what the window shows. The next update is the one
     /// that shows what became of it, and then this is over.
     clicked: bool,
@@ -351,7 +350,7 @@ impl Scene {
             held_second: None,
             pointer: None,
             touched: None,
-            pressed_text: None,
+            first: None,
             clicked: false,
             since: BTreeMap::new(),
             pressed: None,
@@ -580,6 +579,14 @@ impl Scene {
                 self.title = title;
                 self.title_changed = true;
             }
+            if self.controls.dialog != controls.dialog {
+                // A window key can keep the same table and focus in a new
+                // dialog. No pending click follows it, even if it moves back.
+                self.cancel_press();
+                if let Some(first) = &mut self.first {
+                    first.forget()
+                }
+            }
             self.controls = controls;
             self.dirty = dirty;
             self.typed = false;
@@ -681,7 +688,8 @@ impl Scene {
     /// Says what time it is, from any beginning, to a scene that no desktop shows. What is painted from
     /// now on is on the screen at this time, and what is pressed is pressed then.
     /// [`only_after_seeing`](View::only_after_seeing) needs it, and so does what is typed after a
-    /// [`Password`] went away. In a window the desktop says it.
+    /// [`Password`] went away. Without a time clicks are separate unless you use
+    /// [`double_click`](Self::double_click). In a window the desktop says it.
     pub fn set_time(&mut self, now: Duration) {
         self.time = Some(u64::try_from(now.as_nanos()).unwrap_or(u64::MAX))
     }
@@ -783,6 +791,9 @@ impl Scene {
         Ok(())
     }
     pub fn cancel(&mut self) {
+        if let Some(first) = &mut self.first {
+            first.forget()
+        }
         // The release may go to another window.
         self.tree.let_go();
         #[cfg(any(test, target_os = "sumi"))]

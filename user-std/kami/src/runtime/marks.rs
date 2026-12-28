@@ -63,6 +63,31 @@ fn button(down: i32, at: (i32, i32)) -> LocalInput {
 }
 
 #[test]
+fn a_second_press_cannot_follow_a_reference_that_changed_in_one_batch() {
+    let number = State::new(1);
+    let shown = number.clone();
+    let mut scene = Scene::new(move |_| {
+        let text = Rich {
+            text: TEXT.into(),
+            spans: [part("Order 1042", shown.get())].into(),
+        };
+        let next = shown.clone();
+        Paragraph::rich(text).key(1).on_mark(move |_, touch| {
+            if touch == Touch::Press {
+                next.set(2);
+            }
+        })
+    });
+    show(&mut scene);
+    let at = on(&scene, 1);
+    let events = [1, 0, 1, 0].map(|down| button(down, at)).to_vec();
+    let look = scene.look_at(&events);
+    let last = scene.dispatch_seen(events, vec![], look).unwrap();
+    assert_eq!(number.get(), 2);
+    assert!(last.left_out);
+}
+
+#[test]
 fn a_copy_has_no_number() {
     let (mut scene, _) = shown();
     let id = scene.id(1).unwrap();
@@ -311,14 +336,14 @@ fn a_click_is_for_the_version_that_was_shown() {
     receive(&mut scene, vec![button(1, one), button(0, one)]);
     assert_eq!(presses(&said), 1);
     // It changes while the button is down.
-    scene.pressed_text = None;
+    scene.first = None;
     receive(&mut scene, vec![button(1, one)]);
     version.set(2);
     show(&mut scene);
     receive(&mut scene, vec![button(0, one)]);
     assert_eq!(presses(&said), 0);
     // Seeing the first version again does not restore a click that was called off.
-    scene.pressed_text = None;
+    scene.first = None;
     receive(&mut scene, vec![button(1, one)]);
     version.set(1);
     show(&mut scene);
@@ -328,12 +353,12 @@ fn a_click_is_for_the_version_that_was_shown() {
     assert_eq!(presses(&said), 0);
     // It has changed, and no picture shows that yet.
     version.set(3);
-    scene.pressed_text = None;
+    scene.first = None;
     receive(&mut scene, vec![button(1, one), button(0, one)]);
     assert_eq!(presses(&said), 0);
     show(&mut scene);
     // Else it would be a double click, which selects the word.
-    scene.pressed_text = None;
+    scene.first = None;
     receive(&mut scene, vec![button(1, one), button(0, one)]);
     assert_eq!(presses(&said), 1);
     // The same version check applies to Return and Space before a new picture.

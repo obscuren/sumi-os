@@ -11531,6 +11531,7 @@ mod tests {
                 }
                 Step::Ends { .. }
                 | Step::Monitor(_)
+                | Step::DoubleClick
                 | Step::Screendump { .. }
                 | Step::Type(_)
                 | Step::Secret(_)

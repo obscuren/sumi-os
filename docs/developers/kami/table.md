@@ -19,6 +19,7 @@ sources:
   - user-std/kami/src/runtime/finding.rs
   - user-std/kami/src/runtime/finding/tests.rs
   - user-std/kami/src/runtime/batches/tables.rs
+  - user-std/kami/src/runtime/batches/twice.rs
   - user-std/kami/tests/tables.rs
   - user-std/kami/examples/keypress.rs
   - user-std/sumi-ui/src/table.rs
@@ -421,8 +422,12 @@ the table too, as the row that it is for is always selected.
 else the first selected one. That row is always in the table, but need not be selected. It is not
 called for a key that is held, or with Ctrl or Shift.
 
-Take `Command::Open` too, for the menu and for Ctrl+O. **A double click does not open a row yet.**
-It only selects the row.
+**A double click opens the row once.** The first click selects the row. At the second
+release Kami calls the same handler with its key. If another row moves under the
+pointer between clicks, it gets neither the selection nor the open. See
+[what counts as a pair](clicks-and-keys.md#give-each-row-a-key). In a test, use
+`scene.double_click(&row, 0)?` with the row from the window description.
+Take `Command::Open` too, for the menu and for Ctrl+O.
 
 ## What people can do
 
@@ -431,6 +436,7 @@ You need no code for this.
 | Input | What happens |
 | --- | --- |
 | Click on a row | Selects it, and no other |
+| Double click on a row | Selects it and calls `on_open` once if set |
 | **Ctrl** and a click | Adds the row, or takes it out |
 | **Shift** and a click | Selects all between the `anchor` and this row |
 | Right button on a row | Opens the menu, if you gave one. If the row was not selected, it is now, and no other |
@@ -455,8 +461,8 @@ If your app hides the row in answer to the right click, or selects another one i
 so that people see where they are. It is the same after sorting and for a row that your app selects.
 There are three exceptions:
 
-- A click moves the table only as far as it must. Otherwise the row would go away from under the
-  pointer, and a second click would be for another one.
+- A click moves the table only as far as it must. Otherwise the row could move away from
+  under the pointer before the second press.
 - A table with room for fewer than three rows shows only the row itself.
 - If the table stands in a `Scroll`, that area moves only until the row itself is in view.
 

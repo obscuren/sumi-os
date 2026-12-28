@@ -583,10 +583,15 @@ fn a_box_or_a_choice_of_another_order_is_not_the_one_that_was_pressed() {
         }
         receive(&mut scene, vec![release.clone()]);
         assert_eq!(done(), (days == 0, days), "{what} {keys} {late}");
-        // The next click is for the order that is there now.
+        // A second press is not for the replacement. A later click is.
         if days > 0 {
             show(&mut scene);
-            receive(&mut scene, vec![press, release]);
+            receive(&mut scene, vec![press.clone(), release.clone()]);
+            assert_eq!(done(), (false, days), "{what} {keys} {late}");
+            receive(
+                &mut scene,
+                tap(press.position.unwrap(), 1_000_000_000).to_vec(),
+            );
             assert_eq!(done(), (true, days), "{what} {keys} {late}")
         }
     }
@@ -981,7 +986,8 @@ fn a_click_acts_by_the_rule_whatever_changes() {
             (r.x..r.x + r.w as i32).contains(&x) && (r.y..r.y + r.h as i32).contains(&y)
         };
         let mut story = vec![];
-        for _ in 0..12 {
+        // The model here is for single clicks, a second apart.
+        for second in 1..=12 {
             let lines = shown.get();
             // The changes before were each in a picture by now.
             show_at(&mut scene, LOW);
@@ -991,7 +997,11 @@ fn a_click_acts_by_the_rule_whatever_changes() {
                 continue;
             }
             let from = (r.x + 5, r.y + r.h as i32 / 2);
-            receive(&mut scene, vec![event(BUTTON, 1, 1, from)]);
+            let click = |down, at| LocalInput {
+                time_ns: second * 1_000_000_000,
+                ..event(BUTTON, 1, down, at)
+            };
+            receive(&mut scene, vec![click(1, from)]);
             let mut held = (lines[at].what != What::Text).then(|| Held {
                 on: boxes[lines[at].of].get(),
                 line: lines[at].clone(),
@@ -1072,7 +1082,7 @@ fn a_click_acts_by_the_rule_whatever_changes() {
             let on_it = on_it && !open;
             let at = held.as_ref().and_then(same);
             let before = Vec::from_iter(boxes.iter().map(State::get));
-            receive(&mut scene, vec![event(BUTTON, 1, 0, to)]);
+            receive(&mut scene, vec![click(0, to)]);
             // The boxes that it turned over, and the buttons.
             let turned = (0..before.len()).filter(|of| boxes[*of].get() != before[*of]);
             let done = Vec::from_iter(turned.chain(log.take()));

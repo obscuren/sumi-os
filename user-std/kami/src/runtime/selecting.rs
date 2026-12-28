@@ -276,10 +276,10 @@ fn a_form_gets_no_more_tab_stops() {
     assert_eq!(stops(&mut scene), right);
 }
 
-/// Within half a second and at the same place a second click is for a word.
+/// Within the double-click time and at the same place a second click is for a word.
 #[test]
 fn a_double_click_is_two_soon_after_each_other() {
-    const SOON: u64 = 500_000_000;
+    const SOON: u64 = DOUBLE_CLICK_NS;
     let at = TEXT.find("North").unwrap() + 2;
     for (wait, by, word) in [
         (SOON, 0, true),
@@ -721,8 +721,12 @@ fn a_double_click_is_in_one_text() {
         let second = scene.id(2).unwrap();
         let place = scene.tree.bounds(second).unwrap();
         let at = (4, place.y + 2);
-        let before = if same { second } else { second + 1 };
-        scene.pressed_text = Some((before, at, 5));
+        let first = if same { at } else { (at.0, place.y - 1) };
+        let down = LocalInput {
+            time_ns: 5,
+            ..button(1, first)
+        };
+        receive(&mut scene, vec![down, button(0, first)]);
         let e = LocalInput {
             time_ns: 6,
             ..button(1, at)

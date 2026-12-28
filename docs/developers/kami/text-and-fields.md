@@ -116,7 +116,7 @@ fn a_selection_is_for_its_letters() {
 | Drag | Selects from the letter where the button went down |
 | Drag out of the view | Selects on and scrolls. Further away it goes faster. It goes on only while the pointer moves |
 | Click | Gives the text the focus and selects nothing |
-| Double click | Selects a word. A drag from there selects whole words |
+| [Double click](clicks-and-keys.md#give-each-row-a-key) within 400 ms | Selects a word. A drag from there selects whole words |
 | **Shift** and a click | Moves the end of the selection there |
 | Click with the right button | Opens a menu with Copy and Select All. What is selected under the pointer stays selected |
 | **Shift** and **Left**, **Right**, **Up**, **Down**, **Home**, **End**, **Page Up** or **Page Down** | Moves the end of the selection by a letter, a line or a page, or to an end of the line |
@@ -399,7 +399,7 @@ fn one_backspace_too_many_removes_nothing() {
 | --- | --- |
 | Click on a label | It gets the focus, and `press` runs |
 | Click on its `×` | `remove` runs, and the field has the focus |
-| Second press of a double click on a `×` | Nothing, whatever is under the pointer by then |
+| Another primary press within 500 ms of pressing a `×`, at most 4 pixels away on each axis | Nothing, even if the next label moved there. This guard lasts longer than the usual 400 ms for a double click |
 | **Left** or **Backspace** at the start of the text | The last label gets the focus. A held Backspace stops at the start of the text |
 | **Left**, **Right** on a label | To the next one. Right on the last label goes back to the text |
 | **End** on a label | To the end of the text |

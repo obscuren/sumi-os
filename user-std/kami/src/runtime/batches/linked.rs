@@ -200,9 +200,10 @@ fn linked_tables_give_the_app_no_row_that_is_gone() {
             let seen: Vec<_> = events.iter().map(look).collect();
             for (e, seen) in events.iter().zip(&seen) {
                 match seen {
-                    Some(seen) => slow
-                        .button(seen, e.code == 2, e.value != 0, e.mods)
-                        .unwrap(),
+                    Some(seen) => {
+                        slow.button(seen, e.code == 2, e.value != 0, e.mods, Some(e.time_ns))
+                            .unwrap();
+                    }
                     None => slow.key(e.code, e.mods, false),
                 }
                 slow.renew().unwrap();

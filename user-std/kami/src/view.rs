@@ -795,8 +795,9 @@ impl View {
         self.parts("on_sort").on_sort = Some(Box::new(sort));
         self
     }
-    /// What Return does on a row of a table, such as opening the file. It gets the row that the keys
-    /// go on from, which is always one that is there. That row need not be selected.
+    /// Open a row of a table by Return or a double click. Return gives the row the keys go
+    /// on from, which need not be selected. A double click gives the key of the row that was
+    /// pressed twice. The row must still be there when the second click ends.
     ///
     /// On the name of a column Return sorts, so this is not called then. If the table has an
     /// [`on_key`](Self::on_key) that returns true for Return on a row, that comes first. If each time
@@ -896,7 +897,7 @@ impl Table {
     /// what was selected.
     ///
     /// If several rows are selected, a click on one of them leaves only that one when the button goes
-    /// up. [`on_open`](View::on_open) is for Return on a row.
+    /// up. Return or a double click opens a row if it has an [`on_open`](View::on_open) handler.
     ///
     /// Which columns there are, and in which order, can change at any time. With more than
     /// [`COLUMNS`](crate::table::COLUMNS) of them, or two with the same key, [`Scene::update`]
@@ -948,7 +949,10 @@ impl Table {
     /// }));
     /// let (picked, by) = (State::new(Picked::default()), State::new(None));
     /// let (shown, selection) = (orders.clone(), picked.clone());
+    /// let opened = State::new(None);
+    /// let last = opened.clone();
     /// let mut scene = Scene::new(move |_| {
+    ///     let last = last.clone();
     ///     let customer = TableColumn {
     ///         width: 80,
     ///         sorts: true,
@@ -966,6 +970,7 @@ impl Table {
     ///         .label("Orders")
     ///         .sorted(by.binding())
     ///         .on_sort(move |by| orders.update(|all| Rc::make_mut(all).sort(by)))
+    ///         .on_open(move |row| last.set(Some(row)))
     ///         .autofocus(true)
     /// });
     /// scene.update(300, 200, 1)?;
@@ -975,6 +980,11 @@ impl Table {
     /// scene.pointer(20, 5, false, true)?;
     /// scene.pointer(20, 5, false, false)?;
     /// assert_eq!(orders.get().key(0), 1043);
+    /// use kami::semantics::{Role, Surface};
+    /// let window = scene.describe(Surface { session: 1, generation: 1, window: 1 })?;
+    /// let first = window.nodes.iter().find(|node| node.role == Role::Row).unwrap();
+    /// scene.double_click(first, 0)?;
+    /// assert_eq!(opened.get(), Some(1043));
     /// # Ok::<(), kami::Error>(())
     /// ```
     pub fn new(columns: Vec<TableColumn>, rows: Rc<dyn Rows>, picked: Binding<Picked>) -> View {

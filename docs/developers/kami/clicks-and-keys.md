@@ -18,6 +18,7 @@ sources:
   - user-std/kami/src/runtime/batches/clicks.rs
   - user-std/kami/src/runtime/batches/dialogs.rs
   - user-std/kami/src/runtime/batches/shown.rs
+  - user-std/kami/src/runtime/batches/twice.rs
   - user-std/kami/src/runtime/clipboard.rs
   - user-std/kami/src/runtime/clipboard/tests.rs
   - user-std/kami/src/runtime/clipboard/tests/cuts.rs
@@ -70,9 +71,10 @@ picture. Kami makes the window anew before each of them, if a state changed. So:
   the window and not disabled. If it has moved, the person can let go on it or where it was, unless
   something else to press is there by then. Without a key, a button of another row with the same name
   passes for it. So **a button that deletes needs a key**, see [Give each row a
-  key](#give-each-row-a-key). There are three exceptions. The click is lost if the person
-  or the desktop changes only the size of the window meanwhile. A button for a command or with a
-  menu does nothing if the focus moves, also if your app moves it. And a button with `.only_as_shown(...)`
+  key](#give-each-row-a-key). Opening, closing or switching dialogs cancels a pending click.
+  The click is also lost if the person or the desktop changes only the size of the window
+  meanwhile. A button for a command or with a menu does nothing if the focus moves,
+  also if your app moves it. A button with `.only_as_shown(...)`
   does nothing [if its version changes](#count-a-press-only-for-what-the-person-saw).
 - **A click never turns back a checkbox** that your app has set while the button was down. The box
   stays as your app set it. The same goes for a button with `.pressed(...)`, also one for a command,
@@ -112,9 +114,14 @@ deletes. A key is a number (`u64`), such as the id of an order. If your things h
 each name a number when you first see it, and keep the two together. Do not take the place in the
 list: it changes.
 
-**A key does not guard against every double click.** It helps if the second click comes before
-Kami has updated the window. An ordinary double click is often slower. Then the next order is
-already there, and the second click deletes that one, with or without a key. If a wrong click does
+**The second press still belongs to the first target.** Kami pairs two presses of the same
+mouse button without modifiers, at most 400 ms apart (`kami::DOUBLE_CLICK_NS`) and within
+4 pixels along each axis. Even if a new picture appeared in between, the second press does
+nothing if a different element, list row, table row or column is there now. On the same
+button both clicks count. On the same [table row](table.md) a double click opens it once.
+A third press starts a new pair.
+
+A slower click or one farther away can still reach the next order. If a wrong click does
 harm, [ask first](#ask-before-something-is-lost) or offer an undo.
 
 ```rust
@@ -138,19 +145,30 @@ fn orders(open: State<Vec<u64>>) -> Scene {
 }
 ```
 
-A test can click twice without a new picture. Leave out the `update` in between:
+Try both cases. Without a clock, `Scene::pointer` treats the clicks as separate.
+The first case tests the row keys before an update. The second uses
+`Scene::set_time` to test a double click with an update between presses.
 
 ```rust
 #[test]
 fn a_quick_second_click_does_not_delete_the_next_order() {
-    let open = State::new(vec![1042, 1043, 1044]);
-    let mut scene = orders(open.clone());
-    scene.update(400, 300, 1).unwrap();
-    let first = scene.tree().bounds(scene.id(1).unwrap()).unwrap();
-    for down in [true, false, true, false] {
-        scene.pointer(first.x + 5, first.y + 5, false, down).unwrap();
+    use std::time::Duration;
+    for timed in [false, true] {
+        let open = State::new(vec![1042, 1043, 1044]);
+        let mut scene = orders(open.clone());
+        scene.update(400, 300, 1).unwrap();
+        let first = scene.tree().bounds(scene.id(1).unwrap()).unwrap();
+        for ms in [10, 110] {
+            if timed {
+                scene.set_time(Duration::from_millis(ms));
+                scene.update(400, 300, 1).unwrap();
+            }
+            for down in [true, false] {
+                scene.pointer(first.x + 5, first.y + 5, false, down).unwrap();
+            }
+        }
+        assert_eq!(open.get(), [1043, 1044]);
     }
-    assert_eq!(open.get(), [1043, 1044]);
 }
 ```
 
@@ -163,8 +181,9 @@ Without `.key(number)` this test fails: only order 1044 is left.
 - **A button that can get into another row** when the window gets another size keeps its focus only with
   `.key_in_window(number)`. With `.key(...)` it is a new one there, and the next Return is for something
   else. With `.key_in_window` the element is the same one in the whole window, and a field keeps its caret
-  too, also if it gets into a dialog. Only one element may have a number by this. A second one is an
-  error, as two equal keys in one parent are. If you call both, the last one counts.
+  even if it moves into a dialog. Opening, closing or switching dialogs cancels any click
+  still in progress. Only one element may have a number by this. A second one is an error,
+  as two equal keys in one parent are. If you call both, the last one counts.
 - An element with a key may change its label. A click on it still counts. If "Delete" becomes
   "Really delete?" under the same key, a fast double click confirms at once. So give the button
   that confirms another key.
@@ -185,8 +204,7 @@ focus there. A second click can come just as fast, or a little later. So do thre
 2. **Give each prompt a key of its own.** Otherwise the next prompt is the same one for Kami, and
    the focus stays where it was, maybe on "Discard".
 3. **Do not put the button that destroys at the same place in the next prompt**, or where the one
-   that asked was. The focus and the key do not help against a second click that comes after the
-   new prompt is there.
+   that asked was. A later click outside the double-click limits can reach the new prompt.
 
 ```rust
 use kami::{keys, prelude::*};
@@ -223,8 +241,8 @@ fn a_quick_second_return_discards_one_file() {
 }
 ```
 
-Without `.key(*id)` both files are gone. This example shows the first two points only: "Discard"
-is at the same place each time, so an ordinary double click on it discards both files. For several
+Without `.key(*id)` both files are gone. This example shows the first two points only. "Discard"
+is at the same place each time, so two slower clicks can discard both files. For several
 files, ask once for all of them, such as "Discard 2 files?", or show the next prompt at another
 place.
 
@@ -268,7 +286,8 @@ fn orders_that_ask(open: State<Vec<u64>>, asks: State<Option<u64>>) -> Scene {
 }
 
 #[test]
-fn a_double_click_and_return_delete_nothing() {
+fn two_separate_clicks_and_return_delete_nothing() {
+    // Leave the clock unset to test the dialog even outside the double-click interval.
     // Ten orders fit in the window. The dialog opens over the lower ones.
     for number in 1041..=1050 {
         // All before the next picture, and with a picture after each.
@@ -309,8 +328,8 @@ password](text-and-fields.md#when-a-password-goes-away-or-a-dialog-opens-over-it
   small window it still has all the input, but nobody sees it. So put it below a `Scroll` with the
   rest, as here, and give it `.grow(0)`. Not inside that `Scroll`: the wheel and **Page Down** do
   not move it while the dialog is open.
-- Mind where it opens. It can come up under the pointer, and then a second click that comes after
-  its picture is for what is there. So the third rule above holds here too. Here "Delete it" is at
+- Mind where it opens. If it comes up under the pointer, a later click outside the double-click
+  limits can press a button there. Here "Delete it" is at
   the right, where no row has a button in a window of ordinary width.
 
 `.label("Delete")` is the name of the dialog for a reader. It is not shown.
@@ -730,12 +749,10 @@ start, and no space at the start or the end. The file has at most 96 KiB. With a
 
 ## Limits
 
-What this page promises about fast clicks holds for those that come together, before Kami updates
-the window. A click whose press comes later is for the button that is at that point by then:
-
-- also if the button came there a moment before, as with an ordinary double click;
-- also if the picture that shows it there is still on the way. If there is no memory for the
-  picture, this can last longer.
+Kami remembers the first target of a double click across updates. For a fresh click on a
+button, it uses the layout at the start of the new batch of input. The picture that shows
+the button there may still be on the way. If there is no memory for the picture, this can
+last longer.
 
 Whether a checkbox or a button is on counts as it is when the press has its turn. If your app has
 just turned it on, and no picture has shown that yet, a click turns it off again.

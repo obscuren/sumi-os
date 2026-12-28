@@ -250,6 +250,18 @@ fn by_keys(place: &Place) -> Vec<Act> {
                 Colour((bar, bottom - 4), FACE),
                 // The first digit of "Order 6039" in the details.
                 Colour((bar + 55, 50), INK),
+                // A selection alone leaves room in the status bar.
+                Colour((width - 217, height - 18), FACE),
+            ],
+        ),
+        key("sendkey ret"),
+        See(
+            "keys-opened",
+            vec![
+                Colour((300, bottom - 12), DARK),
+                // The first and last digits of "Last opened order 6039".
+                Colour((width - 217, height - 18), INK),
+                Colour((width - 189, height - 20), [0x39, 0x39, 0x38]),
             ],
         ),
         key("sendkey home"),
@@ -593,8 +605,8 @@ fn description(place: &Place) -> Vec<Look> {
             Colour((place.size.0 - 12, place.size.1 - 20), TRACK),
         ]);
     } else {
-        // A letter of the last line.
-        looks.push(Colour((137, 852), INK));
+        // "Last opened order 6039" adds one line before the selection total.
+        looks.push(Colour((137, 869), INK));
     }
     looks
 }
@@ -636,6 +648,11 @@ fn by_mouse(place: &Place) -> Vec<Act> {
     acts.extend(click((200, bottom - 12)));
     acts.extend([
         See("mouse-last", vec![whole("keys-last")]),
+        // Start a fresh pair after the single click that selected the order.
+        pause(1000),
+        To((200, bottom - 12)),
+        Do(Step::DoubleClick),
+        See("mouse-opened", vec![whole("keys-opened")]),
         To((200, 200)),
         Wheel(-3),
         See(
@@ -651,7 +668,7 @@ fn by_mouse(place: &Place) -> Vec<Act> {
         // The pointer was parked for the picture.
         To((200, 200)),
         Wheel(3),
-        See("mouse-wheel-back", vec![whole("keys-last")]),
+        See("mouse-wheel-back", vec![whole("keys-opened")]),
     ]);
     acts.extend(drag((bar, bottom - 8), (bar, 40)));
     let mut looks = first_orders(place);
@@ -1129,6 +1146,7 @@ mod tests {
                 match act {
                     To(to) => at = Some(to),
                     Do(Step::Monitor("mouse_button 1")) => wanted.push(at.unwrap()),
+                    Do(Step::DoubleClick) => wanted.extend([at.unwrap(); 2]),
                     _ => (),
                 }
             }
@@ -1151,6 +1169,9 @@ mod tests {
                     }
                     Word::Step(Step::Monitor("mouse_button 1")) => {
                         pressed.push((x - place.origin.0, y - place.origin.1));
+                    }
+                    Word::Step(Step::DoubleClick) => {
+                        pressed.extend([(x - place.origin.0, y - place.origin.1); 2]);
                     }
                     // A pointer in both pictures has to be at the same place.
                     Word::Picture(capture, seen)
@@ -1189,6 +1210,10 @@ mod tests {
                         moved = true
                     }
                     Do(Step::Monitor("mouse_button 0")) => down = false,
+                    Do(Step::DoubleClick) => {
+                        assert!(!moved && !down, "{}, step {at}: double click", place.name);
+                        presses += 2;
+                    }
                     Do(Step::Monitor(button)) if button.starts_with("mouse_button") => {
                         // 4 is the middle button, for which the Shop has no use.
                         let known = ["mouse_button 1", "mouse_button 2"].contains(&button);
@@ -1228,6 +1253,7 @@ mod tests {
             }
             for page in [
                 "last",
+                "opened",
                 "customer",
                 "filled",
                 "drawing",

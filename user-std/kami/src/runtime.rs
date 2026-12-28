@@ -2233,7 +2233,8 @@ fn deferred_replies_are_bound_to_one_request_and_session_allow_waits_for_commit(
 #[cfg(any(test, target_os = "sumi"))]
 #[derive(Default)]
 struct LastPress {
-    /// It did nothing: it came behind a lost paste, or before a dialog that the person had not seen.
+    /// It did nothing, as after a lost paste, before an unseen dialog or on a replacement
+    /// under the second press of a double click.
     left_out: bool,
     /// The desktop may be asked for what it stands for. In a menu it stands for nothing.
     asks: bool,
@@ -2380,8 +2381,32 @@ impl Scene {
                 };
                 self.own_edit(owner, edit)
             });
-            if e.kind == BUTTON && press && e.position.is_some_and(|at| self.under_strip(at)) {
-                self.strip_clicked(e.time_ns)
+            if e.kind == BUTTON && press {
+                let strip = seen[i].as_ref().is_some_and(|on| on.strip);
+                if strip || dropped || behind && !self.only_types(&e, seen[i].as_ref()) {
+                    if !dropped && e.ends_composition() {
+                        self.tree.cancel_preedit();
+                    }
+                    // This press cannot arm a release, but its replacement must
+                    // still be protected. Check the pair before dismissing a strip.
+                    let ignore = matches!(e.code, 1 | 2)
+                        && seen[i].as_ref().is_some_and(|on| {
+                            matches!(
+                                self.count_click(on, e.code == 2, true, e.mods, Some(e.time_ns)),
+                                seen::Click::Ignore
+                            )
+                        });
+                    self.cancel_press();
+                    if strip
+                        && !ignore
+                        && !dropped
+                        && e.position.is_some_and(|at| self.under_strip(at))
+                    {
+                        self.strip_clicked(e.time_ns)
+                    }
+                    last_press.left_out |= is_press(&e);
+                    continue;
+                }
             }
             if dropped {
                 last_press.left_out |= is_press(&e);
@@ -2428,24 +2453,19 @@ impl Scene {
             if e.ends_composition() {
                 self.tree.cancel_preedit();
             }
-            if left_out_before || behind && !self.only_types(&e, seen[i].as_ref()) {
+            if left_out_before || e.kind == KEY && behind && !self.only_types(&e, seen[i].as_ref())
+            {
                 last_press.left_out |= is_press(&e);
-                if e.kind == KEY {
-                    self.leave_out(e.code)
-                }
-                if e.kind == BUTTON {
-                    // As at any press: what is still held has lost its release.
-                    self.held = None;
-                    self.held_second = None;
-                    self.tree.unpress()
-                }
+                self.leave_out(e.code);
                 continue;
             }
             match (e.kind, e.position) {
                 (KEY, _) if e.value > 0 => self.key(e.code, e.mods, e.value != 1),
                 (BUTTON, _) if matches!(e.code, 1 | 2) => {
-                    if let Some(seen) = &seen[i] {
-                        self.button(seen, e.code == 2, e.value != 0, e.mods)?
+                    if let Some(seen) = &seen[i]
+                        && self.button(seen, e.code == 2, e.value != 0, e.mods, Some(e.time_ns))?
+                    {
+                        last_press.left_out = true
                     }
                 }
                 (MOTION, Some((x, y))) if e.code == SCROLL => {

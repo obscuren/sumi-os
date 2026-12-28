@@ -3,6 +3,9 @@ use super::*;
 use crate::table::{RowData, Version};
 use sumi_proto::screen::mods::{CTRL, SHIFT};
 
+#[path = "twice.rs"]
+mod twice;
+
 const NAME: Id = 11;
 const TOTAL: Id = 12;
 const UP: u16 = 0x52;
@@ -82,12 +85,14 @@ impl Desk {
             };
             let shown = columns.get().into_iter().map(column).collect();
             let (list, output) = (orders.clone(), output.clone());
+            let opens = output.clone();
             let again = (orders.clone(), columns.clone());
             let selection = picked.borrow().binding();
             Table::new(shown, orders.get(), selection)
                 .key(TABLE)
                 .sorted(by.binding())
                 .on_sort(move |by| list.update(|all| Rc::make_mut(all).sort(by)))
+                .on_open(move |row| opens.borrow_mut().push(format!("Opened {row}")))
                 .context_menu(|m| m.command(Command::Open))
                 .on_command(
                     Command::Open,

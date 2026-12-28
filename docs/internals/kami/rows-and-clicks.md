@@ -40,6 +40,7 @@ sources:
   - user-std/kami/src/runtime/batches/linked.rs
   - user-std/kami/src/runtime/batches/shown.rs
   - user-std/kami/src/runtime/batches/tables.rs
+  - user-std/kami/src/runtime/batches/twice.rs
   - user-std/kami/src/runtime/clipboard.rs
   - user-std/kami/src/runtime/clipboard/tests.rs
   - user-std/kami/src/runtime/clipboard/tests/cuts.rs
@@ -287,8 +288,8 @@ key](../../developers/kami/clicks-and-keys.md#give-each-row-a-key).
 | Name in a menu bar (`MenuBar::item`) | Opens the menu at the release | It is another one, the focus has moved, or the pointer is not on it. Where it was does not count |
 | Row of an open menu | At the release | The pointer is not on the row that was pressed. A new window closes the menu |
 | Row of a list | At the release | The row is gone, or the pointer has left the list, or it is neither on the row nor where that was |
-| Row of a table | At the press. One of several selected rows becomes the only one at the release | The row is gone. At the release also if the pointer was more than 4 pixels away, or is not on the table |
-| Label in a field (`Chip`), its `×` | At the release. The press gives the label the focus, and the release on the `×` gives it to the field. The second press of a double click on a `×` does nothing, whatever is there by then, such as the next label (`Scene::is_double_click`) | The same as for a button |
+| Row of a table | At the press. One of several selected rows becomes the only one at the release. The second release of a double click opens the row once | The row is gone. At the release also if the pointer was more than 4 pixels away, or is not on the table |
+| Label in a field (`Chip`), its `×` | At the release. The press gives the label the focus, and the release on the `×` gives it to the field. A second primary press there within 500 ms does nothing, even on the next label | The same as for a button |
 | Field | At the press: the focus and the caret | It is another one, or behind a dialog |
 | `Paragraph` | At the press: the focus, and where a selection starts. It follows the pointer | It is another one, or behind a dialog. If there are other letters by now, it gets the focus and selects nothing. With `.on_point(...)` the app gets the press |
 | Reference in a paragraph with `.on_mark(...)` | At release on the same reference | The person selected text, the reference disappeared, or the version required by `.only_as_shown(...)` changed |
@@ -364,10 +365,76 @@ the app for the input, it gets the newest window all the same. This has a price:
 another field or a dialog in the middle of the typing, letters that come in the same batch still go
 to the first field.
 
-**From one batch to the next** this does not help. The note says what is at the point in the
-newest layout, and its picture may still be on the way. For a row, the pictures correct that. For
-a button nothing does, unless the app asks for it: a press is for what is at that point by now. Mostly
-this lasts for one picture. If there is no memory for a picture, it lasts until there is.
+**From one batch to the next** a fresh press on a button uses the newest layout.
+Its picture may still be on the way. For a row, the pictures correct that. For a
+button the app can ask for more below.
+
+### A second press
+
+`Scene::count_click` keeps the first target across batches. It uses the times of
+the presses from the desktop, even for input that waited for a paste. A pair
+uses the same mouse button, no modifiers, at most 400 ms between presses
+and at most four pixels of movement along either axis between them.
+
+Compare the element including its binding, the dialog or menu, and the particular
+row, column or reference. A reopened menu can show the same label for
+another item. Compare the source, responder, item, command and its target
+as well as the place and label. Keep the bindings of the controls that
+supplied the menu and answer its command. The button behind the menu
+can stay the same even when the table above it changes.
+Check the menu row seen at arrival against the menu at dispatch.
+Both presses in one batch can name the same group even after the
+first click opened a submenu. In that case the second press has
+no command and its proof cannot open a window or save a file.
+An open menu owns outside presses too, even those left out after a
+lost paste. A dismissal or a menu mismatch keeps the time and place
+but no target. A second press cannot dismiss a new menu. If Escape
+closed the menu earlier in the batch, presses outside its rows reach
+the original control. Both use the same test, even when Escape and
+both clicks arrived in one batch.
+Beside a divider the primary button can grab the divider while the
+secondary button opens a menu for the child there. Compare the target
+of the button that was pressed.
+Dragging a divider again can start beside another list row. For the primary
+button only the divider and its binding count there. The adjacent field
+does not receive focus or end the protection for typing after a password.
+If the second press finds another target, discard it
+before it moves focus or calls a handler. Even within one batch,
+check that the row, column or reference still exists. For a row,
+`row_at` uses the picture at the press and looks up the key in the
+current rows. Finish any layout due after a wheel event before testing
+the key. A row can move and still pass that check.
+If a button is still the same, both
+clicks count. Changing documents invalidates the first target even if the
+new document uses the same keys. Only count the first click after the
+release passes the target checks. If another table took its place at
+release or the row disappeared, bringing it back cannot complete the pair.
+Use `Tree::has_row` at the first release. A row can still be there even
+if the app cleared the selection while the button was down. When the press
+was on one of several selected rows, the release selects that row alone.
+On a table row the second primary release calls `on_open` with the row
+key. If that release narrows a selection,
+update the window first and check that the same table still has that
+row selected in the same dialog. A change of dialog cancels both mouse
+buttons' pending clicks, even if a table with a window key keeps its focus
+and moves back before release. After a selection handler runs, check the
+dialog again before opening a row or showing its menu. Changing which
+state holds the sort order also changes the table's identity for clicks.
+Moving onto another row before either release cancels the open.
+A row moving under a stationary pointer does not count
+as pointer movement. Dragging cancels the open. It preserves
+the first target for comparison because releasing inside a button can
+still activate it. A third press begins a fresh pair.
+The guard after pressing the `×` on a label lasts 500 ms for the primary
+button even if the next target looks the same.
+
+A press left out after a lost paste or because a dialog opened while
+input waited still records its target. It gives no proof and cannot
+complete a click. Keep whether a clipboard warning covered the point
+when the press arrived, even when it waits for another picture.
+Check the pair before dismissing a warning.
+Otherwise a second press could dismiss a new warning or press the button
+under one that has just gone.
 
 ### A press only for what was seen
 
@@ -487,7 +554,8 @@ repeats has no proof of its own. A request from it is refused, for a window as f
 
 A press that did nothing has a proof too, and the desktop would accept it. That is one behind a lost
 paste (see `Scene::lost` below), one from before a dialog that opened while it waited, or one that came when
-the app was ready to end. One that `Clipboard::leave` let go on at once is treated the same. So
+the app was ready to end. This also covers a rejected second press and
+a press that `Clipboard::leave` let go on at once. So
 `Clipboard` remembers such a press (`blind`), and gives `Left::Blind` when its proof comes. `Views` then
 forgets the proof. Otherwise the release of a button that was pressed before the paste, or a turn of the
 wheel, could open a window with it. `Turn::Lost` is no input: `Views` counts no request from it, and
@@ -738,7 +806,7 @@ the next layout knows how high the view is. There are three exceptions:
 
 - **A click** moves the view only as far as it must (`Tree::pick`). Take a view that ends with half of
   row 9. A click on that half brings all of row 9 into view. With a row of room row 10 would be under the
-  pointer then, and the second click of two would be for that one
+  pointer then, so a double click could no longer open row 9
   (`a_second_click_at_the_edge_is_for_the_same_row`).
 - **A view lower than three rows** has no room for them.
 - **A scroll area around the table** brings only the row itself into its view, as it asks the table for the
@@ -890,8 +958,8 @@ nothing. `a_click_counts_if_a_picture_comes_between_press_and_release` and
   goes into that text.
 - **An id that is used again.** If an app gives another file the id of an old one, a click can
   be for the wrong file. Nothing can notice that.
-- **Everything that is not a row.** A button that moves under the pointer is still found by its
-  new place, if the press comes in a later batch than the change and before its picture. Within
+- **A fresh press on a button.** Outside a double click, a button that moves under
+  the pointer is found by its new place if the press comes in a later batch than the change and before its picture. Within
   one batch it is not. Nor is it if the app gave it [a version](#a-press-only-for-what-was-seen) and that
   has changed.
 - **A window that cannot be made.** If the update before an input fails, a key does nothing. At a
@@ -991,10 +1059,13 @@ Super+V with an empty clipboard, and Return and a letter at once, in the termina
 Return must do nothing. In the terminal more Returns follow until the desktop has refused the paste.
 And it types for the window behind a detached one, half a second after Detach
 ([D7e](../../invariants.md)). [`elements-check`](../../engineering/kami/element-checks.md)
-uses a `Table` in the test app Print Shop by keys and by mouse: it scrolls, sorts and selects two rows.
+uses a `Table` in the test app Print Shop by keys and by mouse. It scrolls, sorts,
+selects two rows and opens an order. It also opens a help dialog over the
+password field and checks when Return can close it.
 
-No step in these boots clicks while rows move or after a dropped picture, checks what several inputs
-in one batch do, or opens a `Dialog`. No app has a `Dialog` yet.
+The host tests cover clicks while rows move, clicks after a dropped picture
+and the precise division of inputs into batches. The guest checks do not
+control those timings.
 
 ## Costs
 

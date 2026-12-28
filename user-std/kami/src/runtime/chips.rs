@@ -733,7 +733,15 @@ fn what_follows_a_password_is_never_shown_elsewhere() {
             } else {
                 assert_eq!(rig.focus(), Some(from), "{what}");
                 // A field that the person goes to has the letters again.
-                rig.click(rig.middle(rig.scene.id(FIELD).unwrap()));
+                let at = rig.middle(rig.scene.id(FIELD).unwrap());
+                for down in [1, 0] {
+                    let e = LocalInput {
+                        time_ns: 1_000_000_000,
+                        ..event(BUTTON, 1, down, at)
+                    };
+                    receive(&mut rig.scene, vec![e]);
+                    rig.show();
+                }
                 rig.scene.focus(rig.scene.id(from).unwrap()).unwrap();
                 rig.types("g");
                 assert_eq!(text.get(), "g")
@@ -971,6 +979,41 @@ fn only_a_paste_becomes_one_line() {
     assert!(paste.insert(&mut rig.scene, Content::Text("one\ntwo")));
     assert_eq!(got.get(), "one two");
 }
+#[test]
+fn the_cross_after_escape_still_protects_the_next_label_for_half_a_second() {
+    let mut rig = Rig::with(2, |field| {
+        field.context_menu(|m| m.command(Command::SelectAll))
+    });
+    assert!(rig.scene.keyboard_menu());
+    rig.show();
+    assert!(rig.scene.popup.is_some());
+    let at = rig.cross(FIRST);
+    assert!(rig.scene.spot(at.0, at.1).is_none());
+    let escape = LocalInput {
+        position: None,
+        ..event(KEY, ESCAPE, 1, (0, 0))
+    };
+    let tap = |time_ns| {
+        [1, 0].map(|value| LocalInput {
+            time_ns,
+            ..event(BUTTON, 1, value, at)
+        })
+    };
+    receive(
+        &mut rig.scene,
+        [vec![escape], tap(100_000_000).to_vec()].concat(),
+    );
+    rig.show();
+    assert_eq!(rig.labels.get(), [FIRST + 1]);
+    assert_eq!(rig.cross(FIRST + 1), at);
+    receive(&mut rig.scene, tap(550_000_000).to_vec());
+    rig.show();
+    assert_eq!(rig.labels.get(), [FIRST + 1]);
+    receive(&mut rig.scene, tap(1_100_000_000).to_vec());
+    rig.show();
+    assert!(rig.labels.get().is_empty());
+}
+
 /// The next label is under the pointer then, and its `×` too if both are as wide.
 #[test]
 fn a_double_click_on_a_cross_takes_one_label() {
@@ -993,7 +1036,9 @@ fn a_double_click_on_a_cross_takes_one_label() {
         };
         assert_eq!([click(1000), click(1150)], [4, 4], "{picture}");
         // Whoever goes on clicking, or waits, takes the next one.
-        assert_eq!([click(1300), click(2000)], [3, 2], "{picture}")
+        assert_eq!([click(1300), click(2000)], [3, 2], "{picture}");
+        // The cross still protects the next label for half a second.
+        assert_eq!(click(2500), 2, "{picture}")
     }
 }
 /// If the next label is wider, the pointer is on its name and not on its `×`. It must not open that.

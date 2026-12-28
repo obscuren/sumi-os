@@ -4,6 +4,8 @@ use std::rc::Rc;
 
 /// The number of the first order. 1042 and 1043 are on screen when the window opens.
 const FIRST: u64 = 1040;
+/// A status bar key outside the range of order numbers.
+const SELECTION: u64 = 1000;
 const CUSTOMERS: [&str; 5] = [
     "Ink & Co",
     "West Print",
@@ -111,6 +113,7 @@ impl Orders {
 pub struct Page {
     orders: State<Rc<Orders>>,
     picked: State<Picked>,
+    opened: State<Option<u64>>,
     by: State<Option<Sort>>,
     /// The part of the width that the table has, in thousandths.
     share: State<u16>,
@@ -123,6 +126,7 @@ impl Page {
                 numbers: (FIRST..).take(orders).collect(),
             })),
             picked: State::new(Picked::default()),
+            opened: State::new(None),
             by: State::new(Some(Sort {
                 column: NUMBER,
                 down: false,
@@ -161,8 +165,11 @@ impl Page {
             },
         ];
         let orders = self.orders.clone();
+        let opened = self.opened.clone();
         let table = Table::new(columns, self.orders.get(), self.picked.binding())
             .label("Orders")
+            .describe("Double-click an order or press Return to open it.")
+            .on_open(move |number| opened.set(Some(number)))
             .sorted(self.by.binding())
             .on_sort(move |by| orders.update(|all| Rc::make_mut(all).sort(by)));
         Column::new((
@@ -195,10 +202,16 @@ impl Page {
             let count = grouped(picked.len() as u64);
             format!("{count} selected, {} together", euros(cents))
         };
-        StatusBar::new((
-            Text::new(format!("{all} orders")).grow(1),
-            Text::new(selected),
-        ))
+        let mut parts = vec![Text::new(format!("{all} orders")).grow(1)];
+        if let Some(number) = self.opened.get() {
+            parts.push(
+                Text::new(format!("Last opened order {number}"))
+                    .key(number)
+                    .thing(Order::of(number).thing()),
+            );
+        }
+        parts.push(Text::new(selected).key(SELECTION));
+        StatusBar::new(parts)
     }
 }
 /// What is open while the page is shown.

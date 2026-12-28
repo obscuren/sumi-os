@@ -258,6 +258,86 @@ fn it_leaves_the_open_menu_in_sight() {
         assert_eq!(place(&scene).y == 0, top)
     }
 }
+#[test]
+fn dismissing_a_paste_warning_cannot_send_on_the_second_press() {
+    let sent = Rc::new(Cell::new(0));
+    let count = sent.clone();
+    let mut scene = Scene::new(move |_| {
+        let count = count.clone();
+        let send = Button::new("Send", move || count.set(count.get() + 1));
+        Column::new((Text::new("Notes").grow(1), send.key(1)))
+    });
+    show(&mut scene, 1);
+    let button = scene.tree.bounds(scene.id(1).unwrap()).unwrap();
+    lose(&mut scene, Nothing::Pasted);
+    show(&mut scene, 10);
+    let at = middle(place(&scene));
+    assert!(crosses(button, Rect::new(at.0, at.1, 1, 1)));
+    let ready = 10 + LOOK_NS;
+    click(&mut scene, at, ready - 100_000_000);
+    assert!(!says(&scene, Nothing::Pasted));
+    show(&mut scene, ready - 50_000_000);
+    click(&mut scene, at, ready + 10_000_000);
+    assert_eq!(sent.get(), 0);
+    click(&mut scene, at, ready + 600_000_000);
+    assert_eq!(sent.get(), 1);
+}
+
+#[test]
+fn a_second_press_cannot_dismiss_a_new_warning() {
+    let mut scene =
+        Scene::new(|_| Column::new((field().key(2).grow(1), Button::new("Send", || {}).key(1))));
+    show(&mut scene, 1);
+    let button = scene.tree.bounds(scene.id(1).unwrap()).unwrap();
+    let at = middle(button);
+    click(&mut scene, at, 10);
+    scene.focus(scene.id(2).unwrap()).unwrap();
+    lose(&mut scene, Nothing::Copied);
+    show(&mut scene, 20);
+    assert!(scene.under_strip(at));
+    click(&mut scene, at, 30);
+    assert!(says(&scene, Nothing::Copied));
+    click(&mut scene, at, 600_000_010);
+    assert!(!says(&scene, Nothing::Copied));
+}
+
+#[test]
+fn a_press_that_waited_is_for_the_picture_seen_at_arrival() {
+    for covered in [true, false] {
+        let sent = Rc::new(Cell::new(0));
+        let count = sent.clone();
+        let mut scene = Scene::new(move |_| {
+            let count = count.clone();
+            let send = Button::new("Send", move || count.set(count.get() + 1));
+            Column::new((field().key(2).grow(1), send.key(1)))
+        });
+        show(&mut scene, 1);
+        scene.focus(scene.id(2).unwrap()).unwrap();
+        let at = middle(scene.tree.bounds(scene.id(1).unwrap()).unwrap());
+        if covered {
+            lose(&mut scene, Nothing::Copied);
+        }
+        show(&mut scene, 10);
+        assert_eq!(scene.under_strip(at), covered);
+        let events = [1, 0].map(|value| LocalInput {
+            time_ns: 20,
+            ..event(BUTTON, 1, value, at)
+        });
+        let look = scene.look_at(&events);
+        if covered {
+            scene.not_nothing(Nothing::Copied);
+        } else {
+            lose(&mut scene, Nothing::Copied);
+        }
+        show(&mut scene, 30);
+        assert_ne!(scene.under_strip(at), covered);
+        let press = scene.dispatch_seen(events.into(), vec![], look).unwrap();
+        assert_eq!(press.left_out, covered);
+        assert_eq!(sent.get(), i32::from(!covered));
+        assert_eq!(says(&scene, Nothing::Copied), !covered);
+    }
+}
+
 /// Nobody sees what is under it.
 #[test]
 fn a_press_on_it_is_for_nothing_below() {
@@ -306,6 +386,8 @@ fn a_press_on_it_is_for_nothing_below() {
     assert_eq!((sent.get(), says(&scene, Nothing::Copied)), (0, false));
     show(&mut scene, 20);
     press(&mut scene, on_button, 21);
+    assert_eq!(sent.take(), 0);
+    press(&mut scene, on_button, 22);
     assert_eq!(sent.take(), 1);
     // The button has the focus now, so it is at the top edge, over text that can be dragged.
     lose(&mut scene, Nothing::Copied);
@@ -314,7 +396,9 @@ fn a_press_on_it_is_for_nothing_below() {
     assert!(!press(&mut scene, (20, 2), 31));
     assert_eq!((points.get(), says(&scene, Nothing::Copied)), (0, false));
     show(&mut scene, 40);
-    assert!(press(&mut scene, (20, 2), 41));
+    press(&mut scene, (20, 2), 41);
+    assert_eq!(points.take(), 0);
+    assert!(press(&mut scene, (20, 2), 42));
     assert_eq!(points.take(), 1)
 }
 /// The button went down on something else, before the strip came over that.
@@ -439,7 +523,8 @@ fn a_press_where_it_is_still_seen_is_for_nothing_below() {
             assert_eq!(sent.get(), 0, "{why}");
             show(&mut scene, now + 5)
         }
-        click(&mut scene, at, now + 6);
+        // A fresh click after the strip and its possible second click have gone.
+        click(&mut scene, at, now + 6 + DOUBLE_CLICK_NS);
         assert_eq!(sent.get(), 1, "{why}")
     }
 }

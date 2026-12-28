@@ -95,6 +95,47 @@ fn same(text: &str, golden: &str) {
 }
 
 #[test]
+fn return_opens_the_order_and_a_single_click_only_selects() {
+    let mut shop = Shop::open();
+    shop.pick(&[1042]);
+    assert!(!shop.text().contains("Last opened order"));
+    let first = "1 selected, € 120.00 together";
+    let summary = shop.named(Role::Text, first).id;
+    shop.key(RETURN, 0);
+    let label = "Last opened order 1042";
+    let opened = shop.named(Role::Text, label).id;
+    assert_ne!(summary, opened);
+    assert_eq!(shop.named(Role::Text, first).id, summary);
+    assert!(shop.show().iter().any(|line| line == label));
+    assert!(
+        shop.text()
+            .contains(r#"text "Last opened order 1042", "order" "1042""#)
+    );
+    shop.pick(&[1043]);
+    let second = "1 selected, € 80.00 together";
+    assert_eq!(shop.named(Role::Text, second).id, summary);
+    assert_eq!(shop.named(Role::Text, label).id, opened);
+    shop.named(Role::Text, "Order 1043");
+    shop.key(RETURN, 0);
+    let other = shop.named(Role::Text, "Last opened order 1043").id;
+    assert_ne!(opened, other);
+    assert_eq!(shop.named(Role::Text, second).id, summary);
+    assert!(!shop.snapshot().nodes.iter().any(|n| n.id == opened));
+}
+#[test]
+fn double_click_and_return_open_the_same_order() {
+    let mut keys = Shop::open();
+    keys.pick(&[1042]);
+    keys.key(RETURN, 0);
+
+    let mut mouse = Shop::open();
+    let order = mouse.node(|n| n.role == Role::Row && n.key == Some(1042));
+    mouse.scene().double_click(&order, 0).unwrap();
+    assert_eq!(mouse.show(), keys.show());
+    assert_eq!(mouse.text(), keys.text());
+    assert_eq!(mouse.paint(true), keys.paint(true));
+}
+#[test]
 fn the_text_of_orders() {
     same(
         &Shop::on("Orders").text(),

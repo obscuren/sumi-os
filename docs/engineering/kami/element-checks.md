@@ -9,6 +9,7 @@ verified_at: "1b5c38a71f7830a9e3920e896629d2e5d723b0b3"
 order: 10
 sources:
   - xtask/src/sdk/shop.rs
+  - xtask/src/qemu.rs
   - xtask/src/sdk/fixtures/signal.rs
   - xtask/src/sdk/acceptance.rs
   - xtask/src/sdk/acceptance/look.rs
@@ -45,6 +46,12 @@ An app has no log. There are two kinds of proof:
   210`. That is how the check knows which text was copied from a field. With a title after the two
   numbers, `signal` stays open. While a sheet is open, the line has a smaller height and `serial=2`.
 
+**Opening an order.** Compare `keys-last` with `keys-opened`. Return adds “Last opened
+order 6039” to the status bar. A single click must match the first picture and a double
+click the second, across the entire window. The runner sends both presses and releases
+with a 50 ms gap (`Step::DoubleClick`). The ordinary 200 ms monitor gap would already
+use up the 400 ms between presses that Kami allows.
+
 **A press is for the picture on the screen** ([D7l](../../invariants.md)). A click right after a drag of a
 scroll bar is for the row that was at that point before, if Sumi has not shown the end of the drag yet. So
 the walk waits for a picture after the window has opened, after each drag and after the wheel, before the
@@ -58,7 +65,7 @@ that, so look for it when you change a step.
 
 | Page | By keys | By mouse |
 | --- | --- | --- |
-| Orders | **End** to the last of 5,000 orders, **Home**, two rows with **Shift**, the splitter with the arrows, sort by total and back | Scroll bar to the last order, wheel away and back, two rows with **Ctrl**, drag the splitter, sort by total and back |
+| Orders | **End** to the last of 5,000 orders, **Return** to open it, **Home**, two rows with **Shift**, the splitter with the arrows, sort by total and back | Scroll bar to the last order, click to select, double-click to open, wheel away and back, two rows with **Ctrl**, drag the splitter, sort by total and back |
 | Customer | Fill in three fields, checkbox, radio button, copy the name into a terminal. **F1** in the password opens a dialog: a **Return** right after it does nothing, and one after a pause presses "OK" | Click each element. The letters come from the keyboard. |
 | Drawing | Open it | Open it, same picture |
 | Conversation | From the field, **Shift+Tab** three times and **Return** on the first reference. Visit the questions with the arrows, select two lines, copy and paste without moving to the field, remove the last label with **Backspace** twice and send with **Return** | Click the first reference, then each question. Select the same lines by dragging, use Copy and Paste from the menus, click the last label’s `×` and Send |
@@ -145,8 +152,8 @@ the check passes. In a boot of less than 5 s only the rate is given. How the ker
 [rule X12](../../invariants.md#9-hardware).
 
 **Clean up.** The PNG pictures are in `target/sumi/boots/elements-shots-PID/` (on ARM in
-`target/arm-boots/`). The walk requests 65 pictures on the small screen
-and 62 on the large screen. Keep them with the record of the run. The disk of the
+`target/arm-boots/`). The walk requests 67 pictures on the small screen
+and 64 on the large screen. Keep them with the record of the run. The disk of the
 last boot stays beside them, in `elements-PID/`, also after a run that failed. Remove both. Check
 with `ls target/sumi/boots` (on ARM `ls target/arm-boots`) that no `elements-` is left. `git status`
 does not show them, because Git ignores `target/`.

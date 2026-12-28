@@ -22,6 +22,13 @@ compares each request. The recipe is separate from the Kami description.
 | Conversation | Three answers with numbered references, code and a long list, plus a field with four labels |
 | Description | What the page before says of itself, as text |
 
+On Orders, click once to select a row and read its details. Double-click a
+row or select it and press Return. The status bar shows the last order
+opened. Select another row to check that the details change while this
+number stays put. The description includes both orders. The selection
+total keeps its key when the status bar gains a label. The label uses the
+order number as its key, so a mark on one order cannot follow another.
+
 On Conversation the first answer marks **Order 1042**, **Order 1043**
 and a number alone. From the field, press Shift+Tab three times and
 Return, or click the first order. Both paths show “Mark 1 was pressed.”
