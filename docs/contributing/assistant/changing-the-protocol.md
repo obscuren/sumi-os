@@ -5,7 +5,7 @@ audience: contributing
 subsystem: assistant
 topic: changing-the-protocol
 status: current
-verified_at: "0d26f42bb1ef4aae96d726111ca6deb16a913e80"
+verified_at: "1faf8d707105fe24f34c69c1f059d756ddb4f247"
 order: 10
 sources:
   - user-std/appd/src/recipes/bundle.rs
