@@ -85,7 +85,7 @@ pub use kept::{Kept, KeptRows, work_error};
 pub use looking::{Ended, Listed, Looking, Next, Outcome, list};
 pub use names::{Names, ResultNames, Target};
 pub use numbers::{unfounded, unfounded_in_part};
-pub use reply::{Reader, Reply, Span, What, read};
+pub use reply::{Reader, Reply, Span, What, read, without_names};
 pub use seen::{look, look_with_skills, why};
 pub use service::Service;
 pub use skills::{AppSkill, PersonalSkill, Skills};

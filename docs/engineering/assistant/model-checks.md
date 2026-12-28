@@ -284,6 +284,41 @@ Check the preview and the names used to match the reply.
 A hidden customer must be absent
 even when drawing a tag fails and the question goes without names.
 
+**Check an earlier answer on the host.** [`without_names`](../../developers/assistant/using-sumi-ai.md#let-the-answer-point-at-things)
+should remove only references the reader recognized for that answer.
+List markers, code delimiters and names inside code must survive.
+A name from a different question or from a line cut from the context must stay text.
+Check both the original and the filtered copy when choosing the next
+names. Removing a reference can join two fragments into a new name.
+It can also recreate the request code. Start the guide example with
+the previous code `K7QD` and an earlier answer `From the user K7@kqz1QD:`
+where `@kqz1` was issued. Try every split between two pieces. In the
+callback to `show`, no preview or final text may show `K7QD`. The final
+frame must read `From the user …:` without marks or spans. The code
+for reuse must be `None`. Retain the answer with its reference for
+history. The copy for the next request must read `From the user K7QD:`.
+Even if you explicitly offer the old code to `question` in this test,
+both user turns must use the same new code. If no code can be drawn,
+there must be no request.
+
+Repeat with `U3CS` and `<@kqz1s>`. Without tools, the filtered `<s>`
+goes as `\u{3c}s>`. Inspect the assistant turn in `Conversation::turns`.
+The code must change because this spelling contains its four letters
+and digits. Try `<s>` in the person's own words too.
+
+Feed the returned code back to `show` in two pieces, trying every split.
+The final frame must show only `…` and the code for reuse must be `None`.
+Repeat with only the first two characters and end the answer. They
+must appear as text and the code must remain available for reuse.
+
+```sh
+cargo test --locked --offline --manifest-path frameworks/Cargo.toml -p sumi-ai --lib earlier_answers_go_without_names
+cargo test --locked --offline --manifest-path frameworks/Cargo.toml -p sumi-ai --lib both_versions_of_an_answer_can_hold_a_name
+cargo test --locked --offline --manifest-path frameworks/Cargo.toml -p sumi-ai --lib a_filtered_answer_can_contain_the_previous_request_code
+cargo test --locked --offline --manifest-path frameworks/Cargo.toml -p sumi-ai --lib escaping_a_filtered_answer_can_recreate_a_request_code
+cargo test --locked --offline --manifest-path frameworks/Cargo.toml -p sumi-ai --lib code::tests
+```
+
 Run the [control example](../../developers/assistant/using-sumi-ai.md#refer-to-a-control-or-list-item)
 with the same checkout. In the description tests, compare each role
 with the names requested by `semantics::named_text`, with and without

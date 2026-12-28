@@ -1,6 +1,6 @@
 //! An answer with its marks: what it points at, and what in it is code or a list.
 //!
-//! An answer comes from a model and can say anything. What is read here is only shown. It is read once,
+//! An answer comes from a model and can say anything. Marks are for display only. A reader reads once,
 //! from the front, and what is read stays as it is. Where only the next letters tell what something is,
 //! the text ends before it until they come. That is never more than a few letters. The one thing that
 //! is read a second time is a line with a `` ` `` that no other one follows.
@@ -103,6 +103,10 @@ impl Reader {
     /// mark that is there stays, with its number. Only the text of a line can still change, if it has
     /// a `` ` `` that turns out to begin no code. Until then the rest of that line is code, and the
     /// names in it are letters.
+    ///
+    /// Removing a reference may join pieces of the request code. Before drawing
+    /// each preview or the final answer, pass this reply through
+    /// [`Hiding::for_display`](crate::Hiding::for_display).
     #[must_use]
     pub fn reply(&self) -> &Reply {
         &self.reading.reply
@@ -110,11 +114,56 @@ impl Reader {
 
     /// What was pushed, with the names in it. The next question gives it to
     /// [`Context::named`](crate::Context::named) as one of `others`, so that these names count no more.
-    /// To the model an earlier answer goes without them.
+    /// Also include the copy from [`without_names`] in `others`. Only that copy goes to the model.
     #[must_use]
     pub fn answer(&self) -> &str {
         &self.reading.answer
     }
+}
+
+/// A copy of a finished answer to include in a later question. Pass the [`Names`] issued for
+/// that answer. Only references recognized by [`read`] are removed. List markers, code
+/// (including literal names) and other text stay as written.
+///
+/// Include both the original [`Reader::answer`] and this copy in `others` for [`crate::Context::named`]
+/// or [`Names::begin`]. Removing a reference may join two fragments into another name.
+/// Check the copy and the finished context along with the other texts in
+/// [`crate::Code::draw`]. Include the texts after [`crate::Conversation`] escapes
+/// server signs too. Pass only the copy to [`crate::Conversation::assistant`].
+///
+/// ```
+/// use sumi_ai::{Names, Reader, Target, without_names};
+/// use sumi_exchange::semantics::Spot;
+///
+/// // Fixed bytes for this example only.
+/// let mut names = Names::begin(&[], &mut || [10, 16, 25]).unwrap();
+/// let row = Target { window: 0, spot: Spot { node: 1, key: Some(42) } };
+/// let name = names.name(row);
+/// let mut reader = Reader::new(names.clone());
+/// reader.push(&format!("* North Paper ({name})"));
+/// reader.end();
+/// assert_eq!(without_names(reader.answer(), &names), "* North Paper");
+/// assert!(names.clash(reader.answer()));
+/// ```
+#[must_use]
+pub fn without_names(answer: &str, names: &Names) -> String {
+    if names.is_empty() || !answer.contains('@') {
+        return answer.into();
+    }
+    let mut reading = Reading {
+        answer: answer.into(),
+        ..Reading::default()
+    };
+    // The parser knows when a backtick actually starts code. Only
+    // remove the bytes it used for references, in source order.
+    let mut text = String::with_capacity(answer.len());
+    let mut from = 0;
+    reading.finish(names, &mut |range| {
+        text.push_str(&answer[from..range.start]);
+        from = range.end;
+    });
+    text.push_str(&answer[from..]);
+    text
 }
 
 /// Reads an answer that is there as a whole, or as far as it has come if it has not `ended`.
@@ -232,22 +281,26 @@ impl Reading {
     fn push(&mut self, names: &Names, piece: &str) {
         if !self.ended {
             self.answer.push_str(piece);
-            self.go_on(names);
+            self.go_on(names, &mut |_| {});
         }
     }
 
     fn end(&mut self, names: &Names) {
+        self.finish(names, &mut |_| {});
+    }
+
+    fn finish(&mut self, names: &Names, omit: &mut impl FnMut(Range<usize>)) {
         self.ended = true;
-        self.go_on(names);
+        self.go_on(names, omit);
         if self.code.is_some() {
             self.no_code();
-            self.go_on(names);
+            self.go_on(names, omit);
         }
     }
 
     /// Reads as far as it can be told what is there.
-    fn go_on(&mut self, names: &Names) {
-        while self.at < self.answer.len() && self.step(names) {}
+    fn go_on(&mut self, names: &Names, omit: &mut impl FnMut(Range<usize>)) {
+        while self.at < self.answer.len() && self.step(names, omit) {}
         // What has no end yet goes as far as the text.
         let open = [
             self.item,
@@ -261,7 +314,7 @@ impl Reading {
 
     /// Reads what is next. It gives `false` if that cannot be told yet, and only if the answer has not
     /// ended.
-    fn step(&mut self, names: &Names) -> bool {
+    fn step(&mut self, names: &Names, omit: &mut impl FnMut(Range<usize>)) -> bool {
         if self.block.is_some() {
             return self.in_block();
         }
@@ -285,11 +338,15 @@ impl Reading {
         }
         let skip = std::mem::take(&mut self.skip);
         match rest.as_bytes()[0] {
-            b' ' if skip => self.at += 1,
+            b' ' if skip => {
+                omit(self.at..self.at + 1);
+                self.at += 1;
+            }
             b' ' | b'(' | b'[' | b'@' => match names.starts(rest, self.ended) {
                 Look::More => return false,
                 Look::No => self.show(1),
                 Look::Yes((len, numbers)) => {
+                    omit(self.at..self.at + len);
                     self.at += len;
                     for number in numbers {
                         self.mark(names, number);
@@ -788,6 +845,95 @@ mod tests {
     use What::{Block, Code, Item, Mark};
 
     #[test]
+    fn earlier_answers_go_without_names() {
+        let issued = orders();
+        for (answer, later) in [
+            ("North Paper @kqz1 owes € 120.", "North Paper owes € 120."),
+            ("* 1042 (@kqz1)\n- 北方纸业@kqz2", "* 1042\n- 北方纸业"),
+            (
+                "1. Both [@kqz1, @kqz2] cost `€ 12`.",
+                "1. Both cost `€ 12`.",
+            ),
+            ("@kqz1 Name\n@kqz2 Other", "Name\nOther"),
+            ("   - @kqz1  Name  ", "   -  Name  "),
+            ("1042     @kqz1, (see @kqz2)!", "1042 , (see)!"),
+            ("1042 [ @kqz1 , @kqz2 ].", "1042."),
+            ("one @kqz1 @kqz2", "one"),
+            ("North @kqz12", "North"),
+            ("@kqz13 or @kqz01", "@kqz13 or @kqz01"),
+            ("an old @xyz1", "an old @xyz1"),
+            ("1042 @kqz1 or @kqz", "1042 or @kqz"),
+            ("\n\n-  `@kqz2` @kqz1", "\n\n-  `@kqz2`"),
+            (
+                "```rs\n// @kqz1\n```\n北方纸业 @kqz2",
+                "```rs\n// @kqz1\n```\n北方纸业",
+            ),
+            ("- ```sh\n  @kqz1", "- ```sh\n  @kqz1"),
+            ("it`s 1042 @kqz1\n`@kqz2", "it`s 1042\n`"),
+        ] {
+            assert_eq!(without_names(answer, &issued), later, "{answer:?}");
+            assert_eq!(without_names(answer, &Names::default()), answer);
+        }
+
+        // The second row was named while writing the context, but its line was cut.
+        let mut giving = Giving::new("kqz".into());
+        let first = giving.name(0, spot(0), &["1042"]);
+        let second = giving.name(0, spot(1), &["1043"]);
+        let issued = giving.standing(&format!("  row {first}\n"));
+        let answer = format!("1042 {first}, 1043 {second}.");
+        assert_eq!(without_names(&answer, &issued), "1042, 1043 @kqz2.");
+    }
+
+    #[test]
+    fn both_versions_of_an_answer_can_hold_a_name() {
+        let names = orders();
+        let original = "@a@kqz1bc1";
+        let copy = without_names(original, &names);
+        assert_eq!(copy, "@abc1");
+
+        // A draw of abc looks safe before filtering. The old kqz looks safe afterwards.
+        let abc = [0, 1, 2];
+        let kqz = [10, 16, 25];
+        let fresh = Names::begin(&[original], &mut || abc).unwrap();
+        assert!(fresh.clash(&copy));
+        assert!(Names::begin(&[&copy], &mut || kqz).is_some());
+        for tag in [abc, kqz] {
+            assert!(Names::begin(&[original, &copy], &mut || tag).is_none());
+        }
+    }
+
+    #[test]
+    fn a_filtered_answer_can_contain_the_previous_request_code() {
+        let names = orders();
+        let original = "From the user K7@kqz1QD:";
+        let copy = without_names(original, &names);
+        assert_eq!(copy, "From the user K7QD:");
+
+        // With no new random bytes, only a safe previous code can be used.
+        let previous = crate::Code::kept("K7QD");
+        assert!(crate::Code::draw(previous.as_ref(), &[original], &mut || None).is_some());
+        assert!(crate::Code::draw(previous.as_ref(), &[original, &copy], &mut || None).is_none());
+    }
+
+    #[test]
+    fn escaping_a_filtered_answer_can_recreate_a_request_code() {
+        let names = orders();
+        let original = "<@kqz1s>";
+        let copy = without_names(original, &names);
+        assert_eq!(copy, "<s>");
+        let mut encoded = crate::Conversation::default();
+        encoded.assistant(&copy);
+        let (_, sent) = encoded.turns().next().unwrap();
+        assert_eq!(sent, r"\u{3c}s>");
+
+        let previous = crate::Code::kept("U3CS");
+        let mut texts = vec![original, &copy];
+        assert!(crate::Code::draw(previous.as_ref(), &texts, &mut || None).is_some());
+        texts.push(sent);
+        assert!(crate::Code::draw(previous.as_ref(), &texts, &mut || None).is_none());
+    }
+
+    #[test]
     fn an_order_called_like_a_name_gives_no_mark() {
         // It is in the window and the model repeats it. The tag of the question is another one.
         let reply = check("Open: @a1 and @abc7.", "Open: @a1 and @abc7.", &[]);
@@ -1129,6 +1275,7 @@ mod tests {
         }
         assert_eq!(reply.spans.len(), 128);
         assert!(!reply.text.contains('@') && reply.text.ends_with("x140, "));
+        assert_eq!(without_names(&answer, &names), reply.text);
         // One that has a number keeps it.
         let again = read(&(answer + "x1 @kqz1"), &names, true);
         assert_eq!(again.spans.last().unwrap().what, Mark(1));

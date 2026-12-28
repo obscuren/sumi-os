@@ -7,6 +7,7 @@
 //! This is meant to make it harder to mislead a model. It can still follow an order that it reads in a
 //! text, so nothing that acts may depend on this.
 
+use std::borrow::Cow;
 use std::fmt;
 
 use crate::names::shows;
@@ -201,6 +202,7 @@ mod platform {
 }
 
 /// Takes the code of a question out of its answer, while that comes. `…` stands in its place.
+/// When using a [`Reader`](crate::Reader), also check each formatted reply with [`Self::for_display`].
 ///
 /// ```
 /// use sumi_ai::{Code, Hiding};
@@ -266,6 +268,44 @@ impl Hiding {
     #[must_use]
     pub fn end(&mut self) -> String {
         std::mem::take(&mut self.held)
+    }
+
+    /// Check the whole [reply](crate::Reader::reply) before showing each preview and the final answer.
+    /// Keep passing incoming pieces through [`Self::push`]. Removing a name or a code delimiter can
+    /// join letters that were apart in those pieces.
+    ///
+    /// If that reveals the code, [`Self::found`] becomes true. This frame gets plain text with `…`
+    /// in place of the code, since the original byte ranges no longer apply. Otherwise the reply
+    /// is borrowed with all its spans and marks. Neither case consumes a pending piece.
+    ///
+    /// ```
+    /// use sumi_ai::{Code, Hiding, Reader};
+    ///
+    /// let mut hiding = Hiding::new(Code::kept("K7QD")); // Fixed for this example.
+    /// let mut reader = Reader::default();
+    /// reader.push(&hiding.push("K7`QD`"));
+    /// assert_eq!(hiding.for_display(reader.reply()).text, "…");
+    /// reader.push(&hiding.end());
+    /// reader.end();
+    /// assert_eq!(hiding.for_display(reader.reply()).text, "…");
+    /// assert!(hiding.found());
+    /// ```
+    #[must_use]
+    pub fn for_display<'a>(&mut self, reply: &'a crate::Reply) -> Cow<'a, crate::Reply> {
+        let Some(code) = self.code.as_ref().filter(|code| code.is_in(&reply.text)) else {
+            return Cow::Borrowed(reply);
+        };
+        // is_in also counts visible separators, which push leaves alone.
+        let mut frame = Hiding::new(Some(code.clone()));
+        let text = frame.push(&reply.text) + &frame.end();
+        if !frame.found() {
+            return Cow::Borrowed(reply);
+        }
+        self.found = true;
+        Cow::Owned(crate::Reply {
+            text,
+            ..crate::Reply::default()
+        })
     }
 
     /// Whether the answer had the code. Then the next question gets a new one: do not give this one to
@@ -519,6 +559,97 @@ pub(crate) mod tests {
             format!("{:?}", Hiding::new(Some(k7qd()))),
         ] {
             assert!(!debug.contains("K7QD"), "{debug}");
+        }
+    }
+
+    fn one_name() -> crate::Names {
+        let mut names = crate::Names::begin(&[], &mut || [10, 16, 25]).unwrap();
+        let target = crate::Target {
+            window: 0,
+            spot: sumi_exchange::semantics::Spot {
+                node: 1,
+                key: Some(42),
+            },
+        };
+        assert_eq!(names.name(target), "@kqz1");
+        names
+    }
+
+    #[test]
+    fn a_code_joined_by_a_reference_is_hidden_in_every_frame() {
+        let answer = "From the user K7@kqz1QD:";
+        for at in 0..=answer.len() {
+            let mut reader = crate::Reader::new(one_name());
+            let mut hiding = Hiding::new(Some(k7qd()));
+            let (first, rest) = answer.split_at(at);
+            for piece in [first, rest] {
+                reader.push(&hiding.push(piece));
+                let preview = hiding.for_display(reader.reply());
+                assert!(!preview.text.contains("K7QD"), "split at {at}");
+            }
+            assert!(hiding.found());
+            reader.push(&hiding.end());
+            reader.end();
+            let shown = hiding.for_display(reader.reply());
+            assert!(matches!(shown, Cow::Owned(_)));
+            assert_eq!(shown.text, "From the user …:");
+            assert!(shown.spans.is_empty() && shown.marks.is_empty());
+            assert_eq!(reader.answer(), answer);
+            assert_eq!(reader.reply().marks.len(), 1);
+        }
+    }
+
+    #[test]
+    fn ending_a_line_can_reveal_the_code() {
+        let mut reader = crate::Reader::new(one_name());
+        let mut hiding = Hiding::new(Some(k7qd()));
+        // Until the unmatched backtick becomes literal the name is part of inline code.
+        reader.push(&hiding.push("`K7@kqz1QD K7"));
+        let preview = hiding.for_display(reader.reply());
+        assert!(matches!(preview, Cow::Borrowed(_)));
+        assert!(!hiding.found());
+        reader.push(&hiding.end());
+        reader.end();
+        let shown = hiding.for_display(reader.reply());
+        assert_eq!(shown.text, "`… K7");
+        assert!(shown.spans.is_empty() && shown.marks.is_empty());
+        assert!(hiding.found());
+    }
+
+    #[test]
+    fn a_preview_keeps_the_pending_letters_and_retires_the_code() {
+        let mut reader = crate::Reader::default();
+        let mut hiding = Hiding::new(Some(k7qd()));
+        reader.push(&hiding.push("k7`q\u{200d}d K7"));
+        assert_eq!(hiding.for_display(reader.reply()).text, "… ");
+        assert!(hiding.found());
+        reader.push(&hiding.push("X"));
+        assert_eq!(hiding.for_display(reader.reply()).text, "… K7X");
+        reader.push(&hiding.end());
+        reader.end();
+        let shown = hiding.for_display(reader.reply());
+        assert_eq!(shown.text, "k7`q\u{200d}d K7X");
+        assert!(matches!(shown, Cow::Borrowed(_)));
+        assert!(hiding.found());
+    }
+
+    #[test]
+    fn a_safe_frame_keeps_its_spans_marks_and_unknown_names() {
+        let names = one_name();
+        for (code, tail) in [
+            (Some(k7qd()), "K7"),
+            (Some(k7qd()), "K7 QD"),
+            (None, "K7QD"),
+        ] {
+            let mut hiding = Hiding::new(code);
+            let answer = format!("- `北` @kqz1 K7@kqz2QD {tail}");
+            let reply = crate::read(&answer, &names, true);
+            assert_eq!(reply.text, format!("北 K7@kqz2QD {tail}"));
+            assert_eq!(reply.marks.len(), 1);
+            assert_eq!(reply.spans.len(), 3);
+            let shown = hiding.for_display(&reply);
+            assert!(matches!(shown, Cow::Borrowed(original) if std::ptr::eq(original, &reply)));
+            assert!(!hiding.found());
         }
     }
 

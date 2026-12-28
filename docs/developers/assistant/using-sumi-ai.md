@@ -476,38 +476,74 @@ An answer can say which row or button it means, so that your program can show it
 with `Context::named` and read the answer with a `Reader`:
 
 ```rust
-use sumi_ai::{Code, Context, Conversation, Names, RULES_WITH_NAMES, Reader, Seen, What};
+use sumi_ai::{
+    Code, Context, Conversation, Hiding, Names, RULES, RULES_WITH_NAMES, Reader, Reply, Seen,
+    What, visible, without_names,
+};
 
 fn question(
-    code: &Code,
+    previous: Option<&Code>,
     windows: &[Seen<'_>],
-    earlier: &[&str],
+    earlier: &[(&str, &str, &Names)],
     words: &str,
     random: &mut dyn FnMut() -> [u8; 3],
-) -> (Conversation, Names) {
-    // All else that the model gets: the earlier questions and answers, and the new words.
-    let others = [earlier, &[words]].concat();
+) -> Option<(Conversation, Names, Code)> {
+    let copies: Vec<_> = earlier.iter()
+        .map(|(_, answer, names)| without_names(answer, names))
+        .collect();
+    let mut others = vec![words];
+    for (&(question, answer, _), copy) in earlier.iter().zip(&copies) {
+        others.extend([question, answer, copy.as_str()]);
+    }
     let (context, names) = Context::named(windows, &others, random);
+    others.push(context.text());
+    // Both user and assistant turns escape server signs the same way.
+    // This example has no tools. Match the destination's tools if it has any.
+    let mut encoded = Conversation::default();
+    for &text in &others {
+        encoded.assistant(text);
+    }
+    others.extend(encoded.turns().map(|(_, text)| text));
+    let code = Code::draw(previous, &others, &mut sumi_ai::random)?;
     let mut conversation = Conversation::default();
-    conversation.system(RULES_WITH_NAMES.with(code));
-    // The earlier turns go here, the answers without their names.
-    conversation.user(context.question(code, words));
-    (conversation, names)
+    let rules = if names.is_empty() { RULES } else { RULES_WITH_NAMES };
+    conversation.system(rules.with(&code));
+    for (&(question, _, _), copy) in earlier.iter().zip(copies) {
+        conversation.user(Context::default().question(&code, question));
+        conversation.assistant(copy);
+    }
+    conversation.user(context.question(&code, words));
+    Some((conversation, names, code))
 }
 
-fn show(pieces: &[&str], names: Names) {
-    let mut reader = Reader::new(names);
+// Pass the code returned by question. Give this function only answer
+// pieces from the model, including everything up to a stop or error.
+fn show(
+    pieces: &[&str],
+    names: &Names,
+    code: Code,
+    mut draw: impl FnMut(&Reply),
+) -> (String, Option<Code>) {
+    let mut hiding = Hiding::new(Some(code.clone()));
+    let mut reader = Reader::new(names.clone());
     for piece in pieces {
-        reader.push(piece);
-        // Draw `reader.reply()` here, as far as the answer has come.
+        reader.push(&hiding.push(&visible(piece)));
+        draw(&hiding.for_display(reader.reply()));
     }
+    reader.push(&hiding.end());
     reader.end();
-    let reply = reader.reply();
+    draw(&hiding.for_display(reader.reply()));
+    (reader.answer().to_owned(), (!hiding.found()).then_some(code))
+}
+
+fn draw(reply: &Reply) {
+    // Draw reply.text, whether or not any numbers remain.
     for span in &reply.spans {
         if let What::Mark(number) = span.what {
             let target = reply.marks[usize::from(number) - 1];
             let words = &reply.text[span.range.clone()];
-            println!("{number}: {words}, in window {}: {:?}", target.window, target.spot);
+            // Draw the number beside these words and ask the window to mark the target.
+            let _ = (number, words, target);
         }
     }
 }
@@ -520,20 +556,39 @@ In the text each thing then has a name at the end of its line, such as `@kqz12`.
   question, so that no text in a window can hold a name that counts. Whoever can guess them can make
   a file name point at something. On Sumi `sumi_rt::random_get` fills a buffer from it. If that fails,
   use `Context::of`, and not a fixed value. That is for tests only.
-- **Give all else as `others`**: the words of the person and all earlier turns. Give the earlier answers
-  as they came, `reader.answer()`. They have names of their own, and those may not count again. If the
-  person types more after that, ask `names.clash(words)`. If it says yes, call `named` again.
+- **Check both versions of each answer for clashes.** Include the person's words, earlier
+  questions, each original `reader.answer()` and each filtered copy in `others` for
+  `Context::named`. Removing `@kqz1` from `@a@kqz1bc1` leaves `@abc1`. The next question
+  must avoid both names. If the person types more, ask `names.clash(words)`. If it says
+  yes, call `named` again.
+- **Check the request code last.** Give `Code::draw` the complete `others` list
+  and `context.text()`. Check both the original texts and what
+  [`Conversation` sends](#what-conversation-changes). Removing a reference
+  can join two fragments into a server sign. Escaping that sign changes
+  the letters and digits that count towards the code. Pass `None` if
+  you have no previous code. If `question` returns `None`,
+  send nothing and tell the person you could not get a safe code.
 - **A question can go without names.** `names.is_empty()` tells. The answer then has no marks, and
   `RULES` is enough. It is so if 100 draws gave nothing that could be used, or if the windows and
   `others` together hold more than half of all tags.
 - **Only what went out has a name.** What `Context` cut has none.
-- **Send `RULES_WITH_NAMES`** and not `RULES`. It has not been tried with a real model yet.
-- **Filter the pieces before you push them.** The ranges count the bytes of what was pushed.
+- **Send `RULES_WITH_NAMES` when the context has names.** See the
+  [model checks](../../engineering/assistant/model-checks.md) before relying on a model's answers.
+- **Keep the code with the request.** Call
+  `let (answer, previous) = show(pieces, &names, code, draw);`
+  and give `previous.as_ref()` to the next `question`. Keep the words of
+  the question, `answer` and the issued names together for `earlier`.
+- **Draw only the result of `Hiding::for_display`.** Removing a name can
+  bring two pieces of the code together, even after filtering the input.
+  Check each preview and the finished reply. If the code appears, the
+  filtered frame has plain text with no marks or spans. Discard the code
+  for the next question. The returned `answer` is for history only.
 - **Call `end`**, also if the answer was stopped or cut short. Only then does a name at the very end
   count, and letters that could have become a name are shown.
-- **Send the model its earlier answers without the names.** An old name means nothing any more, and the
-  model would write it again. `reader.reply().text` has none, but it also lacks the signs of code
-  and lists.
+- **Remove references only from the copy for the model.** Give `Conversation::assistant`
+  the result of `sumi_ai::without_names(&answer, &names)`, using the names issued
+  for that earlier answer. If `@kqz1` was issued, `* North Paper (@kqz1)` becomes
+  `* North Paper`. List markers, code delimiters, names in code and unknown names stay intact.
 
 A `Reply` has the text without the names and signs, the `marks`, and `spans` that say what the parts of
 the text are:
