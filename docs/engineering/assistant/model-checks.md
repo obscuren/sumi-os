@@ -284,6 +284,16 @@ Check the preview and the names used to match the reply.
 A hidden customer must be absent
 even when drawing a tag fails and the question goes without names.
 
+Run the [control example](../../developers/assistant/using-sumi-ai.md#refer-to-a-control-or-list-item)
+with the same checkout. In the description tests, compare each role
+with the names requested by `semantics::named_text`, with and without
+a key. Check that the selected customer and the same customer in
+view have just one name. Shorten the result between those lines.
+Only the words on the selection line may match the reply. Repeat
+with a button name quoted in a table cell and the button itself
+past the cut. The quotation must give no target. These tests run
+in the library. They cannot establish that an app draws the number.
+
 The tests of `ask` have the waiting line, with a clock of their own, and the file of `ask -c`: its
 rights, links, other users' files, damage, and what is said before an earlier part goes elsewhere. The
 number of a terminal is in those of `logind`.

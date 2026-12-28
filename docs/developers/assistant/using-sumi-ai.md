@@ -984,6 +984,26 @@ search that also keeps its results can name rows on the immediate
 page. Only the cells go into the saved set. A reference grants no
 right to change the order.
 
+### Refer to a control or list item
+
+For the same internal client, use `look_with_targets` in place of
+`look_with_rows` in step 1 above. Keep the rest of the loop unchanged.
+The [description writer](../../reference/kami/description-text.md#names-for-things)
+decides which controls can have names. An item in the selection and
+the same item in the list share one name. A disabled button can have
+a name too. A reference never enables the button.
+
+Run this example from the checkout root.
+
+```sh
+cargo test --locked --offline --manifest-path frameworks/Cargo.toml -p sumi-ai --lib the_button_and_the_selected_list_item_are_targets_in_a_tool_result
+```
+
+The answer refers to West Print, the Print label button, then West
+Print again. Expect two targets in that order. If the name could
+not be drawn, the words still go to the model. If the app cannot
+point to the target, show the answer as text there.
+
 ### Calculate on a kept set
 
 Only offer `Tools::WORK` with an isolated executor. On Sumi the desktop gives the

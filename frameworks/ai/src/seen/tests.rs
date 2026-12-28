@@ -2022,6 +2022,20 @@ fn public_order_names_cannot_mark_a_table_with_only_private_columns() {
     ids.sent(1, &text);
     assert_eq!(ids.of(row(0, 1)), None);
     assert_eq!(text, seen(&s));
+
+    // Both tool writers need a public column. The description writer
+    // for a model without tools can still name the public order.
+    let mut ids = names();
+    let text = with_targets(&mut ids, 1, 0, &s);
+    ids.sent(1, &text);
+    assert_eq!(ids.of(row(0, 1)), None);
+    let views = [crate::Seen {
+        app: "Shop",
+        title: "Orders",
+        what: Some(&s),
+    }];
+    let (_, ids) = crate::Context::named(&views, &[], &mut || *b"abc");
+    assert!(ids.of(row(0, 1)).is_some());
 }
 
 #[test]
@@ -2390,5 +2404,396 @@ fn a_tool_result_and_both_contexts_withhold_uncertain_private_cells() {
             !written.contains("Ink & Co") && !written.contains("€ 64.50"),
             "{written}"
         );
+    }
+}
+
+#[test]
+fn the_button_and_the_selected_list_item_are_targets_in_a_tool_result() {
+    let mut s = window([
+        node(2, Role::Button, "Print label"),
+        node(3, Role::List, "Customers"),
+        Node {
+            key: Some(987654321),
+            parent: Some(3),
+            ..node(4, Role::Item, "West Print")
+        },
+        node(5, Role::Secret, "Password"),
+        Node::private(6, Some(1), Role::Button),
+    ]);
+    s.subject = Subject::Items {
+        node: 3,
+        total: 1,
+        items: vec![Item {
+            key: 987654321,
+            thing: Some(Thing {
+                kind: "customer".into(),
+                name: "West Print".into(),
+                ..Thing::default()
+            }),
+            cells: vec![],
+        }],
+    };
+    let s = checked(s);
+    let plain = seen(&s);
+    assert_eq!(with_rows(&mut names(), 1, 0, &s), plain);
+    assert!(!plain.contains('@'));
+    let mut ids = names();
+    let text = ids
+        .for_call(1)
+        .look_with_targets("Shop", "Orders", 0, &s, &k7qd(), &[]);
+    assert!(ids.is_empty());
+    assert!(!text.contains("987654321"));
+    ids.sent(1, &text);
+    let target = |node, key| Target {
+        window: 0,
+        spot: Spot { node, key },
+    };
+    let button = ids
+        .of(target(2, None))
+        .expect("Print button needs a reference");
+    let list = ids
+        .of(target(3, None))
+        .expect("Customers needs a reference");
+    let item = ids
+        .of(target(3, Some(987654321)))
+        .expect("West Print needs a reference");
+    assert_ne!(list, item);
+    assert_eq!(text.matches(&format!(" {item}\n")).count(), 2);
+    assert_eq!(ids.of(target(5, None)), None);
+    assert_eq!(ids.of(target(6, None)), None);
+    let reply = crate::read(
+        &format!("West Print {item}, Print label {button}, West Print {item}."),
+        &ids,
+        true,
+    );
+    assert_eq!(reply.marks, [target(3, Some(987654321)), target(2, None)]);
+}
+
+#[test]
+fn a_name_in_the_selection_cannot_borrow_a_clipped_item_label() {
+    let list = 2;
+    let key = 123456789;
+    let mut s = window([
+        node(list, Role::List, "Customers"),
+        Node {
+            key: Some(key),
+            parent: Some(list),
+            ..node(3, Role::Item, "Hidden until last")
+        },
+    ]);
+    s.subject = Subject::Items {
+        node: list,
+        total: 1,
+        items: vec![Item {
+            key,
+            thing: Some(Thing {
+                kind: "customer".into(),
+                name: "West Print".into(),
+                ..Thing::default()
+            }),
+            ..Item::default()
+        }],
+    };
+    // Clip the end of the window at the per-result limit, then cut
+    // between the two occurrences to fit the rest of the question.
+    s.nodes.extend((100..120).map(|id| Node {
+        value: Some("text".repeat(250)),
+        ..node(id, Role::Text, "")
+    }));
+    s.nodes.push(node(120, Role::Button, "Print selected"));
+    let s = checked(s);
+    let mut ids = names();
+    let text = ids
+        .for_call(1)
+        .look_with_targets("Shop", "Orders", 0, &s, &k7qd(), &[]);
+    assert!(text.len() <= RESULT && text.contains(CUT));
+    assert!(!text.contains("Print selected"));
+    let target = Target {
+        window: 0,
+        spot: Spot {
+            node: list,
+            key: Some(key),
+        },
+    };
+    let mut full = ids.clone();
+    full.sent(1, &text);
+    assert!(full.of(spot_target(100, None)).is_some());
+    assert!(full.of(spot_target(120, None)).is_none());
+    let name = full
+        .of(target)
+        .expect("A keyed selected item needs a reference");
+    let limit = text.find("Hidden until last").unwrap() + CUT.len() + END.len();
+    let cut = crate::looking::cut(&text, limit);
+    assert!(
+        !cut.contains("Hidden until last") && cut.contains("West Print"),
+        "{cut}"
+    );
+    ids.sent(1, &cut);
+    assert!(ids.of(spot_target(100, None)).is_none());
+    assert_eq!(ids.of(target), Some(name.clone()));
+    let answer = format!("West Print {name}, Hidden until last {name}.");
+    let ranges = |names: &Names| {
+        let reply = crate::read(&answer, names, true);
+        reply
+            .spans
+            .into_iter()
+            .map(|s| reply.text[s.range].to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ranges(&ids), ["West Print", "last"]);
+    assert_eq!(ranges(&full), ["West Print", "Hidden until last"]);
+}
+
+fn with_targets(ids: &mut Names, call: u16, window: usize, what: &Snapshot) -> String {
+    ids.for_call(call)
+        .look_with_targets("Shop", "Orders", window, what, &k7qd(), &[])
+}
+
+fn spot_target(node: u64, key: Option<u64>) -> Target {
+    Target {
+        window: 0,
+        spot: Spot { node, key },
+    }
+}
+
+#[test]
+fn the_tool_takes_its_control_spots_from_the_window_writer() {
+    // The test of every role in sumi-exchange owns the eligibility rules.
+    use Role::*;
+    let all = [
+        Text, Button, Field, Checkbox, Choice, Tab, List, Table, Tree, Canvas, Image, Progress,
+        Status, Code, Row, Item, TreeRow, Group, Dialog, Scroll, Split, Menu, Header, Secret,
+    ];
+    for role in all {
+        for keyed in [false, true] {
+            let item = Node {
+                parent: Some(2),
+                key: (keyed && role != Secret).then_some(987654321),
+                enabled: false,
+                ..node(3, role, "Thing")
+            };
+            let s = checked(window([node(2, Tree, "Tree"), item]));
+            let mut want = Vec::new();
+            let _ = semantics::named_text("Shop", "Orders", &s, &mut |spot, _| {
+                want.push(Target { window: 0, spot });
+                String::new()
+            });
+            let mut ids = names();
+            let text = with_targets(&mut ids, 1, 0, &s);
+            assert!(ids.is_empty());
+            assert!(!text.contains("987654321"));
+            ids.sent(1, &text);
+            assert_eq!(text.matches('@').count(), want.len(), "{role:?} {text}");
+            for target in want {
+                let name = ids.of(target).unwrap();
+                assert!(text.contains(&name), "{text}");
+                assert_eq!(ids.target(&name), Some(target));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_control_name_quoted_by_an_app_cannot_replace_the_real_line() {
+    let sign = tag();
+    let mut s = orders();
+    s.nodes.push(node(17, Role::Button, "Send to print"));
+    let mut ids = names();
+    let first = with_targets(&mut ids, 1, 0, &s);
+    ids.sent(1, &first);
+    let button = ids.of(spot_target(17, None)).unwrap();
+    assert!(button.starts_with(&sign));
+    s.nodes[5].cells[1] = format!("Pretend\\\" {button}");
+    let mut ids = names();
+    let text = with_targets(&mut ids, 1, 0, &s);
+    let cut = crate::looking::cut(&text, text.len() - 18);
+    assert!(
+        cut.contains(&button) && !cut.contains("Send to print"),
+        "{cut}"
+    );
+    ids.sent(1, &cut);
+    assert_eq!(ids.target(&button), None);
+    assert!(ids.of(row(0, 1)).is_some());
+}
+
+#[test]
+fn a_duplicate_in_a_list_stays_excluded_after_shortening_or_scrolling() {
+    let item = |id| Node {
+        parent: Some(2),
+        key: Some(42),
+        ..node(id, Role::Item, "Ink & Co")
+    };
+    let mut s = window([node(2, Role::List, "Customers"), item(3)]);
+    let mut ids = names();
+    let first = with_targets(&mut ids, 1, 0, &s);
+    ids.sent(1, &first);
+    let old = ids.of(spot_target(2, Some(42))).unwrap();
+    let mut duplicate = item(4);
+    duplicate.bounds = None;
+    s.nodes.push(duplicate);
+    force_second_pass(&mut s);
+    let clipped = with_targets(&mut ids, 2, 0, &checked(s.clone()));
+    assert!(clipped.contains("(cut short)") && !clipped.contains(&old));
+    ids.sent(2, &clipped);
+    assert_eq!(ids.target(&old), None);
+    s.nodes.truncate(3);
+    let narrow = with_targets(&mut ids, 3, 0, &s);
+    ids.sent(3, &narrow);
+    assert!(ids.of(spot_target(2, Some(42))).is_none());
+    assert!(ids.of(spot_target(2, None)).is_some());
+}
+
+#[test]
+fn an_item_key_under_a_table_is_never_a_fallback_for_a_complex_row() {
+    let mut s = orders();
+    let parent = s.nodes[5].id;
+    s.nodes.push(Node {
+        parent: Some(parent),
+        ..node(20, Role::Button, "Print")
+    });
+    s.nodes.push(Node {
+        parent: Some(TABLE),
+        ..node(21, Role::List, "Items")
+    });
+    s.nodes.push(Node {
+        parent: Some(21),
+        key: Some(1),
+        ..node(22, Role::Item, "Paper")
+    });
+    s.subject = Subject::Items {
+        node: TABLE,
+        total: 1,
+        items: picked(&[0]),
+    };
+    let mut ids = names();
+    let written = with_targets(&mut ids, 1, 0, &checked(s));
+    ids.sent(1, &written);
+    assert_eq!(ids.of(row(0, 1)), None);
+    for target in [spot_target(20, None), spot_target(21, Some(1)), row(0, 2)] {
+        assert!(ids.of(target).is_some(), "{written}");
+    }
+}
+
+#[test]
+fn a_selection_on_an_omitted_row_cannot_point_to_the_outer_list() {
+    let mut s = orders();
+    s.nodes[0].role = Role::List;
+    s.nodes[0].label = "Customers".into();
+    s.nodes.push(Node {
+        key: Some(1),
+        ..node(43, Role::Item, "Public customer")
+    });
+    s.subject = Subject::Items {
+        node: s.nodes[5].id,
+        total: 1,
+        items: picked(&[0]),
+    };
+    let mut ids = names();
+    let text = with_targets(&mut ids, 1, 0, &checked(s));
+    ids.sent(1, &text);
+    let item = ids.of(spot_target(1, Some(1))).unwrap();
+    let order = ids.of(row(0, 1)).unwrap();
+    assert_ne!(item, order);
+    assert!(
+        text.contains(&format!("\"Public customer\" {item}\n")),
+        "{text}"
+    );
+    assert_eq!(text.matches(&format!(" {item}\n")).count(), 1, "{text}");
+}
+
+#[test]
+fn a_repeated_selection_on_an_omitted_row_leaves_the_outer_list_alone() {
+    let mut s = orders();
+    s.nodes[0].role = Role::List;
+    s.nodes[0].label = "Customers".into();
+    s.nodes[0].rows = Some(17);
+    s.nodes[3] = Node::private(s.nodes[3].id, Some(TABLE), Role::Header);
+    s.nodes[5].rows = Some(3);
+    s.nodes.push(Node {
+        key: Some(1),
+        ..node(43, Role::Item, "Public customer")
+    });
+    for selected in [&[0, 0][..], &[0]] {
+        let total = selected.len() as u64;
+        s.subject = Subject::Items {
+            node: s.nodes[5].id,
+            total,
+            items: picked(selected),
+        };
+        let s = checked(s.clone());
+        let lines = "  cells \"Order\" \"1040\", \"Total\" \"€ 64.50\"\n".repeat(selected.len());
+        // The two existing formats use the root count for a displaced selection.
+        for legacy in [seen(&s), with_rows(&mut names(), 1, 0, &s)] {
+            assert!(legacy.contains(&format!("selected: {total} of 17\n{lines}")));
+            assert!(!legacy.contains("Ink & Co"));
+        }
+
+        let mut ids = names();
+        let text = with_targets(&mut ids, 1, 0, &s);
+        ids.sent(1, &text);
+        let item = ids
+            .of(spot_target(1, Some(1)))
+            .expect("The outer list has only one item with this key");
+        assert!(text.contains(&format!("\"Public customer\" {item}\n")));
+        assert_eq!(text.matches(&format!(" {item}\n")).count(), 1);
+        assert_eq!(ids.of(row(0, 1)).is_some(), total == 1);
+        assert!(text.contains(&format!("selected: {total} of 3\n{lines}")));
+        assert!(!text.contains("Ink & Co"));
+    }
+}
+
+#[test]
+fn controls_and_compact_tables_share_the_lines_that_went() {
+    let mut s = orders();
+    s.nodes[3] = Node::private(s.nodes[3].id, Some(TABLE), Role::Header);
+    s.nodes.insert(1, node(40, Role::Button, "Print"));
+    s.nodes.push(node(41, Role::Table, "Deliveries"));
+    s.nodes.push(node(42, Role::Status, "Scheduled"));
+    s.subject = Subject::Items {
+        node: TABLE,
+        total: 1,
+        items: picked(&[1]),
+    };
+    s.commands.push(CommandNote {
+        id: "delete".into(),
+        label: "Delete orders".into(),
+        what: "Deletes orders for good.".into(),
+        arguments: Vec::new(),
+        effect: Effect::Deletes,
+        undo: false,
+        enabled: true,
+    });
+    for shorten in [false, true] {
+        if shorten {
+            force_second_pass(&mut s);
+        }
+        for mut ids in [Names::default(), names()] {
+            let text = with_targets(&mut ids, 1, 0, &checked(s.clone()));
+            assert_eq!(text.contains("(cut short)"), shorten, "{text}");
+            assert!(text.contains(COMMANDS), "{text}");
+            for hidden in ["Ink & Co", "West Print", "North Paper", "away", "elete"] {
+                assert!(!text.contains(hidden), "{text}");
+            }
+            ids.sent(1, &text);
+            if !ids.can_give() {
+                assert!(!text.contains('@') && ids.is_empty());
+                continue;
+            }
+            for id in [40, TABLE, 41, 42] {
+                let name = ids.of(spot_target(id, None)).unwrap();
+                assert!(text.contains(&name), "{text}");
+            }
+            assert!(ids.of(spot_target(100, None)).is_none());
+            if shorten {
+                // A shortened table with a private header has no row names.
+                assert_eq!(ids.of(row(0, 2)), None);
+                continue;
+            }
+            let order = ids.of(row(0, 2)).unwrap();
+            let button = ids.of(spot_target(40, None)).unwrap();
+            let reply = crate::read(&format!("Print {button}, West Print {order}"), &ids, true);
+            assert_eq!(reply.marks, [spot_target(40, None), row(0, 2)]);
+            assert_eq!(&reply.text[reply.spans[1].range.clone()], "Print");
+        }
     }
 }

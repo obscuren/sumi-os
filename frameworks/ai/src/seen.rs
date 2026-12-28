@@ -4,7 +4,7 @@
 //! real model. All else is what `sumi_exchange::semantics` writes. Every text of the app is in quotes and on
 //! one line, so none can look like a line of ours.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use sumi_exchange::semantics::{
     self, Item, Node, Role, Snapshot, Spot, Subject, Thing, Worth, quoted, state,
@@ -14,6 +14,7 @@ use sumi_proto::llm::seen;
 
 use crate::context::{BEGIN, END, short};
 use crate::looking::{CUT, RESULT, cut};
+use crate::names::Binding;
 use crate::{AppSkill, Code, Names, Outcome, Skills, Target};
 
 /// So many rows of a table are told.
@@ -75,8 +76,9 @@ pub fn look_with_skills(
 impl Names {
     /// Remember ambiguous row keys from a refresh without a tool result,
     /// for instance after a refused search. Use the same window and
-    /// snapshot as [crate::Tables::seen]. Both [crate::ResultNames::look]
-    /// and [crate::ResultNames::look_with_rows] do this for the windows they describe.
+    /// snapshot as [crate::Tables::seen]. [crate::ResultNames::look],
+    /// [crate::ResultNames::look_with_rows] and [crate::ResultNames::look_with_targets]
+    /// do this for the windows they describe.
     pub fn observe_rows(&mut self, window: usize, what: &Snapshot) {
         self.direct().row_items(window, what);
     }
@@ -117,6 +119,7 @@ impl crate::ResultNames<'_> {
             window,
             names: self,
             items: None,
+            controls: false,
         }
         .write(app, title, what, code, entries)
     }
@@ -141,6 +144,31 @@ impl crate::ResultNames<'_> {
             window,
             names: self,
             items: Some(items),
+            controls: false,
+        }
+        .write(app, title, what, code, entries)
+    }
+
+    /// Like [Self::look_with_rows], also naming the controls, list items
+    /// and other things for which [semantics::named_text] gives a spot.
+    /// A name tells where to ask for a mark. A live window can still
+    /// refuse it, for instance if the control is no longer there.
+    #[must_use]
+    pub fn look_with_targets(
+        mut self,
+        app: &str,
+        title: &str,
+        window: usize,
+        what: &Snapshot,
+        code: &Code,
+        entries: &[(&str, &AppSkill)],
+    ) -> String {
+        let items = self.row_items(window, what);
+        Look {
+            window,
+            names: self,
+            items: Some(items),
+            controls: true,
         }
         .write(app, title, what, code, entries)
     }
@@ -174,6 +202,7 @@ struct Look<'a> {
     window: usize,
     names: crate::ResultNames<'a>,
     items: Option<BTreeSet<Spot>>,
+    controls: bool,
 }
 
 impl Look<'_> {
@@ -291,6 +320,44 @@ pub fn why(error: ReadError) -> Outcome {
     Outcome::Good(says.into())
 }
 
+// A selected item can occur twice with different words. Keep both
+// occurrences in the order named_text asks for them.
+#[derive(Default)]
+struct Controls(VecDeque<(String, Binding)>);
+
+impl Controls {
+    fn name(&mut self, look: &mut Look<'_>, spot: Spot, labels: &[&str]) -> String {
+        if !look.controls || !look.names.can_give() || !look.names.allows(look.window, spot) {
+            return String::new();
+        }
+        if spot.key.is_some()
+            && !look
+                .items
+                .as_ref()
+                .is_some_and(|items| items.contains(&spot))
+        {
+            return String::new();
+        }
+        let target = Target {
+            window: look.window,
+            spot,
+        };
+        let (name, binding) = look.names.reserve(target, labels);
+        self.0.push_back((name.clone(), binding));
+        name
+    }
+
+    fn write(&mut self, out: &mut String, line: &str, look: &mut Look<'_>) {
+        // Only the writer's last word outside the quotes can be a name.
+        if let Some((_, last)) = line.rsplit_once(' ')
+            && let Some((_, binding)) = self.0.pop_front_if(|(name, _)| name == last)
+        {
+            look.names.record(out.len(), binding);
+        }
+        out.extend([line, "\n"]);
+    }
+}
+
 fn inside(app: &str, title: &str, what: &Snapshot, look: &mut Look<'_>) -> String {
     if what.check().is_err() {
         return semantics::text(app, title, what).to_string();
@@ -308,7 +375,6 @@ fn inside(app: &str, title: &str, what: &Snapshot, look: &mut Look<'_>) -> Strin
         .values()
         .flat_map(|t| t.columns.iter().chain(&t.rows));
     let parts: BTreeSet<_> = parts.map(|n| n.id).collect();
-    rest.nodes.retain(|n| !parts.contains(&n.id));
     let picked = match &what.subject {
         Subject::Items { node, total, items } if tables.contains_key(node) => {
             rest.subject = Subject::Nothing;
@@ -320,13 +386,21 @@ fn inside(app: &str, title: &str, what: &Snapshot, look: &mut Look<'_>) -> Strin
         }
         _ => None,
     };
+    let mut plain_head = None;
     if let Subject::Items { node, .. } | Subject::Text { node, .. } = &mut rest.subject
         && parts.contains(node)
-        && let Some(root) = rest.nodes.first()
     {
-        // The text of what is selected does not say where it is, and its place is gone here.
-        *node = root.id;
+        if look.controls {
+            // Write the masked selection while its row or header still exists.
+            // Moving it to the root would make its keys count against an outer list.
+            plain_head = Some(semantics::text(app, title, &rest).head);
+            rest.subject = Subject::Nothing;
+        } else if let Some(root) = rest.nodes.first() {
+            // The older formats use the root's count for this selection.
+            *node = root.id;
+        }
     }
+    rest.nodes.retain(|n| !parts.contains(&n.id));
 
     // Narrow the original set on each pass. Dropping a child out of
     // sight can make a header or row look simple on the second pass.
@@ -334,24 +408,32 @@ fn inside(app: &str, title: &str, what: &Snapshot, look: &mut Look<'_>) -> Strin
         keep_simple_rows(items, &tables);
     }
 
-    // Only tables have a name, so the end of a line tells whether it is that of a table.
     let mut named = BTreeMap::new();
-    let text = semantics::named_text(app, title, &rest, &mut |spot, _| {
-        let Some(table) = tables.get(&spot.node).filter(|_| spot.key.is_none()) else {
-            return String::new();
+    let mut controls = Controls::default();
+    let text = semantics::named_text(app, title, &rest, &mut |spot, labels| {
+        let Some(table) = tables.get(&spot.node) else {
+            return controls.name(look, spot, labels);
         };
-        // Our table line omits any cells on the table node itself.
-        let n = table.node;
-        let thing = n.thing.as_ref().map_or("", |t| t.name.as_str());
+        // Only the compact table writer may name a table row.
+        if spot.key.is_some() {
+            return String::new();
+        }
         let target = Target {
             window: look.window,
             spot,
         };
+        // Our table line omits any cells on the table node itself.
+        let n = table.node;
+        let thing = n.thing.as_ref().map_or("", |t| t.name.as_str());
         let (name, binding) = look.names.reserve(target, &[&n.label, thing]);
         named.insert(name.clone(), (table, binding));
         name
     });
-    let mut out = text.head.replace("commands: none\n", "");
+    let mut out = String::new();
+    let head = plain_head.unwrap_or(text.head);
+    for line in head.lines().filter(|line| *line != "commands: none") {
+        controls.write(&mut out, line, look);
+    }
     if let Some(picked) = &picked {
         out.truncate(out.len() - "selected: nothing\n".len());
         // With one table the short words are enough.
@@ -381,7 +463,7 @@ fn inside(app: &str, title: &str, what: &Snapshot, look: &mut Look<'_>) -> Strin
                 let above = picked.as_ref().filter(|p| p.table == table.node.id);
                 table.write(&mut out, spaces, last, above, look);
             }
-            None => out.extend([line, "\n"]),
+            None => controls.write(&mut out, line, look),
         }
     }
     out
@@ -780,7 +862,7 @@ fn keep_simple_rows(items: &mut BTreeSet<Spot>, tables: &BTreeMap<u64, Table<'_>
             }
         }
     }
-    items.retain(|spot| public.contains(&spot.node));
+    items.retain(|spot| !tables.contains_key(&spot.node) || public.contains(&spot.node));
 }
 
 /// A copy only if a custom description includes a private header.

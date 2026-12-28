@@ -8,11 +8,13 @@ status: current
 verified_at: "e5b3c6d3bcce3eb05b7ded79d4afde75bfbc02e4"
 order: 10
 sources:
+  - frameworks/ai/src/context.rs
   - frameworks/ai/src/names.rs
   - frameworks/ai/src/found.rs
   - frameworks/ai/src/found/tests/rows.rs
   - frameworks/ai/src/looking/tests.rs
   - frameworks/ai/src/seen.rs
+  - frameworks/ai/src/seen/tests.rs
   - frameworks/ai/src/looking.rs
   - user-std/kokoro/src/tests/finds.rs
   - user-std/appd/src/recipes/bundle.rs
@@ -491,8 +493,10 @@ uses the masked descriptions when it chooses a tag, writes the
 selection and fits the contents into the available room. This keeps
 a private cell out of the words against which a reference is matched.
 A table with only private columns can still give an order's name.
-Kami cannot mark that row,
-so the writer gives it no short name.
+Kami cannot mark that row, so `ResultNames::look_with_rows` and
+`ResultNames::look_with_targets` give it no short name. `Context::named`
+uses the [description writer's rules](../../reference/kami/description-text.md#names-for-things)
+and can give that row a name.
 
 For a search, `ResultNames::found` takes the
 answer and the keys together. The first key belongs to the first row
@@ -514,6 +518,17 @@ later search result can therefore share one name. A new name becomes
 usable only if the final request includes its line. Searching kept
 rows cannot recreate a live target. The [worked example](../../developers/assistant/using-sumi-ai.md#keep-a-reference-to-a-live-row)
 exercises this path in the library. Kokoro still uses `Reader::find`.
+
+The internal client can also use `ResultNames::look_with_targets`
+for [a list and a button](../../developers/assistant/using-sumi-ai.md#refer-to-a-control-or-list-item).
+The list owns the key of West Print. The button has its own node.
+`semantics::named_text` asks for a name as it writes each eligible
+line. It can ask twice for West Print, once in the selection and
+once in the list. The writer keeps both sets of words in line order.
+If the list line does not fit, the selection still identifies the
+customer, but only the words in the selection can match the answer.
+A name quoted inside a cell cannot stand in for the button's line.
+The target must still pass the live check under D7y.
 
 `appd` cannot check whether the answer is true. It does not see the table. An app can claim that any order is
 the largest, as it can write anything in its window.
