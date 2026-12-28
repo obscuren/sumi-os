@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use sumi_exchange::semantics::{
-    self, Item, Node, Role, Snapshot, Subject, Thing, Worth, quoted, state,
+    self, Item, Node, Role, Snapshot, Spot, Subject, Thing, Worth, quoted, state,
 };
 use sumi_exchange::wire::ReadError;
 use sumi_proto::llm::seen;
@@ -72,6 +72,16 @@ pub fn look_with_skills(
     names.direct().look(app, title, window, what, code, entries)
 }
 
+impl Names {
+    /// Remember ambiguous row keys from a refresh without a tool result,
+    /// for instance after a refused search. Use the same window and
+    /// snapshot as [crate::Tables::seen]. Both [crate::ResultNames::look]
+    /// and [crate::ResultNames::look_with_rows] do this for the windows they describe.
+    pub fn observe_rows(&mut self, window: usize, what: &Snapshot) {
+        self.direct().row_items(window, what);
+    }
+}
+
 impl crate::ResultNames<'_> {
     /// Like [crate::look_with_skills], but reserve names until the model is sent the
     /// result of this call. Use an empty slice when no app recipes are offered.
@@ -85,22 +95,99 @@ impl crate::ResultNames<'_> {
         code: &Code,
         entries: &[(&str, &AppSkill)],
     ) -> String {
+        // A description can reveal a conflict with an earlier search
+        // even when this particular call only names the tables.
+        self.row_items(window, what);
+        Look {
+            window,
+            names: self,
+            items: None,
+        }
+        .write(app, title, what, code, entries)
+    }
+
+    /// Like [Self::look], also naming simple rows in view or selected
+    /// in a table with a public column. A row needs a unique key in that
+    /// table and a visible label on its line. The key stays local, and
+    /// the name counts only after [Names::sent].
+    #[must_use]
+    pub fn look_with_rows(
+        mut self,
+        app: &str,
+        title: &str,
+        window: usize,
+        what: &Snapshot,
+        code: &Code,
+        entries: &[(&str, &AppSkill)],
+    ) -> String {
+        // A duplicate out of sight may disappear on the second pass.
+        let items = self.row_items(window, what);
+        Look {
+            window,
+            names: self,
+            items: Some(items),
+        }
+        .write(app, title, what, code, entries)
+    }
+
+    fn row_items(&mut self, window: usize, what: &Snapshot) -> BTreeSet<Spot> {
+        if !self.can_give() || what.check().is_err() {
+            return BTreeSet::new();
+        }
+        // A selection can still tell us a key is ambiguous when the
+        // window description no longer has room for its table.
+        let (items, conflicts) = Spot::items_with_conflicts(what);
+        for spot in conflicts {
+            self.exclude(window, spot);
+        }
+        for (node, table) in tables(what) {
+            for key in table.excluded_keys(what, &items) {
+                self.exclude(
+                    window,
+                    Spot {
+                        node,
+                        key: Some(key),
+                    },
+                );
+            }
+        }
+        items
+    }
+}
+
+struct Look<'a> {
+    window: usize,
+    names: crate::ResultNames<'a>,
+    items: Option<BTreeSet<Spot>>,
+}
+
+impl Look<'_> {
+    fn write(
+        mut self,
+        app: &str,
+        title: &str,
+        what: &Snapshot,
+        code: &Code,
+        entries: &[(&str, &AppSkill)],
+    ) -> String {
         let (app, title) = (short(app).0, short(title).0);
         let begin = code.write(BEGIN);
         let end = code.write(END);
         let end = end.trim_end();
         let room = RESULT - begin.len() - end.len();
-        let mut body = inside(&app, &title, window, what, &mut self);
+        let masked = mask_private_columns(what, self.items.as_mut());
+        let what = masked.as_ref().unwrap_or(what);
+        let mut body = inside(&app, &title, what, &mut self);
         if body.len() > room && what.check().is_ok() {
-            self.restart();
-            body = inside(&app, &title, window, &in_view(what), &mut self);
+            self.names.restart();
+            body = inside(&app, &title, &in_view(what), &mut self);
         }
         // Fit the window first and reserve the line that says the recipe
         // list was cut. Looking can still shorten the whole result to fit
         // the remaining budget for the question.
         if !entries.is_empty()
             && entries.len() <= Skills::MAX
-            && body.len() + CUT.len() + 1 <= room
+            && body.len() + CUT.len() < room
             && what.check().is_ok()
         {
             for (alias, skill) in entries {
@@ -114,8 +201,38 @@ impl crate::ResultNames<'_> {
         }
         let full = [&begin, &body, end].concat();
         let result = cut(&full, RESULT);
-        self.finish(begin.len(), &full, &result, code);
+        self.names.finish(begin.len(), &full, &result, code);
         result
+    }
+
+    fn end_row(
+        &mut self,
+        out: &mut String,
+        at: usize,
+        table: &Table<'_>,
+        key: Option<u64>,
+        labels: &[&str],
+    ) {
+        let spot = Spot {
+            node: table.node.id,
+            key,
+        };
+        if self
+            .items
+            .as_ref()
+            .is_some_and(|items| items.contains(&spot))
+            && self.names.allows(self.window, spot)
+            && labels.iter().any(|label| crate::names::has_words(label))
+        {
+            let target = Target {
+                window: self.window,
+                spot,
+            };
+            let (name, binding) = self.names.reserve(target, labels);
+            self.names.record(at, binding);
+            out.extend([" ", &name]);
+        }
+        out.push('\n');
     }
 }
 
@@ -159,18 +276,12 @@ pub fn why(error: ReadError) -> Outcome {
     Outcome::Good(says.into())
 }
 
-fn inside(
-    app: &str,
-    title: &str,
-    window: usize,
-    what: &Snapshot,
-    names: &mut crate::ResultNames<'_>,
-) -> String {
+fn inside(app: &str, title: &str, what: &Snapshot, look: &mut Look<'_>) -> String {
     if what.check().is_err() {
         return semantics::text(app, title, what).to_string();
     }
     // Without names nothing would tell where a table stands, so its rows stay as they are.
-    let tables = match names.can_give() {
+    let tables = match look.names.can_give() {
         true => tables(what),
         false => BTreeMap::new(),
     };
@@ -202,14 +313,26 @@ fn inside(
         *node = root.id;
     }
 
+    // Narrow the original set on each pass. Dropping a child out of
+    // sight can make a header or row look simple on the second pass.
+    if let Some(items) = &mut look.items {
+        keep_simple_rows(items, &tables);
+    }
+
     // Only tables have a name, so the end of a line tells whether it is that of a table.
     let mut named = BTreeMap::new();
-    let text = semantics::named_text(app, title, &rest, &mut |spot, labels| {
-        let table = tables.get(&spot.node).filter(|_| spot.key.is_none());
-        let Some(table) = table else {
+    let text = semantics::named_text(app, title, &rest, &mut |spot, _| {
+        let Some(table) = tables.get(&spot.node).filter(|_| spot.key.is_none()) else {
             return String::new();
         };
-        let (name, binding) = names.reserve(Target { window, spot }, labels);
+        // Our table line omits any cells on the table node itself.
+        let n = table.node;
+        let thing = n.thing.as_ref().map_or("", |t| t.name.as_str());
+        let target = Target {
+            window: look.window,
+            spot,
+        };
+        let (name, binding) = look.names.reserve(target, &[&n.label, thing]);
         named.insert(name.clone(), (table, binding));
         name
     });
@@ -224,10 +347,10 @@ fn inside(
             .filter(|_| tables.len() > 1)
             .map(|(name, (_, binding))| {
                 // The selection says which table, but does not give its labels.
-                names.record(out.len(), binding.without_labels());
+                look.names.record(out.len(), binding.without_labels());
                 name.as_str()
             });
-        picked.write(&mut out, &tables[&picked.table], name);
+        picked.write(&mut out, &tables[&picked.table], name, look);
     }
     if has_commands {
         out.push_str(COMMANDS);
@@ -238,10 +361,10 @@ fn inside(
         let last = line.rsplit(' ').next().unwrap_or_default();
         match named.get(last) {
             Some((table, binding)) => {
-                names.record(out.len(), binding.clone());
+                look.names.record(out.len(), binding.clone());
                 let spaces = &line[..line.len() - line.trim_start_matches(' ').len()];
                 let above = picked.as_ref().filter(|p| p.table == table.node.id);
-                table.write(&mut out, spaces, last, above);
+                table.write(&mut out, spaces, last, above, look);
             }
             None => out.extend([line, "\n"]),
         }
@@ -254,7 +377,18 @@ pub(crate) struct Table<'a> {
     pub(crate) node: &'a Node,
     /// In the order of the cells.
     pub(crate) columns: Vec<&'a Node>,
+    /// A header with a child or in a group stays outside the compact table.
+    has_other_headers: bool,
+    /// Includes those outside the compact table.
+    has_private_header: bool,
+    /// The selection belongs to this table or one of its rows or wrappers.
+    has_selection: bool,
     rows: Vec<&'a Node>,
+    /// Includes rows in groups and rows with children, but none in another holder.
+    row_ids: Vec<u64>,
+    /// A selected key can be absent, but it cannot belong to a nested
+    /// item or a row with children, even if a simple row claims it too.
+    other_keys: Vec<u64>,
     /// There are others in view: those with something in them, those in a part of the table, and private ones.
     has_more_rows: bool,
     /// Of the row in view that has the most.
@@ -267,14 +401,20 @@ pub(crate) struct Table<'a> {
 pub(crate) fn tables(what: &Snapshot) -> BTreeMap<u64, Table<'_>> {
     let parents: BTreeSet<_> = what.nodes.iter().filter_map(|n| n.parent).collect();
     let mut tables = BTreeMap::new();
-    // The table that each node belongs to. A parent comes before what is in it.
+    // Keep the surrounding table for display, and the nearest owner of
+    // item keys. A scroll area or other wrapper does not own keys.
     let mut owners = BTreeMap::new();
     for node in &what.nodes {
         if node.role == Role::Table {
             let table = Table {
                 node,
                 columns: Vec::new(),
+                has_other_headers: false,
+                has_private_header: false,
+                has_selection: false,
                 rows: Vec::new(),
+                row_ids: Vec::new(),
+                other_keys: Vec::new(),
                 has_more_rows: false,
                 cells: 0,
                 is_cut_short: what.cut_short,
@@ -282,11 +422,23 @@ pub(crate) fn tables(what: &Snapshot) -> BTreeMap<u64, Table<'_>> {
             tables.insert(node.id, table);
         }
         let owner = node.parent.and_then(|parent| owners.get(&parent)).copied();
-        match node.role {
-            Role::Table => owners.insert(node.id, node.id),
-            _ => owner.and_then(|owner| owners.insert(node.id, owner)),
+        let inside = match node.role {
+            Role::Table => Some((node.id, node.id)),
+            Role::List | Role::Tree | Role::Canvas => owner.map(|(table, _)| (table, node.id)),
+            _ => owner,
         };
-        let Some(table) = owner.and_then(|owner| tables.get_mut(&owner)) else {
+        if let Some((table, holder)) = inside {
+            owners.insert(node.id, (table, holder));
+            if matches!(what.subject, Subject::Items { node: id, .. } if id == node.id)
+                && let Some(table) = tables.get_mut(&holder)
+            {
+                table.has_selection = true;
+            }
+        }
+        let Some((id, holder)) = owner else {
+            continue;
+        };
+        let Some(table) = tables.get_mut(&id) else {
             continue;
         };
         let is_direct = node.parent == Some(table.node.id);
@@ -294,10 +446,27 @@ pub(crate) fn tables(what: &Snapshot) -> BTreeMap<u64, Table<'_>> {
             table.cells = table.cells.max(node.cells.len());
         }
         let is_simple = is_direct && !parents.contains(&node.id);
+        if holder == id && matches!(node.role, Role::Row | Role::Item | Role::TreeRow) {
+            table.row_ids.push(node.id);
+        }
         match node.role {
-            Role::Header if is_simple => table.columns.push(node),
+            Role::Header if holder == id => {
+                table.has_private_header |= is_private(node);
+                if is_simple {
+                    table.columns.push(node);
+                } else {
+                    table.has_other_headers = true;
+                }
+            }
             Role::Row if is_simple && !is_private(node) => table.rows.push(node),
-            Role::Row => table.has_more_rows |= node.bounds.is_some() || is_private(node),
+            Role::Row | Role::Item | Role::TreeRow => {
+                if node.role == Role::Row {
+                    table.has_more_rows |= node.bounds.is_some() || is_private(node);
+                }
+                if holder == id {
+                    table.other_keys.extend(node.key);
+                }
+            }
             _ => {}
         }
     }
@@ -313,7 +482,14 @@ pub(crate) fn is_private(n: &Node) -> bool {
 
 impl Table<'_> {
     /// `above` is what the lines above tell of its selected rows.
-    fn write(&self, out: &mut String, spaces: &str, name: &str, above: Option<&Picked<'_>>) {
+    fn write(
+        &self,
+        out: &mut String,
+        spaces: &str,
+        name: &str,
+        above: Option<&Picked<'_>>,
+        look: &mut Look<'_>,
+    ) {
         out.extend([spaces, "table ", name]);
         let n = self.node;
         if !n.label.is_empty() {
@@ -362,18 +538,16 @@ impl Table<'_> {
             }
             given += 1;
             let name = n.thing.as_ref().map(|thing| thing.name.as_str());
-            out.extend([
-                spaces,
-                "  ",
-                &self.row(n.cells.iter(), name.unwrap_or(&n.label)),
-            ]);
+            let (row, labels) = self.row(n.cells.iter(), name.unwrap_or(&n.label));
+            let at = out.len();
+            out.extend([spaces, "  ", &row]);
             for says in states(n) {
                 out.extend([", ", &says]);
             }
             if is_selected(n) && above.is_none_or(|above| !above.tells(n)) {
                 out.push_str(", selected");
             }
-            out.push('\n');
+            look.end_row(out, at, self, n.key, &labels);
         }
         not_given(out, spaces, (rows.len() - given) as u64);
     }
@@ -384,20 +558,71 @@ impl Table<'_> {
         self.is_cut_short && !self.columns.is_empty() && self.cells > self.columns.len()
     }
 
-    /// The cells, in the order of the columns. `name` is for a row without any.
-    fn row<'a>(&self, cells: impl Iterator<Item = &'a String>, name: &str) -> String {
+    // A snapshot can lose the first header and the last cell at the
+    // same time. Equal counts cannot prove that the positions align.
+    fn uncertain_columns(&self) -> bool {
+        self.is_cut_short || self.has_other_headers
+    }
+
+    /// Kami can mark a row only with a public column. If headers are
+    /// missing we cannot tell which cells a private header covers.
+    pub(crate) fn can_name_rows(&self) -> bool {
+        self.columns.iter().any(|n| !is_private(n))
+            && !(self.uncertain_columns() && self.has_private_header)
+    }
+
+    /// What a later search must still leave unnamed. A filtered page
+    /// can omit one of two rows with the same key. Rows outside the
+    /// description are still candidates for a name on a live page.
+    pub(crate) fn excluded_keys(
+        &self,
+        what: &Snapshot,
+        eligible: &BTreeSet<Spot>,
+    ) -> BTreeSet<u64> {
+        let node = self.node.id;
+        let mut excluded = BTreeSet::from_iter(self.other_keys.iter().copied());
+        let known = self.rows.iter().filter_map(|row| row.key);
+        excluded.extend(known.filter(|&key| {
+            !eligible.contains(&Spot {
+                node,
+                key: Some(key),
+            })
+        }));
+        if let Subject::Items { items, .. } = &what.subject
+            && self.has_selection
+        {
+            let mut selected = BTreeSet::new();
+            for item in items {
+                if !selected.insert(item.key) {
+                    excluded.insert(item.key);
+                }
+            }
+        }
+        excluded
+    }
+
+    /// The line and the words it calls the row, leaving out private cells in both.
+    fn row<'a>(
+        &self,
+        cells: impl Iterator<Item = &'a String>,
+        name: &'a str,
+    ) -> (String, Vec<&'a str>) {
         let is_known = !self.lacks_columns();
         let columns = self.columns.iter().map(|n| is_known && is_private(n));
         let columns = columns.chain(std::iter::repeat(false));
-        let cell = |(cell, is_private): (&String, bool)| match is_private {
+        let mut labels = Vec::new();
+        let cell = |(cell, is_private): (&'a String, bool)| match is_private {
             true => PRIVATE.into(),
-            false => said(cell),
+            false => {
+                labels.push(cell.as_str());
+                said(cell)
+            }
         };
         let cells: Vec<_> = cells.zip(columns).map(cell).collect();
         if cells.is_empty() {
-            return said(name);
+            return (said(name), vec![name]);
         }
-        cells.join(" ")
+        (cells.join(" "), labels)
     }
 }
 
@@ -423,14 +648,17 @@ impl Picked<'_> {
     }
 
     /// `name` is that of the table, if there is more than one.
-    fn write(&self, out: &mut String, table: &Table<'_>, name: Option<&str>) {
+    fn write(&self, out: &mut String, table: &Table<'_>, name: Option<&str>, look: &mut Look<'_>) {
         out.extend(["selected: ", &number_of(self.total, "row"), " of the table"]);
         if let Some(name) = name {
             out.extend([" ", name]);
         }
         out.push('\n');
         for item in self.given() {
-            out.extend(["  ", &table.item(item), "\n"]);
+            let at = out.len();
+            let (row, labels) = table.item(item);
+            out.extend(["  ", &row]);
+            look.end_row(out, at, table, Some(item.key), &labels);
         }
         not_given(out, "", self.total - self.given().count() as u64);
     }
@@ -439,7 +667,7 @@ impl Picked<'_> {
 impl Table<'_> {
     /// A selected row. The app says for itself what is in it, so the short form of the other rows is only for
     /// one with just the columns of the table.
-    fn item(&self, item: &Item) -> String {
+    fn item<'a>(&self, item: &'a Item) -> (String, Vec<&'a str>) {
         let titles = self.columns.iter().map(|n| &n.label);
         if !item.cells.is_empty() && item.cells.iter().map(|(title, _)| title).eq(titles) {
             return self.row(item.cells.iter().map(|(_, cell)| cell), "");
@@ -450,7 +678,9 @@ impl Table<'_> {
         if !cells.is_empty() {
             says.push(["cells ", &cells.join(", ")].concat());
         }
-        says.join(", ")
+        let names = item.thing.iter().map(|t| t.name.as_str());
+        let labels = names.chain(item.cells.iter().map(|(_, value)| value.as_str()));
+        (says.join(", "), labels.collect())
     }
 }
 
@@ -519,6 +749,112 @@ pub(crate) fn said_column(title: &str, worth: Option<&Worth>, more: Option<&str>
 fn not_given(out: &mut String, spaces: &str, n: u64) {
     if n > 0 {
         out.extend([spaces, "  (", &grouped(n), " more not given)\n"]);
+    }
+}
+
+fn keep_simple_rows(items: &mut BTreeSet<Spot>, tables: &BTreeMap<u64, Table<'_>>) {
+    let mut public = BTreeSet::new();
+    for (&node, table) in tables {
+        if table.can_name_rows() {
+            public.insert(node);
+            for &key in &table.other_keys {
+                items.remove(&Spot {
+                    node,
+                    key: Some(key),
+                });
+            }
+        }
+    }
+    items.retain(|spot| public.contains(&spot.node));
+}
+
+/// Kami omits private columns altogether. An app that sends a private
+/// header instead can leave cells in the corresponding positions. Clear
+/// those before either pass, while the original headers are still here.
+/// A selection can outlive the entire table in the shorter description.
+fn mask_private_columns(what: &Snapshot, items: Option<&mut BTreeSet<Spot>>) -> Option<Snapshot> {
+    let private = |n: &Node| n.role == Role::Header && is_private(n);
+    if !what.nodes.iter().any(private) || what.check().is_err() {
+        return None;
+    }
+    let tables = tables(what);
+    // Retain the original exclusions even if a private header is
+    // dropped with an offscreen group in the second pass.
+    let with_rows = items.is_some();
+    if let Some(items) = items {
+        keep_simple_rows(items, &tables);
+    }
+    let mut masked = what.clone();
+    // The selection goes in the head, before the nodes. If the owner
+    // did not fit we cannot tell which private columns apply to it.
+    if let Subject::Items { node, items, .. } = &mut masked.subject
+        && !what.nodes.iter().any(|n| n.id == *node)
+    {
+        for item in items {
+            item.cells.clear();
+        }
+    }
+    let mut rows = BTreeMap::new();
+    for table in tables.values().filter(|t| t.has_private_header) {
+        // The ordinary description reports unplaced cells when the
+        // original snapshot ended partway through its public headers.
+        // A writer that can name rows withholds uncertain cells too.
+        let unplaced = table.lacks_columns()
+            && !table.has_other_headers
+            && table.columns.iter().any(|n| !is_private(n));
+        if with_rows || !unplaced {
+            for id in &table.row_ids {
+                rows.insert(*id, table);
+            }
+        }
+        if let Subject::Items { items, .. } = &mut masked.subject
+            && table.has_selection
+        {
+            // Selection cells can arrive in a different order. A public
+            // header without a title looks just like a private one.
+            let unnamed = table
+                .columns
+                .iter()
+                .any(|n| !is_private(n) && n.label.is_empty());
+            for item in items {
+                if table.uncertain_columns() {
+                    item.cells.clear();
+                    continue;
+                }
+                let titles = table.columns.iter().map(|n| &n.label);
+                if !unnamed && item.cells.iter().map(|(title, _)| title).eq(titles) {
+                    table.mask(item.cells.iter_mut().map(|(_, value)| value));
+                } else {
+                    // A partial or differently ordered selection has its
+                    // own titles. Only keep cells explicitly named by a
+                    // public column. A private header has no title.
+                    item.cells.retain(|(title, _)| {
+                        !title.is_empty()
+                            && table
+                                .columns
+                                .iter()
+                                .any(|n| !is_private(n) && n.label == *title)
+                    });
+                }
+            }
+        }
+    }
+    for row in &mut masked.nodes {
+        if let Some(table) = rows.get(&row.id) {
+            table.mask(row.cells.iter_mut());
+        }
+    }
+    Some(masked)
+}
+
+impl Table<'_> {
+    fn mask<'a>(&self, cells: impl Iterator<Item = &'a mut String>) {
+        let uncertain = self.uncertain_columns();
+        for (i, cell) in cells.enumerate() {
+            if uncertain || self.columns.get(i).is_some_and(|n| is_private(n)) {
+                cell.clear();
+            }
+        }
     }
 }
 

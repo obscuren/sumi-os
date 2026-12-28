@@ -740,6 +740,179 @@ fn listed<'a>(window: usize, app: &'a str, title: &'a str) -> Listed<'a> {
 }
 
 #[test]
+fn a_mark_covers_the_label_with_the_hidden_code() {
+    let mut ids = names();
+    let target = Target::window(0);
+    let title = "Top K7QD Invoice";
+    let text = ids.for_call(1).list(&[listed(0, "Files", title)], &k7qd());
+    let sent = clean_result(&text, &k7qd());
+    assert!(sent.contains("\"Top … Invoice\""));
+    ids.sent(1, &sent);
+    let alias = ids.of(target).unwrap();
+    let marked = |words: &str| {
+        let reply = read(&format!("Read {words} {alias}."), &ids, true);
+        assert_eq!(reply.marks, [target]);
+        reply.text[reply.spans[0].range.clone()].to_owned()
+    };
+    assert_eq!(marked("Top … Invoice"), "Top … Invoice");
+    assert_eq!(marked(title), "Invoice");
+}
+
+#[test]
+fn a_quoted_table_name_cannot_restore_a_clipped_table() {
+    use crate::seen::tests::{table, window};
+    use sumi_exchange::semantics::{Node, Role};
+
+    let mut ids = names();
+    let alias = names().name(Target::window(0));
+    let hidden = format!("{}2", alias.trim_end_matches('1'));
+    let mut snapshot = window(table(&[["1", &hidden, "20"]], 1));
+    let mut other = table(&[], 0);
+    for node in &mut other {
+        node.id += 100;
+        if let Some(parent) = &mut node.parent
+            && *parent != 1
+        {
+            *parent += 100;
+        }
+    }
+    let mut filler = Node::new(88, Some(1), Role::Text);
+    filler.bounds = snapshot.nodes[0].bounds;
+    filler.value = Some("x".repeat(960));
+    snapshot.nodes.push(filler);
+    snapshot.nodes.extend(other);
+    snapshot.fit();
+    snapshot.check().unwrap();
+    let mut tables = crate::Tables::default();
+    tables.seen(0, &snapshot);
+    let full = ids
+        .for_call(1)
+        .look("Shop", "Orders", 0, &snapshot, &k7qd(), &[]);
+    let sent = cut(&clean_result(&full, &k7qd()), LEAST);
+    assert!(full.contains(&format!("table {hidden} ")));
+    assert!(sent.contains(CUT));
+    assert!(sent.contains(&format!("\"{hidden}\"")));
+    assert!(!sent.contains(&format!("table {hidden} ")), "{sent}");
+    ids.sent(1, &sent);
+    let ask = |name| crate::found::tests::asked(name, "");
+    assert!(tables.query(&ask(&alias), &ids).is_ok());
+    assert!(tables.query(&ask(&hidden), &ids).is_err());
+    let hint = tables.query(&ask("@aaa99"), &ids).unwrap_err();
+    assert!(hint.contains(&alias) && !hint.contains(&hidden));
+    assert!(
+        read(&format!("Orders {hidden}"), &ids, true)
+            .marks
+            .is_empty()
+    );
+}
+
+/// Both orders say "West Print". The model knows one from the window and
+/// finds it again after seeing the other at the top of a sorted page.
+#[test]
+fn a_visible_order_keeps_its_name_in_a_sorted_search() {
+    use crate::found::tests::BOOK;
+    use crate::seen::tests::{TABLE, table, window};
+    use sumi_exchange::find::Engine;
+
+    let key = |at: usize| 880_000_000 + at as u64;
+    let order = |at| Target {
+        window: 4,
+        spot: Spot {
+            node: TABLE,
+            key: Some(key(at)),
+        },
+    };
+    let (near, far) = (order(1), order(4_711 - 1_040));
+    let mut snapshot = window(table(&[["1041", "West Print", "€ 310.00"]], 5_000));
+    snapshot.nodes.last_mut().unwrap().key = near.spot.key;
+    snapshot.fit();
+    snapshot.check().unwrap();
+    let code = k7qd();
+    let (mut looking, _) = begin();
+    let mut ids = names();
+    let mut tables = crate::Tables::default();
+    let mut kept = Kept::default();
+
+    let sent = |ids: &mut Names, next| {
+        let request = asked(next);
+        for entry in request.entries() {
+            if let Entry::Result(number, text) = entry {
+                assert!(!text.contains("88000"));
+                ids.sent(number, text);
+            }
+        }
+        results(&request)[0].to_owned()
+    };
+    let n = run(answers(&mut looking, [call("windows", "{}")]));
+    let list = ids.for_call(n).list(&[listed(4, "Shop", "Orders")], &code);
+    sent(&mut ids, looking.ran(n, Outcome::Good(list)));
+    let shop = ids.of(Target::window(4)).unwrap();
+    let n = run(answers(
+        &mut looking,
+        [call("look", &format!(r#"{{"window":"{shop}"}}"#))],
+    ));
+    let inside = ids
+        .for_call(n)
+        .look_with_rows("Shop", "Orders", 4, &snapshot, &code, &[]);
+    tables.seen(4, &snapshot);
+    let shown = sent(&mut ids, looking.ran(n, Outcome::Good(inside)));
+    let table = ids
+        .of(Target {
+            window: 4,
+            spot: Spot {
+                node: TABLE,
+                key: None,
+            },
+        })
+        .unwrap();
+    let first = ids.of(near).unwrap();
+    assert!(shown.contains(&format!("\"€ 310.00\" {first}\n")));
+
+    for (sort, skip, target) in [("Total", 0, far), ("Order", 4_998, near)] {
+        let args =
+            format!(r#"{{"in":"{table}","sort":"{sort}","down":true,"first":1,"skip":{skip}}}"#);
+        let Next::Run {
+            number,
+            what: Request::Find(ask),
+        } = answers(&mut looking, [call("find", &args)])
+        else {
+            panic!("expected a search");
+        };
+        let (_, query) = tables.query(&ask, &ids).unwrap();
+        let column = |id| (0..3).find(|at| id == (TABLE << 32 | (*at as u64 + 1)));
+        let mut engine = Engine::new(query, &BOOK, &column).unwrap();
+        engine.step(&BOOK, usize::MAX).unwrap();
+        let (found, keys) = engine.end_with_keys(|at| Some(key(at)));
+        let outcome =
+            ids.for_call(number)
+                .found(&tables, &ask, (Ok(found), keys), &code, &mut kept);
+        if target == far {
+            assert_eq!(ids.of(far), None);
+        }
+        let page = sent(&mut ids, looking.ran(number, outcome));
+        let alias = ids.of(target).unwrap();
+        assert!(
+            page.lines()
+                .any(|line| line.contains("\"West Print\"") && line.ends_with(&alias))
+        );
+    }
+    let largest = ids.of(far).unwrap();
+    assert_ne!(first, largest);
+    assert_eq!(ids.of(near), Some(first.clone()));
+    let answer = format!("West Print {largest}, West Print {first}, again {largest}.");
+    assert_eq!(
+        answers(&mut looking, [said(&answer)]),
+        Next::Over(Ended::Answered)
+    );
+    let reply = read(looking.text(), &ids, true);
+    assert_eq!(reply.marks, [far, near]);
+    assert_eq!(reply.text, "West Print, West Print, again.");
+    let marks: Vec<_> = reply.spans.iter().map(|s| s.what).collect();
+    use crate::What::Mark;
+    assert_eq!(marks, [Mark(1), Mark(2), Mark(1)]);
+}
+
+#[test]
 fn a_window_name_needs_its_own_line_in_the_sent_result() {
     let mut ids = names();
     let (mut looking, _) = begin();

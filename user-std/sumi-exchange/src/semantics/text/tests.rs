@@ -1204,6 +1204,7 @@ fn what_a_person_cannot_see_is_left_out() {
     assert!(printed("a\nb").contains("\"a\\u{a}b\""));
 }
 /// The text with a name for each spot, `@kqz1` for the first that is asked for, and the spots.
+#[track_caller]
 fn named(s: &Snapshot) -> (Text, Vec<Spot>) {
     let mut spots = Vec::new();
     let text = named_text("Print Shop", "Orders", s, &mut |spot, _| {
@@ -1214,6 +1215,8 @@ fn named(s: &Snapshot) -> (Text, Vec<Spot>) {
         });
         format!("@kqz{}", at + 1)
     });
+    let keyed = spots.iter().copied().filter(|spot| spot.key.is_some());
+    assert_eq!(Spot::items(s), keyed.collect());
     (text, spots)
 }
 fn spot(node: u64, key: Option<u64>) -> Spot {
@@ -1229,6 +1232,52 @@ fn keyed() -> Snapshot {
     items[0].key = 1042;
     items[1].key = 1043;
     s
+}
+#[test]
+fn item_spots_count_duplicates_even_out_of_sight() {
+    let mut s = keyed();
+    let Subject::Items { items, total, .. } = &mut s.subject else {
+        unreachable!()
+    };
+    // Nothing to describe for this selection. The two other orders have one spot each,
+    // even though the first is both selected and in view.
+    items.push(Item {
+        key: 1044,
+        ..Item::default()
+    });
+    *total += 1;
+    let first = spot(2, Some(1042));
+    let second = spot(2, Some(1043));
+    assert_eq!(Spot::items(&s), [first, second].into());
+
+    s.nodes.push(Node {
+        key: first.key,
+        ..Node::new(10, Some(2), Role::Row)
+    });
+    assert_eq!(s.check(), Ok(()));
+    assert_eq!(Spot::items(&s), [second].into());
+    // A duplicate in the selection rules out a key even if only one item has cells.
+    if let Subject::Items { items, .. } = &mut s.subject {
+        items[2].key = 1043;
+    }
+    assert_eq!(s.check(), Ok(()));
+    assert!(Spot::items(&s).is_empty());
+    let (eligible, repeated) = Spot::items_with_conflicts(&s);
+    assert!(eligible.is_empty());
+    assert_eq!(repeated, [first, second].into());
+
+    // The selection survives the loss of the element with these keys.
+    s.nodes.truncate(1);
+    s.cut_short = true;
+    assert_eq!(s.check(), Ok(()));
+    let (eligible, repeated) = Spot::items_with_conflicts(&s);
+    assert!(eligible.is_empty());
+    assert_eq!(repeated, [second].into());
+
+    let mut invalid = keyed();
+    invalid.revision = 0;
+    assert!(Spot::items(&invalid).is_empty());
+    assert_eq!(Spot::items_with_conflicts(&invalid), Default::default());
 }
 #[test]
 fn the_text_without_names_is_as_before() {

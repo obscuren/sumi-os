@@ -238,6 +238,38 @@ impl Spots {
         spot.filter(|spot| !self.twice.contains(spot))
     }
 }
+impl Spot {
+    /// The keyed spots for which [`named_text`] would ask for a name, or an empty set if
+    /// [`Snapshot::check`] fails. A selected item also in view has one spot.
+    ///
+    /// For framework writers that format rows themselves. Pass the original snapshot before
+    /// leaving out rows, since a row out of sight can have the same key as one in view.
+    /// Give a name only to an item actually included in the text.
+    pub fn items(s: &Snapshot) -> BTreeSet<Spot> {
+        Self::items_with_conflicts(s).0
+    }
+
+    /// Like [Self::items], also returning the spots that two items claim.
+    /// A cut can leave the selection without its owner. Repeated keys in
+    /// it still identify conflicts, even though no item can get a name.
+    /// Both sets are empty for an invalid description.
+    pub fn items_with_conflicts(s: &Snapshot) -> (BTreeSet<Spot>, BTreeSet<Spot>) {
+        if s.check().is_err() {
+            return Default::default();
+        }
+        let spots = Spots::new(s);
+        let mut result: BTreeSet<_> = s
+            .nodes
+            .iter()
+            .filter_map(|n| spots.node(n))
+            .filter(|spot| spot.key.is_some())
+            .collect();
+        if let Subject::Items { node, items, .. } = &s.subject {
+            result.extend(described_items(items).filter_map(|i| spots.item(*node, i)));
+        }
+        (result, spots.twice)
+    }
+}
 /// What the line of a thing calls it.
 fn called<'a>(
     label: &'a str,
@@ -256,6 +288,12 @@ fn thing(out: &mut Out, t: &Thing) {
         out.ours(", type ").theirs(&t.media);
     }
 }
+/// One without a thing and cells says nothing, so it counts as not given.
+fn described_items(items: &[Item]) -> impl Iterator<Item = &Item> {
+    items
+        .iter()
+        .filter(|i| i.thing.is_some() || !i.cells.is_empty())
+}
 fn subject(out: &mut Out, s: &Snapshot, spots: &Spots, name: &mut NameOf<'_>) {
     match &s.subject {
         Subject::Nothing => {
@@ -268,10 +306,8 @@ fn subject(out: &mut Out, s: &Snapshot, spots: &Spots, name: &mut NameOf<'_>) {
                 out.ours(" of ").number(rows);
             }
             out.ours("\n");
-            // One without a thing and cells says nothing, so it counts as not given.
-            let says = |i: &&Item| i.thing.is_some() || !i.cells.is_empty();
             let mut given = 0;
-            for i in items.iter().filter(says) {
+            for i in described_items(items) {
                 item(out.ours("  "), i);
                 if let Some(spot) = spots.item(*node, i) {
                     let cells = i.cells.iter().map(|(_, cell)| cell);

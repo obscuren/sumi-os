@@ -5,6 +5,8 @@ use super::*;
 use crate::code::tests::k7qd;
 use crate::{Call, Request, Tools};
 
+mod rows;
+
 const TABLE: u64 = 9;
 
 /// The order book of the trial, with the same 5,000 orders.

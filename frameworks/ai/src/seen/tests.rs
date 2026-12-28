@@ -1223,6 +1223,749 @@ fn a_title_with_something_in_it_does_not_hide_that_others_are_missing() {
 }
 
 #[test]
+fn a_table_name_keeps_only_the_labels_on_its_line() {
+    let mut s = orders();
+    s.nodes[1].cells = vec!["Unprinted cell".into()];
+    s.nodes[1].thing = Some(Thing {
+        kind: "folder".into(),
+        name: "January".into(),
+        ..Thing::default()
+    });
+    let mut ids = names();
+    let text = ids
+        .for_call(1)
+        .look("Print Shop", "Orders", 0, &checked(s), &k7qd(), &[]);
+    assert!(!text.contains("Unprinted cell"));
+    ids.sent(1, &text);
+    assert_eq!(ids.get(1).unwrap().labels, ["Orders", "January"]);
+}
+
+fn with_rows(ids: &mut Names, call: u16, window: usize, what: &Snapshot) -> String {
+    ids.for_call(call)
+        .look_with_rows("Print Shop", "Orders", window, what, &k7qd(), &[])
+}
+
+fn row(window: usize, key: u64) -> Target {
+    Target {
+        window,
+        spot: Spot {
+            node: TABLE,
+            key: Some(key),
+        },
+    }
+}
+
+#[test]
+fn a_selected_order_keeps_its_name_in_view_and_after_sorting() {
+    let mut s = orders();
+    let key = 987_654_321;
+    s.nodes[5].key = Some(key);
+    s.nodes[5].states = state::SELECTED;
+    s.nodes[6].cells[1] = "Ink & Co".into();
+    s.nodes[7].bounds = None;
+    let mut items = picked(&[0, 2]);
+    items[0].key = key;
+    s.subject = Subject::Items {
+        node: TABLE,
+        total: 2,
+        items,
+    };
+    let mut s = checked(s);
+    let mut ids = names();
+    let first = with_rows(&mut ids, 1, 4, &s);
+    assert!(ids.is_empty());
+    assert!(!first.contains("987654321"));
+    ids.sent(1, &first);
+    let a = ids.of(row(4, key)).unwrap();
+    let b = ids.of(row(4, 2)).unwrap();
+    let c = ids.of(row(4, 3)).unwrap();
+    assert_ne!(a, b);
+    let order = format!("  \"1040\" \"Ink & Co\" \"€ 64.50\" {a}\n");
+    assert_eq!(first.matches(&order).count(), 2);
+    assert!(first.contains(&format!("  \"1041\" \"Ink & Co\" \"€ 310.00\" {b}\n")));
+    assert!(first.contains(&format!("  \"1042\" \"North Paper\" \"€ 120.00\" {c}\n")));
+    let plain = [&a, &b, &c].into_iter().fold(first, |text, alias| {
+        text.replace(&format!(" {alias}\n"), "\n")
+    });
+    assert_eq!(plain, seen(&s));
+
+    s.nodes.swap(5, 6);
+    s.nodes[6].id = 60;
+    s.subject = Subject::Nothing;
+    let second = with_rows(&mut ids, 2, 4, &s);
+    assert!(second.contains(&format!("\"€ 64.50\", selected {a}\n")));
+    let other = with_rows(&mut ids, 3, 5, &s);
+    ids.sent(3, &other);
+    assert_ne!(ids.of(row(5, key)).unwrap(), a);
+}
+
+#[test]
+fn a_reread_that_reveals_a_duplicate_retires_the_name_for_the_question() {
+    let one = orders();
+    let mut both = one.clone();
+    both.nodes[6].key = Some(1);
+    let both = checked(both);
+    let mut ids = names();
+    let first = with_rows(&mut ids, 1, 0, &one);
+    ids.sent(1, &first);
+    let old = ids.of(row(0, 1)).unwrap();
+    let good = ids.of(row(0, 3)).unwrap();
+    let answer = format!("Ink & Co {old}, North Paper {good}.");
+    assert_eq!(
+        crate::read(&answer, &ids, true).marks,
+        [row(0, 1), row(0, 3)]
+    );
+    let pending = with_rows(&mut ids, 2, 0, &one);
+    let conflict = with_rows(&mut ids, 3, 0, &both);
+    ids.sent(3, &conflict);
+    assert_eq!(ids.target(&old), None);
+    ids.sent(2, &pending);
+    let again = with_rows(&mut ids, 4, 0, &one);
+    assert!(!again.contains(&format!(" {old}\n")));
+    ids.sent(4, &again);
+    assert_eq!(ids.of(row(0, 1)), None);
+    assert_eq!(crate::read(&answer, &ids, true).marks, [row(0, 3)]);
+    let other = with_rows(&mut ids, 5, 1, &one);
+    ids.sent(5, &other);
+    assert!(ids.of(row(1, 1)).is_some());
+    let mut next = names();
+    let fresh = with_rows(&mut next, 1, 0, &one);
+    next.sent(1, &fresh);
+    assert!(next.of(row(0, 1)).is_some());
+}
+
+#[test]
+fn a_refresh_without_a_row_listing_can_also_revoke_an_order() {
+    let one = orders();
+    let mut both = one.clone();
+    both.nodes[6].key = Some(1);
+    let both = checked(both);
+    let mut ids = names();
+    let first = with_rows(&mut ids, 1, 0, &one);
+    ids.sent(1, &first);
+    let old = ids.of(row(0, 1)).unwrap();
+    let mut silent = ids.clone();
+    silent.observe_rows(0, &both);
+    assert_eq!(silent.target(&old), None);
+    assert!(silent.name(row(0, 1)).is_empty());
+    let plain = ids
+        .for_call(2)
+        .look("Shop", "Orders", 0, &both, &k7qd(), &[]);
+    ids.sent(2, &plain);
+    assert_eq!(ids.target(&old), None);
+}
+
+#[test]
+fn a_table_selection_on_a_row_or_wrapper_obeys_the_same_private_columns() {
+    for wrapper in [Role::Scroll, Role::Group, Role::List] {
+        let mut s = orders();
+        s.nodes.truncate(6);
+        s.nodes[3] = Node::private(s.nodes[3].id, Some(TABLE), Role::Header);
+        let row_id = s.nodes[5].id;
+        s.nodes[5].parent = Some(88);
+        s.nodes.insert(
+            5,
+            Node {
+                parent: Some(TABLE),
+                ..node(88, wrapper, "Area")
+            },
+        );
+        for owner in [88, row_id] {
+            for cut in [false, true] {
+                let mut s = s.clone();
+                s.cut_short = cut;
+                let mut items = picked(&[0]);
+                items[0].cells[1] = (String::new(), "Selected customer".into());
+                s.subject = Subject::Items {
+                    node: owner,
+                    total: 1,
+                    items,
+                };
+                let s = checked(s);
+                for text in [seen(&s), with_rows(&mut names(), 1, 0, &s)] {
+                    // A nested list's selection belongs to that list.
+                    assert_eq!(
+                        text.contains("Selected customer"),
+                        wrapper == Role::List,
+                        "{text}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_table_selection_outliving_its_owner_in_fit_cannot_reveal_hidden_cells() {
+    for role in [Role::Row, Role::Scroll] {
+        let mut s = orders();
+        s.nodes.truncate(5);
+        s.nodes[3] = Node::private(s.nodes[3].id, Some(TABLE), Role::Header);
+        let count = semantics::NODES - s.nodes.len();
+        s.nodes
+            .extend((100..).take(count).map(|id| node(id, Role::Text, "")));
+        s.nodes.push(Node {
+            parent: Some(TABLE),
+            ..node(88, role, "")
+        });
+        let mut items = picked(&[0]);
+        items[0].cells[1] = (String::new(), "Selected customer".into());
+        s.subject = Subject::Items {
+            node: 88,
+            total: 1,
+            items,
+        };
+        s.fit();
+        assert!(s.cut_short && s.check().is_ok());
+        assert!(!s.nodes.iter().any(|n| n.id == 88));
+        assert!(matches!(s.subject, Subject::Items { node: 88, .. }));
+        let mut ids = names();
+        let text = with_rows(&mut ids, 1, 0, &s);
+        ids.sent(1, &text);
+        for text in [text, seen(&s)] {
+            assert!(text.contains("selected: 1"));
+            assert!(
+                !text.contains("Selected customer"),
+                "{}",
+                text.lines().take(6).collect::<Vec<_>>().join("\n")
+            );
+        }
+        assert_eq!(ids.of(row(0, 1)), None);
+    }
+}
+
+#[test]
+fn a_reread_can_lose_the_table_but_keep_the_duplicate_selection() {
+    let mut cut = window([]);
+    cut.cut_short = true;
+    cut.subject = Subject::Items {
+        node: TABLE,
+        total: 2,
+        items: picked(&[0, 0]),
+    };
+    assert!(cut.check().is_ok());
+    let one = orders();
+    for issued in [None, Some(false), Some(true)] {
+        let mut ids = names();
+        let pending = issued.map(|sent| {
+            let first = with_rows(&mut ids, 1, 0, &one);
+            if sent {
+                ids.sent(1, &first);
+                assert!(ids.of(row(0, 1)).is_some());
+            }
+            first
+        });
+        let conflict = with_rows(&mut ids, 2, 0, &cut);
+        ids.sent(2, &conflict);
+        if let Some(first) = pending {
+            ids.sent(1, &first);
+        }
+        assert_eq!(ids.of(row(0, 1)), None);
+        let narrow = with_rows(&mut ids, 3, 0, &one);
+        ids.sent(3, &narrow);
+        assert!(ids.of(row(0, 2)).is_some());
+        assert_eq!(ids.of(row(0, 1)), None);
+    }
+}
+
+#[test]
+fn a_shorter_look_cannot_make_a_key_unique() {
+    let mut s = orders();
+    s.nodes[6].key = None;
+    let duplicate = Node {
+        id: 50,
+        bounds: None,
+        ..s.nodes[5].clone()
+    };
+    s.nodes.push(duplicate);
+    s.nodes.push(Node::private(51, Some(TABLE), Role::Row));
+    s.subject = Subject::Items {
+        node: TABLE,
+        total: 3,
+        items: picked(&[0, 2, 2]),
+    };
+    s.nodes.extend((100..120).map(|id| Node {
+        value: Some("gone".repeat(250)),
+        bounds: None,
+        ..node(id, Role::Text, "")
+    }));
+    let s = checked(s);
+    let mut ids = names();
+    let text = with_rows(&mut ids, 1, 0, &s);
+    assert_eq!(text, seen(&s));
+    assert!(text.contains("(cut short)") && text.contains("(private part)"));
+    ids.sent(1, &text);
+    assert!((1..=3).all(|key| ids.of(row(0, key)).is_none()));
+}
+
+#[test]
+fn row_labels_come_only_from_the_words_the_look_used() {
+    let mut s = orders();
+    s.nodes[3] = Node::private(s.nodes[3].id, Some(TABLE), Role::Header);
+    s.nodes[5].label = "Unprinted label".into();
+    s.nodes[5].thing.as_mut().unwrap().name = "Unprinted name".into();
+    s.nodes[6].cells.clear();
+    s.nodes[6].label = "Another omitted label".into();
+    s.nodes[7].cells.clear();
+    s.nodes[7].thing = None;
+    s.nodes[7].label = "Draft".into();
+    let mut items = picked(&[0]);
+    items[0].cells[1].0.clear();
+    items[0].thing = s.nodes[5].thing.clone();
+    s.subject = Subject::Items {
+        node: TABLE,
+        total: 1,
+        items,
+    };
+    let mut ids = names();
+    let text = with_rows(&mut ids, 1, 0, &checked(s));
+    assert_eq!(text.matches("\"1040\" (private part)").count(), 2);
+    assert!(!text.contains("Ink & Co") && !text.contains("Unprinted"));
+    ids.sent(1, &text);
+    assert_eq!(ids.get(2).unwrap().labels, ["1040", "€ 64.50"]);
+    assert_eq!(ids.get(3).unwrap().labels, ["1041"]);
+    assert_eq!(ids.get(4).unwrap().labels, ["Draft"]);
+}
+
+#[test]
+fn shortening_for_row_names_cannot_reveal_a_private_cell() {
+    let mut s = orders();
+    s.nodes[3] = Node::private(s.nodes[3].id, Some(TABLE), Role::Header);
+    s.nodes.remove(4);
+    // The full result fits. Only the extra names cause a second pass.
+    s.nodes.extend((100..104).map(|id| Node {
+        value: Some("x".repeat(4000)),
+        ..Node::new(id, Some(1), Role::Text)
+    }));
+    let s = checked(s);
+    let plain = seen(&s);
+    assert!(!plain.contains("(cut short)"));
+    assert!(!plain.contains("Ink & Co"));
+    let mut ids = names();
+    let text = with_rows(&mut ids, 1, 0, &s);
+    assert!(text.contains("(cut short)"));
+    assert!(!text.contains("Ink & Co"));
+    assert!(!text.contains("West Print"));
+    ids.sent(1, &text);
+    assert_eq!(ids.of(row(0, 1)), None);
+}
+
+#[test]
+fn a_partial_selection_cannot_reveal_a_private_cell_or_use_it_as_a_label() {
+    let mut s = orders();
+    s.nodes[3] = Node::private(s.nodes[3].id, Some(TABLE), Role::Header);
+    s.nodes.truncate(5);
+    let mut items = picked(&[0, 1]);
+    items[0].cells[1].0.clear();
+    items[0].cells.pop();
+    items[1].thing = None;
+    items[1].cells = vec![(String::new(), "Only private".into())];
+    s.subject = Subject::Items {
+        node: TABLE,
+        total: 2,
+        items,
+    };
+    let s = checked(s);
+    let mut ids = names();
+    let text = with_rows(&mut ids, 1, 0, &s);
+    ids.sent(1, &text);
+    assert!(!text.contains("Ink & Co") && !text.contains("Only private"));
+    assert!(text.contains("\"1040\""));
+    assert_eq!(ids.get(2).unwrap().labels, ["1040"]);
+    assert_eq!(ids.of(row(0, 2)), None);
+}
+
+#[test]
+fn selected_cells_stay_masked_when_the_whole_table_goes_out_of_view() {
+    let mut s = orders();
+    s.nodes[3] = Node::private(s.nodes[3].id, Some(TABLE), Role::Header);
+    for node in &mut s.nodes[1..] {
+        node.bounds = None;
+    }
+    let mut items = picked(&[0]);
+    items[0].cells[1].0.clear();
+    s.subject = Subject::Items {
+        node: TABLE,
+        total: 1,
+        items,
+    };
+    force_second_pass(&mut s);
+    let s = checked(s);
+    let mut ids = names();
+    let text = with_rows(&mut ids, 1, 0, &s);
+    assert!(text.contains("(cut short)"));
+    assert!(text.contains("\"1040\""));
+    assert!(!text.contains("Ink & Co"));
+    ids.sent(1, &text);
+    assert!(ids.is_empty());
+}
+
+#[test]
+fn the_row_writer_does_not_guess_positions_in_an_already_incomplete_table() {
+    let mut s = orders();
+    s.nodes.remove(2);
+    s.nodes[3] = Node::private(s.nodes[3].id, Some(TABLE), Role::Header);
+    s.cut_short = true;
+    let s = checked(s);
+    let mut ids = names();
+    let text = with_rows(&mut ids, 1, 0, &s);
+    assert!(text.contains("Not all columns are given"));
+    assert!(!text.contains("Ink & Co") && !text.contains("€ 64.50"));
+    ids.sent(1, &text);
+    assert_eq!(ids.of(row(0, 1)), None);
+}
+
+#[test]
+fn nested_and_offscreen_rows_still_count_when_masking_a_short_table() {
+    for grouped in [false, true] {
+        let mut s = orders();
+        s.nodes.remove(2);
+        s.nodes[3] = Node::private(s.nodes[3].id, Some(TABLE), Role::Header);
+        s.nodes.truncate(5);
+        if grouped {
+            s.nodes[4].parent = Some(88);
+            s.nodes.insert(
+                4,
+                Node {
+                    parent: Some(TABLE),
+                    ..node(88, Role::Group, "Paid")
+                },
+            );
+        } else {
+            // A child keeps this row in the ordinary description.
+            s.nodes[4].bounds = None;
+            s.nodes
+                .push(Node::new(88, Some(s.nodes[4].id), Role::Button));
+        }
+        s.cut_short = true;
+        for shorten in [false, true] {
+            if shorten {
+                force_second_pass(&mut s);
+            }
+            let s = checked(s.clone());
+            let mut ids = names();
+            let text = with_rows(&mut ids, 1, 0, &s);
+            assert!(text.contains("row"));
+            assert!(!text.contains("€ 64.50"), "{text}");
+            ids.sent(1, &text);
+            assert_eq!(ids.of(row(0, 1)), None);
+        }
+    }
+}
+
+#[test]
+fn a_short_direct_row_and_a_wider_nested_row_both_lose_uncertain_values() {
+    for wrapper in [Role::Scroll, Role::Group] {
+        let mut s = orders();
+        s.nodes.remove(2);
+        s.nodes[2] = Node::private(s.nodes[2].id, Some(TABLE), Role::Header);
+        s.nodes.truncate(6);
+        s.nodes[4].cells.truncate(2);
+        s.nodes[5].parent = Some(88);
+        s.nodes.insert(
+            5,
+            Node {
+                parent: Some(TABLE),
+                ..node(88, wrapper, "Paid")
+            },
+        );
+        s.cut_short = true;
+        s.subject = Subject::Items {
+            node: TABLE,
+            total: 1,
+            items: vec![Item {
+                key: 3,
+                thing: Some(Thing {
+                    kind: "order".into(),
+                    name: "1042".into(),
+                    ..Thing::default()
+                }),
+                cells: vec![],
+            }],
+        };
+        for shorten in [false, true] {
+            if shorten {
+                force_second_pass(&mut s);
+            }
+            let s = checked(s.clone());
+            let mut ids = names();
+            let text = with_rows(&mut ids, 1, 0, &s);
+            assert!(text.contains("\"1042\""));
+            assert!(
+                !text.contains("Ink & Co") && !text.contains("West Print"),
+                "{text}"
+            );
+            ids.sent(1, &text);
+            for key in [1, 2, 3] {
+                assert_eq!(ids.of(row(0, key)), None);
+            }
+        }
+    }
+}
+
+#[test]
+fn filtering_a_partial_selection_cannot_restore_an_uncertain_key() {
+    let mut s = orders();
+    s.nodes.truncate(6);
+    s.nodes.remove(2);
+    s.nodes[2] = Node::private(s.nodes[2].id, Some(TABLE), Role::Header);
+    s.nodes[4].cells.truncate(2);
+    s.subject = Subject::Items {
+        node: TABLE,
+        total: 1,
+        items: picked(&[1]),
+    };
+    s.cut_short = true;
+    let mut ids = names();
+    let text = with_rows(&mut ids, 1, 0, &checked(s));
+    ids.sent(1, &text);
+    assert!(!text.contains("Ink & Co") && !text.contains("West Print"));
+    assert_eq!(ids.of(row(0, 1)), None);
+    assert_eq!(ids.of(row(0, 2)), None);
+}
+
+#[test]
+fn matching_cell_counts_in_a_cut_snapshot_do_not_prove_private_positions() {
+    let mut s = orders();
+    s.nodes.truncate(6);
+    s.nodes.remove(2);
+    s.nodes[2] = Node::private(s.nodes[2].id, Some(TABLE), Role::Header);
+    s.nodes[4].cells.truncate(2);
+    s.cut_short = true;
+    for selected in [false, true] {
+        if selected {
+            let mut items = picked(&[0]);
+            items[0].cells[1].0.clear();
+            items[0].cells.pop();
+            s.subject = Subject::Items {
+                node: TABLE,
+                total: 1,
+                items,
+            };
+        }
+        for shorten in [false, true] {
+            let mut s = s.clone();
+            if shorten {
+                force_second_pass(&mut s);
+            }
+            let mut ids = names();
+            let text = with_rows(&mut ids, 1, 0, &checked(s.clone()));
+            ids.sent(1, &text);
+            assert!(!text.contains("Ink & Co"), "{text}");
+            assert_eq!(ids.of(row(0, 1)), None);
+        }
+    }
+}
+
+#[test]
+fn losing_a_header_and_a_cell_in_fit_cannot_move_a_private_column() {
+    // The first header is out of sight. The last cell is beyond the
+    // limit on a row. Both disappear, leaving equal numbers of each.
+    let mut s = window([node(TABLE, Role::Table, "Orders")]);
+    for id in 20..37 {
+        let header = match id {
+            20 => Node::new(id, Some(TABLE), Role::Header),
+            21 => Node::private(id, Some(TABLE), Role::Header),
+            _ => Node {
+                parent: Some(TABLE),
+                ..node(id, Role::Header, "Public")
+            },
+        };
+        s.nodes.push(header);
+    }
+    let mut cells = vec!["visible".to_owned(); 17];
+    cells[1] = "Private customer".into();
+    s.nodes.push(Node {
+        parent: Some(TABLE),
+        key: Some(23),
+        cells,
+        ..node(37, Role::Row, "")
+    });
+    let count = semantics::NODES + 1 - s.nodes.len();
+    s.nodes
+        .extend((100..).take(count).map(|id| node(id, Role::Text, "")));
+    s.fit();
+    assert!(s.cut_short && s.check().is_ok());
+    let by_id = tables(&s);
+    let orders = &by_id[&TABLE];
+    assert_eq!(orders.columns.len(), 16);
+    assert_eq!(orders.rows[0].cells.len(), 16);
+    assert!(is_private(orders.columns[0]));
+    let mut ids = names();
+    let text = with_rows(&mut ids, 1, 0, &s);
+    ids.sent(1, &text);
+    assert!(text.contains("Orders"));
+    assert!(!text.contains("Private customer"));
+    assert_eq!(ids.of(row(0, 23)), None);
+}
+
+#[test]
+fn the_label_covers_all_the_words_before_a_hidden_spaced_code() {
+    let mut s = orders();
+    s.nodes[5].cells[1] = "West Print K 7 Q D".into();
+    let mut ids = names();
+    let text = with_rows(&mut ids, 1, 0, &checked(s));
+    let sent = crate::looking::clean_result(&text, &k7qd());
+    assert!(sent.contains("West Print …"));
+    ids.sent(1, &sent);
+    let name = ids.of(row(0, 1)).unwrap();
+    let reply = crate::read(&format!("West Print … {name}."), &ids, true);
+    assert_eq!(reply.marks, [row(0, 1)]);
+    assert_eq!(&reply.text[reply.spans[0].range.clone()], "West Print …");
+}
+
+#[test]
+fn an_untitled_selection_cannot_distinguish_public_and_private_columns() {
+    for private_first in [false, true] {
+        for public_total in [false, true] {
+            for shorten in [false, true] {
+                let mut s = orders();
+                s.nodes.truncate(if public_total { 5 } else { 4 });
+                s.nodes[2].label.clear();
+                s.nodes[3] = Node::private(s.nodes[3].id, Some(TABLE), Role::Header);
+                let mut cells = vec![
+                    (String::new(), "Private customer".into()),
+                    (String::new(), String::new()),
+                ];
+                if !private_first {
+                    cells.reverse();
+                }
+                if public_total {
+                    cells.push(("Total".into(), "€ 64.50".into()));
+                }
+                s.subject = Subject::Items {
+                    node: TABLE,
+                    total: 1,
+                    items: vec![Item {
+                        key: 23,
+                        cells,
+                        thing: None,
+                    }],
+                };
+                if shorten {
+                    force_second_pass(&mut s);
+                }
+                let mut ids = names();
+                let text = with_rows(&mut ids, 1, 0, &checked(s));
+                ids.sent(1, &text);
+                assert!(!text.contains("Private customer"), "{text}");
+                if public_total {
+                    assert!(text.contains("€ 64.50"));
+                    if let Some(name) = ids.of(row(0, 23)) {
+                        assert!(text.contains(&name));
+                        assert_eq!(ids.get(2).unwrap().labels, ["€ 64.50"]);
+                    } else {
+                        assert!(shorten);
+                    }
+                } else {
+                    assert_eq!(ids.of(row(0, 23)), None);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn rows_without_visible_words_or_with_uncertain_private_columns_have_no_name() {
+    let unchanged = |s| {
+        let s = checked(s);
+        assert_eq!(with_rows(&mut names(), 1, 0, &s), seen(&s));
+    };
+    let mut s = orders();
+    for row in &mut s.nodes[5..] {
+        row.cells = vec![" \u{200b}\u{200d} ".into()];
+    }
+    unchanged(s);
+
+    let mut s = orders();
+    for column in &mut s.nodes[2..5] {
+        *column = Node::private(column.id, Some(TABLE), Role::Header);
+    }
+    let mut items = picked(&[0]);
+    for (title, _) in &mut items[0].cells {
+        title.clear();
+    }
+    s.subject = Subject::Items {
+        node: TABLE,
+        total: 1,
+        items,
+    };
+    unchanged(s.clone());
+    // A missing header makes it impossible to tell which cells are private.
+    s.cut_short = true;
+    s.nodes.remove(2);
+    unchanged(s);
+}
+
+#[test]
+fn aliases_respect_both_row_limits_and_a_later_cut() {
+    let mut s = window(table(&[THREE[0]; 21], 300));
+    // The table gets the first name, then 64 selected rows, then the rows in view.
+    let guess = format!("{}66", tag());
+    s.subject = Subject::Items {
+        node: TABLE,
+        total: 65,
+        items: (101..=165)
+            .map(|key| Item {
+                key,
+                thing: None,
+                cells: vec![("Customer".into(), guess.clone())],
+            })
+            .collect(),
+    };
+    let mut ids = names();
+    let text = with_rows(&mut ids, 1, 0, &checked(s));
+    let mut short = ids.clone();
+    ids.sent(1, &text);
+    assert_eq!(ids.target(&guess), Some(row(0, 1)));
+    assert!(
+        (1..=20)
+            .chain(101..=164)
+            .all(|key| ids.of(row(0, key)).is_some())
+    );
+    assert!(ids.of(row(0, 21)).is_none());
+    assert!(ids.of(row(0, 165)).is_none());
+
+    let sent = cut(&text, 1024);
+    assert!(sent.contains(&format!("\"{guess}\"")) && sent.contains(CUT));
+    short.sent(1, &sent);
+    assert!(short.of(row(0, 101)).is_some());
+    assert!(short.of(row(0, 164)).is_none());
+    assert!(short.target(&guess).is_none());
+}
+
+#[test]
+fn clipping_keeps_only_the_selection_and_its_own_labels() {
+    let mut s = window((100..120).map(|id| Node {
+        value: Some("text".repeat(250)),
+        ..node(id, Role::Text, "")
+    }));
+    s.nodes.extend(table(&THREE, 3));
+    s.subject = Subject::Items {
+        node: TABLE,
+        total: 1,
+        items: vec![Item {
+            key: 1,
+            thing: Some(Thing {
+                kind: "order".into(),
+                name: "January".into(),
+                ..Thing::default()
+            }),
+            cells: vec![("Name".into(), "Selected only".into())],
+        }],
+    };
+    let mut ids = names();
+    let text = with_rows(&mut ids, 1, 0, &checked(s));
+    assert!(text.len() <= RESULT && text.contains(CUT));
+    assert!(!text.contains("Ink & Co"));
+    ids.sent(1, &text);
+    assert_eq!(ids.get(2).unwrap().target, row(0, 1));
+    assert_eq!(ids.get(2).unwrap().labels, ["January", "Selected only"]);
+    assert!(ids.of(row(0, 2)).is_none());
+    assert!(ids.of(row(0, 3)).is_none());
+}
+
+#[test]
 fn the_result_issued_only_names_in_complete_lines() {
     let mut s = window((100..160).map(|id| Node {
         value: Some("seen".repeat(250)),
@@ -1250,4 +1993,234 @@ fn the_result_issued_only_names_in_complete_lines() {
     assert_eq!(ids.target(&table), None);
     ids.sent(2, &later);
     assert_eq!(ids.target(&table), Some(target));
+}
+
+#[test]
+fn public_order_names_cannot_mark_a_table_with_only_private_columns() {
+    // When every column is private, Kami omits all headers and cells.
+    // The order itself may still have a public name.
+    let mut s = orders();
+    s.nodes.retain(|n| n.role != Role::Header);
+    for row in &mut s.nodes[2..] {
+        row.cells.clear();
+    }
+    let plain = checked(s.clone());
+    assert_eq!(with_rows(&mut names(), 1, 0, &plain), seen(&plain));
+    s.subject = Subject::Items {
+        node: TABLE,
+        total: 1,
+        items: vec![Item {
+            key: 1,
+            thing: s.nodes[2].thing.clone(),
+            cells: Vec::new(),
+        }],
+    };
+    let s = checked(s);
+    let mut ids = names();
+    let text = with_rows(&mut ids, 1, 0, &s);
+    assert!(text.contains("\"1040\""));
+    ids.sent(1, &text);
+    assert_eq!(ids.of(row(0, 1)), None);
+    assert_eq!(text, seen(&s));
+}
+
+#[test]
+fn dropping_a_child_out_of_sight_cannot_make_a_simple_row() {
+    let mut s = orders();
+    let parent = Some(s.nodes[5].id);
+    s.nodes.push(Node::new(88, parent, Role::Button));
+    force_second_pass(&mut s);
+    let s = checked(s);
+    let mut ids = names();
+    let text = with_rows(&mut ids, 1, 0, &s);
+    assert!(text.contains("(cut short)"));
+    assert!(text.contains("\"1040\""));
+    ids.sent(1, &text);
+    assert_eq!(ids.of(row(0, 1)), None);
+    assert!(ids.of(row(0, 2)).is_some());
+}
+
+fn force_second_pass(s: &mut Snapshot) {
+    s.nodes.extend((100..122).map(|id| Node {
+        value: Some("away".repeat(240)),
+        ..Node::new(id, Some(1), Role::Text)
+    }));
+}
+
+#[test]
+fn selecting_a_complex_row_cannot_give_it_a_name() {
+    let mut s = orders();
+    // The first row contains a button, the second is in a group and the
+    // third is a selected row outside the view, absent from the tree.
+    s.nodes.pop();
+    s.nodes[6].parent = Some(89);
+    s.nodes.insert(
+        6,
+        Node {
+            parent: Some(TABLE),
+            ..node(89, Role::Group, "Paid")
+        },
+    );
+    s.nodes
+        .push(Node::new(88, Some(s.nodes[5].id), Role::Button));
+    s.subject = Subject::Items {
+        node: TABLE,
+        total: 3,
+        items: picked(&[0, 1, 2]),
+    };
+    for shorten in [false, true] {
+        if shorten {
+            force_second_pass(&mut s);
+        }
+        let mut ids = names();
+        let text = with_rows(&mut ids, 1, 0, &checked(s.clone()));
+        assert_eq!(text.contains("(cut short)"), shorten);
+        ids.sent(1, &text);
+        assert_eq!(ids.of(row(0, 1)), None);
+        assert_eq!(ids.of(row(0, 2)), None);
+        let offscreen = ids.of(row(0, 3)).unwrap();
+        assert!(text.contains(&format!("\"€ 120.00\" {offscreen}\n")));
+    }
+}
+
+#[test]
+fn private_columns_must_be_identifiable_on_both_passes() {
+    let mut s = orders();
+    s.nodes[3] = Node::private(s.nodes[3].id, Some(TABLE), Role::Header);
+    s.subject = Subject::Items {
+        node: TABLE,
+        total: 1,
+        items: picked(&[0]),
+    };
+    force_second_pass(&mut s);
+    let unchanged = |s| {
+        let s = checked(s);
+        let text = with_rows(&mut names(), 1, 0, &s);
+        assert!(text.contains("(cut short)"));
+        assert_eq!(text, seen(&s));
+    };
+    // A public header with a child is outside the compact table. Removing
+    // that child would make the missing header appear to come back.
+    for cut_short in [true, false] {
+        let mut incomplete = s.clone();
+        incomplete.cut_short = cut_short;
+        incomplete
+            .nodes
+            .push(Node::new(88, Some(s.nodes[2].id), Role::Button));
+        unchanged(incomplete);
+    }
+
+    // A whole snapshot can have fewer headers than cells. In the shorter
+    // description the same discrepancy makes the positions uncertain.
+    s.nodes.remove(2);
+    unchanged(s);
+}
+
+/// One simple row, one nested item under a group in a wrapper, and
+/// one row absent from the tree.
+fn nested_item(wrapper: Role, item: Role) -> Snapshot {
+    let mut s = orders();
+    s.nodes.pop();
+    let second = s.nodes.pop().unwrap();
+    s.nodes.extend([
+        Node {
+            parent: Some(TABLE),
+            ..node(80, wrapper, "")
+        },
+        Node {
+            parent: Some(80),
+            ..node(81, Role::Group, "Paid")
+        },
+        Node {
+            parent: Some(81),
+            role: item,
+            ..second
+        },
+    ]);
+    s
+}
+
+#[test]
+fn nested_items_do_not_get_table_names_from_the_selection() {
+    for (wrapper, item) in [
+        (Role::Scroll, Role::Row),
+        (Role::Split, Role::Row),
+        (Role::Scroll, Role::Item),
+        (Role::Scroll, Role::TreeRow),
+    ] {
+        let mut s = nested_item(wrapper, item);
+        let parent = s.nodes.last().unwrap().id;
+        if item == Role::Row {
+            assert_eq!(tables(&s)[&TABLE].row_ids, [s.nodes[5].id, parent]);
+        }
+        s.nodes.push(Node::new(88, Some(parent), Role::Button));
+        s.subject = Subject::Items {
+            node: TABLE,
+            total: 2,
+            items: picked(&[1, 2]),
+        };
+        for shorten in [false, true] {
+            if shorten {
+                force_second_pass(&mut s);
+            }
+            let mut ids = names();
+            let text = with_rows(&mut ids, 1, 0, &checked(s.clone()));
+            assert_eq!(text.contains("(cut short)"), shorten);
+            ids.sent(1, &text);
+            assert_eq!(ids.of(row(0, 2)), None, "{wrapper:?} {item:?}");
+            assert!(ids.of(row(0, 1)).is_some());
+            assert!(ids.of(row(0, 3)).is_some());
+        }
+    }
+}
+
+#[test]
+fn a_nested_key_also_rules_out_a_simple_row_with_that_key() {
+    for role in [Role::Row, Role::Item, Role::TreeRow] {
+        let mut s = nested_item(Role::Scroll, role);
+        s.nodes[5].key = Some(2);
+        s.nodes.last_mut().unwrap().bounds = None;
+        for shorten in [false, true] {
+            if shorten {
+                force_second_pass(&mut s);
+            }
+            let s = checked(s.clone());
+            let mut ids = names();
+            let text = with_rows(&mut ids, 1, 0, &s);
+            assert_eq!(text.contains("(cut short)"), shorten);
+            assert_eq!(text, seen(&s), "{role:?}");
+            ids.sent(1, &text);
+            assert_eq!(ids.of(row(0, 2)), None);
+        }
+    }
+}
+
+#[test]
+fn a_nested_holder_has_its_own_keys() {
+    for holder in [Role::List, Role::Tree, Role::Canvas, Role::Table] {
+        let mut s = nested_item(Role::Scroll, Role::Row);
+        s.nodes[5].key = Some(2);
+        s.nodes[6].parent = Some(79);
+        s.nodes.insert(
+            6,
+            Node {
+                parent: Some(TABLE),
+                ..node(79, holder, "History")
+            },
+        );
+        let nested = s.nodes.last().unwrap().id;
+        let parts = tables(&s);
+        assert_eq!(parts[&TABLE].row_ids, [s.nodes[5].id]);
+        if holder == Role::Table {
+            assert_eq!(parts[&79].row_ids, [nested]);
+        }
+        let mut ids = names();
+        let text = with_rows(&mut ids, 1, 0, &checked(s));
+        ids.sent(1, &text);
+        let outer = ids.of(row(0, 2)).unwrap();
+        assert!(
+            text.contains(&format!("\"€ 64.50\" {outer}\n")),
+            "{holder:?}"
+        );
+    }
 }

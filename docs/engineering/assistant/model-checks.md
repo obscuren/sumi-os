@@ -5,7 +5,7 @@ audience: engineering
 subsystem: assistant
 topic: model-checks
 status: current
-verified_at: "f26a6c91e63d8c2da73bc77d0f6b2f72b9bd5c75"
+verified_at: "62dfb9fe47cae86aa771b13bdc160c6627b54422"
 order: 10
 sources:
   - apps/Shop/skills/order-note/SKILL.md
@@ -51,6 +51,8 @@ sources:
   - user-std/tools/src/ask/
   - user-std/tools/tests/ask.rs
   - frameworks/ai/
+  - user-std/sumi-exchange/src/semantics/text.rs
+  - user-std/sumi-exchange/src/semantics/text/tests.rs
   - user/testconf/models.toml
   - user/testconf/login-system.conf
   - user/testconf/desktop-system.conf
@@ -221,7 +223,49 @@ Run the two guesses and the checks for shortened results separately.
 cargo test --locked --offline --manifest-path user-std/Cargo.toml -p kokoro --lib name_guessed_before
 cargo test --locked --offline --manifest-path frameworks/Cargo.toml -p sumi-ai --lib a_window_name_needs_its_own_line
 cargo test --locked --offline --manifest-path frameworks/Cargo.toml -p sumi-ai --lib the_result_issued_only_names
+cargo test --locked --offline --manifest-path frameworks/Cargo.toml -p sumi-ai --lib a_quoted_table_name_cannot_restore
 ```
+
+**Compare names across a sort.** Run the [live row example](../../developers/assistant/using-sumi-ai.md#keep-a-reference-to-a-live-row)
+and the checks below. These exercise the framework on the host with
+synthetic orders. The desktop still requests ordinary search replies.
+
+```sh
+cargo test --offline --locked --manifest-path user-std/Cargo.toml -p sumi-exchange --lib semantics::text
+cargo test --offline --locked --manifest-path frameworks/Cargo.toml -p sumi-ai --lib seen::tests
+cargo test --offline --locked --manifest-path frameworks/Cargo.toml -p sumi-ai --lib found::tests::rows
+```
+
+Orders 1041 and 4711 both say West Print. The answer names the
+larger order first, the visible one second and the larger one again.
+Expect two distinct targets, with the first number reused. A raw key
+in the model request, an extra target from a discarded line or a
+number on a grouped result fails the check. Repeat with all columns
+private, leaving a public order name, and with an offscreen control
+inside a visible row. Neither row should gain a name when selected
+or when the result is shortened. Put a second row with the same key
+inside a scroll area. Neither row may get a name. Repeat with a
+partial selection and a description that fits until the writer adds
+the names. A masked cell must stay out of the text and out of the
+words used to match the answer. Check an already shortened table
+that lost a leading header and a trailing cell. Equal counts can
+hide a shift in the private column's position. Reverse two untitled
+selection cells, one private, and check that neither value goes.
+Fill a window to 4,096 nodes and append the selected row or scroll
+area last. After `Snapshot::fit`, the private header and the selection
+remain. Neither writer may show the hidden value. Repeat with a
+selection in a separate list that still fits. Its cells must survive.
+Show two orders that share a key in the description or selection.
+Search for them one per page. Both orders must remain plain text.
+Scroll to hide the second order and repeat. Then reverse the test.
+Start with one order and reveal the duplicate on a later read.
+Neither an earlier name nor a pending result may still give a mark.
+Drop the table from the description and leave both orders selected
+with the same key. Check that the key stays retired on a later page.
+If the orders never appear together, the client can miss the duplicate.
+Check the live target with `Reader::point` before showing a number.
+Keep the host result
+separate from the guest check for drawing and following a mark.
 
 The tests of `ask` have the waiting line, with a clock of their own, and the file of `ask -c`: its
 rights, links, other users' files, damage, and what is said before an earlier part goes elsewhere. The

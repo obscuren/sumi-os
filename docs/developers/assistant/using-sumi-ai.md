@@ -5,7 +5,7 @@ audience: developers
 subsystem: assistant
 topic: using-sumi-ai
 status: current
-verified_at: "f26a6c91e63d8c2da73bc77d0f6b2f72b9bd5c75"
+verified_at: "62dfb9fe47cae86aa771b13bdc160c6627b54422"
 order: 10
 sources:
   - xtask/src/sdk/package.rs
@@ -25,6 +25,7 @@ sources:
   - user-std/sumi-exchange/src/semantics.rs
   - user-std/sumi-exchange/src/semantics/text.rs
   - user-std/sumi-exchange/src/find.rs
+  - user-std/sumi-exchange/src/find/engine.rs
   - user-std/sumi-exchange/src/find/packed.rs
   - crates/sumi-proto/src/llm.rs
   - crates/sumi-proto/src/web.rs
@@ -899,6 +900,77 @@ It always comes to an end:
 
 Every call gets a result, also one that was not run. `Ended::NotManaged` means that the model did not get
 there. Say so to the person in your own words.
+
+### Keep a reference to a live row
+
+This is an internal option for a client of `sumi-ai` that can
+[read a window](../kami/reading-windows.md). The desktop assistant
+still uses the ordinary search. Keep the same `Names`, `Tables` and
+window positions throughout one question. Start fresh for the next one.
+
+1. When a description arrives, call `tables.seen(window, &snapshot)`.
+   In the [tool loop](#go-on-until-the-model-answers), use
+   `names.for_call(number).look_with_rows` with the same arguments
+   as `look`. The table keeps its name for searches. A selected item
+   and a simple row in view with the same key in that table share a
+   single row name. A row inside a group or with its own controls
+   gets no row name even if shortening drops the controls. A row
+   needs a unique key, visible words and at least one public column.
+   When a description is already cut short and the table includes a
+   private header, the writer withholds the cells and omits row names.
+   If a private header remains but the selection's owner no longer
+   fits, it withholds the selected cells too. A selection can still
+   reveal a duplicate key after its table has dropped out.
+   The same applies if some headers are outside the compact table
+   and at least one header is private. A row inside a scroll area
+   can rule out a second row with the same key. A list inside the
+   table has its own keys. If a public header and a private one
+   share an empty title, the writer drops untitled selection cells.
+   If you refresh the tables without writing a description, also call
+   `names.observe_rows(window, &snapshot)`. For example, a search can
+   report that the table has changed. A new description can reveal
+   that a key already given to one order belongs to two.
+2. Resolve a request for the live table with `tables.query(&ask, names)`.
+   On success, take the returned target and query. Use `target.window`
+   to retrieve the `WindowRow` at that position in this question.
+   Pass that window and query to
+   [`Reader::find_with_keys`](../kami/reading-windows.md).
+   Keep the answer and its page keys together. If the read fails,
+   handle the read error as usual. On success, pass the pair to
+   `names.for_call(number).found(&tables, &ask, pair, code, &mut kept)`.
+   Pass that outcome to `Looking::ran`. If a description or selection
+   shows two orders with the same key, neither gets a name for the
+   rest of this question. A filter or a scroll can hide the second
+   order. Any earlier name for that key still stays retired.
+3. Use `names.sent` on each final result at `Next::Ask` before reading
+   references. A name on a line that was cut cannot introduce a target.
+   The words in the answer carry the short name. The key stays with
+   the client. Two orders on separate pages might never appear
+   together in a description or selection. Before showing a number,
+   use `Reader::point` to check the live target.
+
+[Kami leaves private columns out](../kami/table.md#a-column-that-only-the-person-sees).
+If your app supplies its own description, leave those cells out of
+both the rows and the selection. A private header alone cannot do
+that for you. The ordinary `look` can report unplaced values if your
+description ended before all the headers arrived.
+
+Suppose two orders have the same customer. A search sorted by total
+puts the larger order first. When a later search returns the order
+already in view, its name must match the one in the description.
+Run [the example with 5,000 orders](../../../frameworks/ai/src/looking/tests.rs)
+from the checkout root.
+
+```sh
+cargo test --locked --offline --manifest-path frameworks/Cargo.toml -p sumi-ai --lib a_visible_order_keeps_its_name_in_a_sorted_search
+```
+
+The test expects mark numbers 1, 2 and 1 in answer order. A table
+without keys still gives a readable page. A total, a group and a
+search of previously kept rows have no live row to follow. A live
+search that also keeps its results can name rows on the immediate
+page. Only the cells go into the saved set. A reference grants no
+right to change the order.
 
 ### Calculate on a kept set
 

@@ -5,10 +5,13 @@ audience: internals
 subsystem: desktop
 topic: reading-a-window
 status: current
-verified_at: "f26a6c91e63d8c2da73bc77d0f6b2f72b9bd5c75"
+verified_at: "62dfb9fe47cae86aa771b13bdc160c6627b54422"
 order: 10
 sources:
   - frameworks/ai/src/names.rs
+  - frameworks/ai/src/found.rs
+  - frameworks/ai/src/found/tests/rows.rs
+  - frameworks/ai/src/looking/tests.rs
   - frameworks/ai/src/seen.rs
   - frameworks/ai/src/looking.rs
   - user-std/kokoro/src/tests/finds.rs
@@ -30,6 +33,7 @@ sources:
   - user-std/appd/src/driver/ending.rs
   - user-std/sumi-exchange/src/wire.rs
   - user-std/sumi-exchange/src/semantics.rs
+  - user-std/sumi-exchange/src/semantics/text.rs
   - user-std/sumi-exchange/src/semantics/parts.rs
   - user-std/sumi-exchange/src/find.rs
   - user-std/sumi-exchange/src/find/parts.rs
@@ -446,6 +450,57 @@ The broker checks the complete reply against the original question,
 then writes fresh parts. A search grants no right to point. See the
 [broker tests](../../../user-std/appd/src/reads/tests/keyed.rs) for
 failed delivery and changes during a search.
+
+**From a page to a reference.** In the private `sumi-ai` library,
+`ResultNames::look_with_rows` checks the [eligible items](../../reference/kami/description-text.md#names-for-things)
+in the original description before it drops anything out of sight.
+If two rows claim the same key, shortening the window cannot make
+the remaining one unique. Dropping an offscreen button cannot turn
+its parent into a simple table row either. The writer checks the
+original tree for other uses of the same key, including rows inside
+a scroll area. A nested list, tree, drawing or table owns its keys.
+
+Kami omits private columns. For an app that sends a private header,
+the tool writer masks the corresponding cells before shortening the
+description. When a snapshot has already been shortened, it may
+have lost both the first header and the last cell. The counts
+still match. For this reason the row writer withholds all cells
+and row names in that table, including selected rows and rows in
+a scroll area. In a complete table a selection can give different
+columns. Only cells with a public column title survive that check.
+If a public column and a private one both have empty titles, their
+selected cells cannot be distinguished and are left out. A selection
+attached to a row or a scroll area inside the table follows the same
+rules. A nested list keeps its own selection.
+The selection travels ahead of the tree and can outlast the node
+that owns it. If the owner no longer fits and a private header
+remains, the writer drops the selected cells before either pass.
+It can still reject repeated keys in the selection using the
+owner's number.
+A table with only private columns can still give an order's name.
+Kami cannot mark that row,
+so the writer gives it no short name.
+
+For a search, `ResultNames::found` takes the
+answer and the keys together. The first key belongs to the first row
+on the requested page, even when the query skipped 4,998 matches.
+The writer checks the keys against the table description as well as
+the page. A duplicate in the description can show up only once on
+the page, or once each on two different pages. It stays unnamed.
+The first description that reveals a duplicate retires any name
+already given to that key, including a name waiting for delivery.
+Scrolling one row out of view cannot restore it. A refresh without
+a tool result needs `Names::observe_rows` for the same check.
+Keys that never appear together can escape that check. Pointing
+still requires the app to check the live row.
+
+The window position in this question, table node and key identify the
+row. The client keeps those values. Only the short name goes beside
+the quoted cells. A selected order, the same order in view and a
+later search result can therefore share one name. A new name becomes
+usable only if the final request includes its line. Searching kept
+rows cannot recreate a live target. The [worked example](../../developers/assistant/using-sumi-ai.md#keep-a-reference-to-a-live-row)
+exercises this path in the library. Kokoro still uses `Reader::find`.
 
 `appd` cannot check whether the answer is true. It does not see the table. An app can claim that any order is
 the largest, as it can write anything in its window.

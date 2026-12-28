@@ -4,7 +4,7 @@
 //! Nothing is guessed: a title that two columns have, or a value that can be read in two ways, is refused in a
 //! sentence that says what would work.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use sumi_exchange::find::{
@@ -18,7 +18,7 @@ use crate::kept::New;
 use crate::looking::{RESULT, cut};
 use crate::seen::{grouped, is_private, number_of, said, said_column, tables};
 use crate::tools::{self, in_quotes};
-use crate::{Code, FindRequest, Kept, Names, Outcome, Target};
+use crate::{Code, FindRequest, Kept, Names, Outcome, ResultNames, Target};
 
 /// What the names of a group's numbers begin with, and what a model calls them for short.
 const OF: [(By, &str, &str); 3] = [
@@ -41,6 +41,9 @@ pub(crate) struct Table {
     columns: Vec<Column>,
     /// Its rows are kept ones and not those of an app.
     is_kept: bool,
+    /// Keys the description rules out even on a page where they
+    /// occur only once. None if no row of this table can be named.
+    excluded: Option<BTreeSet<u64>>,
 }
 
 pub(crate) struct Column {
@@ -67,16 +70,87 @@ pub(crate) fn show_rows(
     columns: &[FoundColumn],
     rows: impl IntoIterator<Item = impl AsRef<[Cell]>>,
 ) {
+    write_rows(out, columns, rows, None);
+}
+
+/// Only a live page can carry row keys. Even when all the matches are
+/// kept, the first slot belongs to the first row on the requested page.
+struct PageNames<'a> {
+    names: ResultNames<'a>,
+    table: Target,
+    keys: &'a [Option<u64>],
+    excluded: &'a BTreeSet<u64>,
+}
+
+impl PageNames<'_> {
+    fn target(&self, at: usize) -> Option<Target> {
+        let key = (*self.keys.get(at)?)?;
+        let mut target = self.table;
+        target.spot.key = Some(key);
+        (!self.excluded.contains(&key) && self.names.allows(target.window, target.spot))
+            .then_some(target)
+    }
+}
+
+fn write_rows(
+    out: &mut String,
+    columns: &[FoundColumn],
+    rows: impl IntoIterator<Item = impl AsRef<[Cell]>>,
+    mut page: Option<&mut PageNames<'_>>,
+) {
     let columns = columns
         .iter()
         .map(|c| said_column(&c.name, c.worth.as_ref(), None));
     out.extend(["columns: ", &columns.collect::<Vec<_>>().join(", "), "\n"]);
-    for row in rows {
+    for (at, row) in rows.into_iter().enumerate() {
         if out.len() > RESULT {
             break;
         }
-        let cells: Vec<_> = row.as_ref().iter().map(|cell| said(&cell.text)).collect();
-        out.extend(["  ", &cells.join(" "), "\n"]);
+        let line = out.len();
+        let row = row.as_ref();
+        let cells: Vec<_> = row.iter().map(|cell| said(&cell.text)).collect();
+        out.extend(["  ", &cells.join(" ")]);
+        if let Some(page) = page.as_deref_mut()
+            && let Some(target) = page.target(at)
+            && row.iter().any(|cell| crate::names::has_words(&cell.text))
+        {
+            let labels: Vec<_> = row.iter().map(|cell| cell.text.as_str()).collect();
+            let (name, binding) = page.names.reserve(target, &labels);
+            page.names.record(line, binding);
+            out.extend([" ", &name]);
+        }
+        out.push('\n');
+    }
+}
+
+impl ResultNames<'_> {
+    /// Like [Tables::found], with names for rows on the live page. Pass
+    /// the answer and keys together, exactly as received for this query.
+    /// An ordinary reply has empty [find::PageKeys]. A search that keeps
+    /// its results can still name the rows on the page. Neither the keys
+    /// nor the short names go into [Kept].
+    ///
+    /// Call [Names::sent] with the final result before reading the answer.
+    #[must_use]
+    pub fn found(
+        self,
+        tables: &Tables,
+        asked: &FindRequest,
+        (found, keys): (find::Answer, find::PageKeys),
+        code: &Code,
+        kept: &mut Kept,
+    ) -> Outcome {
+        let (target, table) = match tables.table(asked, self.issued()) {
+            Ok(pair) => pair,
+            Err(why) => return Outcome::Bad(why),
+        };
+        let page = table.excluded.as_ref().map(|excluded| PageNames {
+            names: self,
+            table: target,
+            keys: keys.as_slice(),
+            excluded,
+        });
+        table.found_with_rows(asked, target.spot.node, found, code, kept, page)
     }
 }
 
@@ -89,11 +163,14 @@ impl fmt::Debug for Tables {
 impl Tables {
     /// Takes the tables of a window, in place of those that it had. Call it with each window that you give to
     /// [`look`](crate::look). `window` is its [`Target::window`].
+    /// If you refresh the tables without a look, call [Names::observe_rows]
+    /// too so a duplicate key invalidates any earlier row name.
     pub fn seen(&mut self, window: usize, what: &Snapshot) {
         self.0.retain(|(of, _), _| *of != window);
         if what.check().is_err() {
             return;
         }
+        let eligible = Spot::items(what);
         for (id, table) in tables(what) {
             if is_private(table.node) {
                 continue;
@@ -108,6 +185,9 @@ impl Tables {
                 title: table.node.label.clone(),
                 columns: columns.collect(),
                 is_kept: false,
+                excluded: table
+                    .can_name_rows()
+                    .then(|| table.excluded_keys(what, &eligible)),
             };
             self.0.insert((window, id), table);
         }
@@ -191,6 +271,7 @@ impl Table {
             title: String::new(),
             columns: columns.collect(),
             is_kept: true,
+            excluded: None,
         }
     }
 
@@ -243,6 +324,18 @@ impl Table {
         code: &Code,
         kept: &mut Kept,
     ) -> Outcome {
+        self.found_with_rows(asked, node, found, code, kept, None)
+    }
+
+    fn found_with_rows(
+        &self,
+        asked: &FindRequest,
+        node: u64,
+        found: find::Answer,
+        code: &Code,
+        kept: &mut Kept,
+        page: Option<PageNames<'_>>,
+    ) -> Outcome {
         let query = match self.query(asked, node) {
             Ok(query) => query,
             Err(why) => return Outcome::Bad(why),
@@ -261,8 +354,18 @@ impl Table {
                     _ => None,
                 });
                 let rest = Rest::of_page(found.page(&query)).with_groups(asked, sizes);
+                // Engine clears repeated keys and KeyedAssembler rejects them.
+                // Never assign even a prefix of keys to a page of another size.
+                let page = page.filter(|page| {
+                    found.complete
+                        && query.group.is_none()
+                        && !self.is_kept
+                        && !self.columns.is_empty()
+                        && !found.columns.is_empty()
+                        && page.keys.len() == rest.page.len()
+                });
                 let new = kept.take(&found);
-                self.says(asked, &found, &rest, new, code)
+                self.says_with_rows(asked, &found, &rest, new, code, page)
             }
             Err(why) => self.refused(asked, &why),
         }
@@ -277,9 +380,26 @@ impl Table {
         new: Option<New>,
         code: &Code,
     ) -> Outcome {
-        let text = self.told(asked, found, rest, new.as_ref());
-        let text = [&code.write(BEGIN), &text, code.write(END).trim_end()].concat();
-        let text = cut(&text, RESULT);
+        self.says_with_rows(asked, found, rest, new, code, None)
+    }
+
+    fn says_with_rows(
+        &self,
+        asked: &FindRequest,
+        found: &Found,
+        rest: &Rest<'_>,
+        new: Option<New>,
+        code: &Code,
+        mut page: Option<PageNames<'_>>,
+    ) -> Outcome {
+        let mut body = self.summary(asked, found, rest, new.as_ref());
+        write_rows(&mut body, &found.columns, rest.page, page.as_mut());
+        let begin = code.write(BEGIN);
+        let full = [&begin, &body, code.write(END).trim_end()].concat();
+        let text = cut(&full, RESULT);
+        if let Some(page) = page {
+            page.names.finish(begin.len(), &full, &text, code);
+        }
         match new {
             Some(New { name, gone }) => Outcome::Kept { text, name, gone },
             None => Outcome::Good(text),
@@ -368,7 +488,7 @@ impl Table {
         })
     }
 
-    fn told(
+    fn summary(
         &self,
         asked: &FindRequest,
         found: &Found,
@@ -435,7 +555,6 @@ impl Table {
             out.push_str(&self.total(asked, found, total).unwrap_or_default());
         }
         out.push_str(&rest.group_unknown(found).unwrap_or_default());
-        show_rows(&mut out, &found.columns, rest.page);
         out
     }
 

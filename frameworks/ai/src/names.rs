@@ -5,7 +5,7 @@
 //! nobody who wrote a text in a window can know it, and a name of an earlier question is none of this
 //! one. A model that repeats what it read makes no mark by that. It can still point at the wrong thing.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use sumi_exchange::semantics::Spot;
@@ -48,6 +48,9 @@ pub struct Names {
     // A clipped line or an unfinished batch must never make this number
     // available for a different target later in the question.
     slots: BTreeMap<(usize, Spot), u32>,
+    // Scrolling can hide a duplicate as well as reveal it. Once a key
+    // is ambiguous it cannot identify a row again in this question.
+    excluded: BTreeSet<(usize, Spot)>,
     pending: BTreeMap<u16, Vec<Line>>,
 }
 
@@ -76,7 +79,7 @@ impl Binding {
     }
 }
 
-/// Write a window list or description for one tool call. Use
+/// Write a window list, description or search page for one tool call. Use
 /// [Names::sent] on the final result before reading the next answer.
 pub struct ResultNames<'a> {
     names: &'a mut Names,
@@ -86,8 +89,25 @@ pub struct ResultNames<'a> {
 }
 
 impl ResultNames<'_> {
+    /// What earlier results have already made available to this call.
+    pub(crate) fn issued(&self) -> &Names {
+        self.names
+    }
+
     pub(crate) fn can_give(&self) -> bool {
         self.names.can_give()
+    }
+
+    pub(crate) fn exclude(&mut self, window: usize, spot: Spot) {
+        if self.names.excluded.insert((window, spot))
+            && let Some(number) = self.names.slots.get(&(window, spot))
+        {
+            self.names.things.remove(number);
+        }
+    }
+
+    pub(crate) fn allows(&self, window: usize, spot: Spot) -> bool {
+        !self.names.excluded.contains(&(window, spot))
     }
 
     pub(crate) fn reserve(&mut self, target: Target, labels: &[&str]) -> (String, Binding) {
@@ -133,8 +153,18 @@ impl ResultNames<'_> {
             let Some(line) = final_lines.next() else {
                 break;
             };
-            if let Some((_, binding)) = written.next_if(|(pos, _)| body_at + pos == at) {
+            if let Some((_, mut binding)) = written.next_if(|(pos, _)| body_at + pos == at) {
                 if self.call.is_some() {
+                    // A title or cell can repeat the code. Match the words
+                    // the model received, including the replacement sign.
+                    if line.contains('…') && source.trim_end_matches('\n') != line {
+                        for label in &mut binding.thing.labels {
+                            let mut hidden = crate::looking::hide_code(label, code);
+                            // A spaced code leaves its spaces behind.
+                            hidden.truncate(hidden.trim_end().len());
+                            *label = hidden;
+                        }
+                    }
                     pending.push(Line {
                         index,
                         text: line.to_owned(),
@@ -222,7 +252,11 @@ impl Names {
     }
 
     /// The name of this thing, such as `@kqz12`. It gets one if it has none yet.
+    /// A row ruled out by a window description gets an empty string.
     pub fn name(&mut self, target: Target) -> String {
+        if self.excluded.contains(&(target.window, target.spot)) {
+            return String::new();
+        }
         let (name, number) = self.reserve(target);
         self.things.entry(number).or_insert_with(|| Thing {
             target,
@@ -242,6 +276,13 @@ impl Names {
 
     fn issue(&mut self, binding: Binding) {
         let Binding { number, thing } = binding;
+        // A later call in the same batch can rule out a pending name.
+        if self
+            .excluded
+            .contains(&(thing.target.window, thing.target.spot))
+        {
+            return;
+        }
         let issued = self.things.entry(number).or_insert_with(|| Thing {
             target: thing.target,
             labels: Vec::new(),
@@ -414,6 +455,13 @@ pub(crate) fn row(bytes: &[u8], these: &[u8], most: usize) -> usize {
     bytes.take_while(|b| these.contains(b)).count()
 }
 
+/// Whether a row has something visible to put a mark beside.
+pub(crate) fn has_words(label: &str) -> bool {
+    label
+        .chars()
+        .any(|c| !c.is_control() && !c.is_whitespace() && shows(c))
+}
+
 /// Whether a person sees anything of `c`, if it is no control character. They do not see a joiner or
 /// a selector either, though a text can need some.
 pub(crate) fn shows(c: char) -> bool {
@@ -542,6 +590,13 @@ impl Giving {
 mod tests {
     use super::{Names, shows};
     use crate::code::Code;
+
+    #[test]
+    fn a_row_of_controls_and_invisible_signs_has_no_words() {
+        let blank = " \t\0\u{200b}\u{200d}\u{fe0f}";
+        assert!(!super::has_words(blank));
+        assert!(super::has_words(&format!("{blank}印")));
+    }
 
     #[test]
     fn a_tag_that_could_become_the_code_is_known() {

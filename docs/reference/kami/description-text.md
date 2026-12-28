@@ -5,7 +5,7 @@ audience: reference
 subsystem: kami
 topic: description-text
 status: current
-verified_at: "bebe607074594b7c4dd72b943251b9b87b36b53a"
+verified_at: "62dfb9fe47cae86aa771b13bdc160c6627b54422"
 order: 20
 sources:
   - user-std/sumi-exchange/src/semantics/text.rs
@@ -353,6 +353,20 @@ scrolled.
   `off` or `99`, cannot get out of the quotes this way.
 - `Text` does not tell where the names are. The last word of a line is one if it begins with `@` and
   does not end in a quote. A line that ends in a text of the app ends in `"`.
+
+For a framework that writes its own row lines, the internal helper
+`Spot::items(&snapshot)` returns a `BTreeSet<Spot>` of the keyed items
+for which `named_text` would ask for a name. An invalid snapshot gives
+an empty set. A selected row also in view occurs once. Check the
+original description before dropping rows, since a duplicate can be
+out of sight. A spot in this set can receive a name only if the writer
+actually includes the item.
+
+`Spot::items_with_conflicts(&snapshot)` returns that set and a second
+set of spots claimed more than once. Two selected items can share a
+key even when their table no longer fits in the description. The
+second set still reports that conflict against the selection's owner.
+For an invalid description both sets are empty.
 
 An app can write `@kqz1` into a text too, and there it stands in quotes. But a model that repeats the
 text leaves the quotes out. So the names must have a part that the app cannot know. `sumi-ai`
